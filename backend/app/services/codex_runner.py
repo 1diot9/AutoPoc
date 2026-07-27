@@ -3,15 +3,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..config import settings
+from .commentary_watchdog import CommentaryLoopWatchdog
+from .live_log import live_log, simplify_codex_event
 
-SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]+)", re.IGNORECASE)
+SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]{8,})", re.IGNORECASE)
+_STDERR_DIAG_LIMIT = 500
 
 
 @dataclass
@@ -21,51 +26,318 @@ class CodexResult:
     stderr: str
     session_id: str | None
     timed_out: bool = False
+    last_message: str = ""
+    last_message_path: Path | None = None
+    stderr_snapshot: str = ""
+    agent_text: str = ""
+    loop_aborted: bool = False
+    loop_reason: str = ""
+
+    @property
+    def parse_text(self) -> str:
+        """优先用 -o 落盘正文 / 聚合 agent_message，再退回 stdout（兼容非 --json）。"""
+        for candidate in (self.last_message, self.agent_text, self.stdout):
+            if candidate and candidate.strip():
+                return candidate
+        return ""
+
+    @property
+    def failed(self) -> bool:
+        return (
+            self.timed_out
+            or self.loop_aborted
+            or self.returncode not in (0, None)
+        )
+
+    def stderr_tail(self, n: int = 8) -> str:
+        text = (self.stderr_snapshot or self.stderr or "").strip()
+        if not text:
+            return ""
+        lines = text.splitlines()
+        return "\n".join(lines[-n:])
 
 
-def extract_session(stderr: str, stdout: str = "") -> str | None:
+@dataclass
+class _StreamState:
+    stdout_chunks: list[str] = field(default_factory=list)
+    stderr_chunks: list[str] = field(default_factory=list)
+    found_session: list[str] = field(default_factory=list)
+    agent_parts: list[str] = field(default_factory=list)
+    seen_seq: set[str] = field(default_factory=set)
+    stderr_snapshot: str = ""
+    loop_reason: str = ""
+    abort_event: threading.Event = field(default_factory=threading.Event)
+
+def extract_session(
+    stderr: str,
+    stdout: str = "",
+    *,
+    preset: str | None = None,
+) -> str | None:
+    """提取 session id。调用方已预置则直接信任，不从输出抢。"""
+    if preset:
+        return preset
     for text in (stderr, stdout):
-        m = SESSION_RE.search(text)
+        m = SESSION_RE.search(text or "")
         if m:
             return m.group(1)
     return None
 
 
 def extract_json_objects(text: str) -> list[dict[str, Any]]:
-    candidates: list[str] = []
-    fence = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text)
-    candidates.extend(fence)
-    candidates.append(text)
-
+    """三层兜底：整体 loads → fenced 块 → raw_decode，segment 去重。"""
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
+
+    def _add(obj: Any) -> None:
+        if not isinstance(obj, dict):
+            return
+        key = json.dumps(obj, sort_keys=True, ensure_ascii=False)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(obj)
+
+    s = (text or "").strip()
+    if not s:
+        return found
+
+    # 1) 整体 strip 后直接 loads
+    try:
+        _add(json.loads(s))
+        if found:
+            return found
+    except json.JSONDecodeError:
+        pass
+
+    # 2) 提取 ```json / ``` fenced 块
+    for chunk in re.findall(r"```(?:json)?\s*([\s\S]*?)```", s):
+        piece = chunk.strip()
+        if not piece:
+            continue
+        try:
+            _add(json.loads(piece))
+        except json.JSONDecodeError:
+            pass
+
+    # 3) 按 `{` 位置逐个 raw_decode
     decoder = json.JSONDecoder()
-    for chunk in candidates:
-        s = chunk.strip()
-        if not s:
+    for chunk in [s, *re.findall(r"```(?:json)?\s*([\s\S]*?)```", s)]:
+        body = chunk.strip()
+        if not body:
             continue
         idx = 0
         while True:
-            start = s.find("{", idx)
+            start = body.find("{", idx)
             if start < 0:
                 break
             try:
-                obj, end = decoder.raw_decode(s, start)
+                obj, end = decoder.raw_decode(body, start)
             except json.JSONDecodeError:
                 idx = start + 1
                 continue
-            if isinstance(obj, dict):
-                key = json.dumps(obj, sort_keys=True, ensure_ascii=False)
-                if key not in seen:
-                    seen.add(key)
-                    found.append(obj)
+            _add(obj)
             idx = start + end
+
     return found
 
 
-def load_prompt(name: str) -> str:
-    path = Path(__file__).resolve().parents[1] / "prompts" / name
-    return path.read_text(encoding="utf-8")
+def extract_agent_text_from_jsonl(stdout: str) -> str:
+    """从 --json JSONL 里拼接 agent_message 正文，供解析兜底。"""
+    parts: list[str] = []
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(raw, dict) or raw.get("type") != "item.completed":
+            continue
+        item = raw.get("item") or {}
+        if item.get("type") != "agent_message":
+            continue
+        text = item.get("text") or ""
+        if text.strip():
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def load_prompt(name: str, *, with_hygiene: bool = True) -> str:
+    base = Path(__file__).resolve().parents[1] / "prompts"
+    text = (base / name).read_text(encoding="utf-8").rstrip()
+    if with_hygiene:
+        hygiene = base / "hygiene.md"
+        if hygiene.exists():
+            text = f"{text}\n\n{hygiene.read_text(encoding='utf-8').rstrip()}\n"
+    return text
+
+
+def _provider_config_overrides() -> list[str]:
+    """内联 -c provider 配置；exec / resume 必须逐字一致。"""
+    if not settings.codex_base_url:
+        overrides: list[str] = []
+    else:
+        wire = settings.codex_wire_api or "responses"
+        env_key = settings.codex_env_key or "OPENAI_API_KEY"
+        overrides = [
+            'model_provider="custom"',
+            'model_providers.custom.name="custom"',
+            f'model_providers.custom.wire_api="{wire}"',
+            f'model_providers.custom.base_url="{settings.codex_base_url}"',
+            f'model_providers.custom.env_key="{env_key}"',
+        ]
+    if settings.codex_reasoning_effort:
+        overrides.append(f'model_reasoning_effort="{settings.codex_reasoning_effort}"')
+    return overrides
+
+
+def _build_cmd(
+    prompt: str,
+    cwd: Path,
+    session_id: str | None,
+    *,
+    output_file: Path | None = None,
+) -> list[str]:
+    """构造 codex CLI 命令（对齐 codex-cli skill）。
+
+    - 普通 exec：``codex exec [opts] --cd <dir> -- <prompt>``
+    - resume：``codex exec resume <session> [opts] -- <prompt>``
+      - resume **不支持** ``--cd``，工作目录由 Popen cwd 保证
+      - prompt 必须用 ``--`` 分隔，避免 prompt 内 ``--xxx`` 被当选项
+      - 两阶段 ``-c`` 配置块逐字一致
+    """
+    if session_id:
+        cmd = [settings.codex_bin, "exec", "resume", session_id]
+    else:
+        cmd = [settings.codex_bin, "exec"]
+
+    cmd.append("--json")
+    if settings.bypass_codex_sandbox:
+        cmd.append("--dangerously-bypass-approvals-and-sandbox")
+    if settings.skip_git_repo_check:
+        cmd.append("--skip-git-repo-check")
+    if settings.codex_model:
+        cmd += ["--model", settings.codex_model]
+
+    for override in _provider_config_overrides():
+        cmd += ["-c", override]
+
+    if output_file is not None:
+        cmd += ["--output-last-message", str(output_file)]
+
+    if not session_id:
+        cmd += ["--cd", str(cwd)]
+    cmd += ["--", prompt]
+    return cmd
+
+
+def _pump_stderr(
+    stream,
+    state: _StreamState,
+    on_session: Callable[[str], None] | None,
+) -> None:
+    try:
+        for chunk in iter(lambda: stream.read(4096), ""):
+            if not chunk:
+                break
+            state.stderr_chunks.append(chunk)
+            # 快照随写随存，超时杀进程后宽 except 也不会丢 session 诊断
+            state.stderr_snapshot = "".join(state.stderr_chunks)
+            if on_session:
+                m = SESSION_RE.search(chunk)
+                if m:
+                    on_session(m.group(1))
+    finally:
+        stream.close()
+
+
+def _pump_jsonl(
+    stream,
+    state: _StreamState,
+    on_event: Callable[[dict[str, Any]], None] | None,
+    on_session: Callable[[str], None] | None,
+    watchdog: CommentaryLoopWatchdog | None = None,
+) -> None:
+    try:
+        for line in iter(stream.readline, ""):
+            if state.abort_event.is_set():
+                break
+            state.stdout_chunks.append(line)
+            line_s = line.strip()
+            if not line_s:
+                continue
+            try:
+                raw = json.loads(line_s)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("type") == "thread.started" and on_session:
+                tid = raw.get("thread_id")
+                if tid:
+                    on_session(str(tid))
+            if raw.get("type") == "item.completed":
+                item = raw.get("item") or {}
+                if item.get("type") == "agent_message":
+                    text = item.get("text") or ""
+                    if text.strip():
+                        state.agent_parts.append(text)
+            if watchdog is not None:
+                reason = watchdog.observe(raw)
+                if reason:
+                    state.loop_reason = reason
+                    state.abort_event.set()
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "error",
+                                "text": f"aborted commentary loop: {reason}",
+                            }
+                        )
+                    break
+            ev = simplify_codex_event(raw)
+            if not ev or not on_event:
+                continue
+            dedupe_key = f"{ev.get('kind')}:{ev.get('seq', '')}:{ev.get('phase', '')}"
+            if ev.get("seq") and dedupe_key in state.seen_seq:
+                continue
+            if ev.get("seq"):
+                state.seen_seq.add(dedupe_key)
+            on_event(ev)
+    finally:
+        stream.close()
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """杀进程组，避免只 kill 主进程留下工具子进程（陷阱 #9）。"""
+    if proc.poll() is not None:
+        return
+    pid = proc.pid
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.wait(timeout=3)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 class CodexRunner:
@@ -77,66 +349,274 @@ class CodexRunner:
         timeout: int,
         log_path: Path | None = None,
         session_id: str | None = None,
+        job_id: int | None = None,
+        vuln_id: int | None = None,
+        stream_label: str = "codex",
+        on_session: Callable[[str], None] | None = None,
+        conclude_prompt: str | None = None,
+        conclude_timeout: int | None = None,
+        needs_conclude: Callable[[CodexResult], bool] | None = None,
+    ) -> CodexResult:
+        on_event: Callable[[dict[str, Any]], None] | None = None
+        if vuln_id is not None and job_id is not None:
+
+            def on_event(ev: dict[str, Any]) -> None:
+                live_log.append_vuln_event(job_id, vuln_id, {**ev, "phase_label": stream_label})
+
+        elif job_id is not None:
+
+            def on_event(ev: dict[str, Any]) -> None:
+                live_log.append_event(job_id, {**ev, "phase_label": stream_label})
+
+        result = self._execute(
+            prompt,
+            cwd=cwd,
+            timeout=timeout,
+            log_path=log_path,
+            session_id=session_id,
+            on_event=on_event,
+            on_session=on_session,
+            stream_label=stream_label,
+        )
+
+        should_conclude = False
+        if conclude_prompt and result.session_id:
+            if needs_conclude is not None:
+                should_conclude = needs_conclude(result)
+            else:
+                should_conclude = (
+                    result.timed_out or result.loop_aborted or result.returncode != 0
+                )
+            # 死循环中止时强制收尾，避免假成功跳过 conclude
+            if result.loop_aborted:
+                should_conclude = True
+
+        if should_conclude and conclude_prompt and result.session_id:
+            if on_event:
+                if result.loop_aborted:
+                    on_event(
+                        {
+                            "kind": "system",
+                            "text": (
+                                f"检测到 commentary 死循环（{result.loop_reason}），"
+                                "中止并进入 conclude 收尾"
+                            ),
+                        }
+                    )
+                else:
+                    on_event(
+                        {
+                            "kind": "system",
+                            "text": (
+                                f"首轮未干净结束（exit={result.returncode}, "
+                                f"timeout={result.timed_out}），进入 conclude 收尾"
+                            ),
+                        }
+                    )
+            conclude = self._execute(
+                conclude_prompt,
+                cwd=cwd,
+                timeout=conclude_timeout or settings.codex_timeout_conclude,
+                log_path=log_path.with_suffix(".conclude.log") if log_path else None,
+                session_id=result.session_id,
+                on_event=on_event,
+                on_session=on_session,
+                stream_label=f"{stream_label}:conclude",
+            )
+            # 收尾优先采用其产物；session 保持首轮/预置
+            merged = CodexResult(
+                returncode=conclude.returncode if not conclude.timed_out else result.returncode,
+                stdout=result.stdout + "\n" + conclude.stdout,
+                stderr=result.stderr + "\n" + conclude.stderr,
+                session_id=result.session_id,
+                timed_out=result.timed_out and conclude.timed_out,
+                last_message=conclude.last_message or result.last_message,
+                last_message_path=conclude.last_message_path or result.last_message_path,
+                stderr_snapshot=conclude.stderr_snapshot or result.stderr_snapshot,
+                agent_text="\n".join(
+                    x for x in (result.agent_text, conclude.agent_text) if x
+                ),
+                loop_aborted=result.loop_aborted or conclude.loop_aborted,
+                loop_reason=conclude.loop_reason or result.loop_reason,
+            )
+            # 若收尾写出了可用正文，用收尾的 exit；否则保留首轮失败码便于上层诊断
+            if conclude.returncode == 0 and (conclude.last_message or conclude.agent_text):
+                if not conclude.loop_aborted:
+                    merged.returncode = 0
+                    merged.timed_out = False
+            return merged
+
+        return result
+
+    def _execute(
+        self,
+        prompt: str,
+        *,
+        cwd: Path,
+        timeout: int,
+        log_path: Path | None,
+        session_id: str | None,
+        on_event: Callable[[dict[str, Any]], None] | None,
+        on_session: Callable[[str], None] | None = None,
+        stream_label: str = "codex",
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
-        cmd = [settings.codex_bin]
-        if session_id:
-            cmd += ["exec", "resume", session_id]
-        else:
-            cmd += ["exec"]
+        out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
+        if out_file.exists():
+            try:
+                out_file.unlink()
+            except OSError:
+                pass
 
-        if settings.bypass_codex_sandbox:
-            cmd.append("--dangerously-bypass-approvals-and-sandbox")
-        if settings.skip_git_repo_check:
-            cmd.append("--skip-git-repo-check")
-        if settings.codex_model:
-            cmd += ["--model", settings.codex_model]
-        cmd += ["--cd", str(cwd), "--", prompt]
-
+        cmd = _build_cmd(prompt, cwd, session_id, output_file=out_file)
         env = os.environ.copy()
         started = time.time()
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                cwd=str(cwd),
-                env=env,
-                timeout=timeout,
+        state = _StreamState()
+        watchdog: CommentaryLoopWatchdog | None = None
+        if settings.codex_loop_watchdog:
+            watchdog = CommentaryLoopWatchdog(
+                max_think_tags_per_message=settings.codex_loop_max_think_tags,
+                max_repeated_segments=settings.codex_loop_max_repeated_segments,
+                max_stale_agent_messages=settings.codex_loop_max_stale_agent_messages,
+                max_near_duplicate_messages=settings.codex_loop_max_near_duplicate_messages,
             )
-            result = CodexResult(
-                returncode=proc.returncode,
-                stdout=proc.stdout or "",
-                stderr=proc.stderr or "",
-                session_id=extract_session(proc.stderr or "", proc.stdout or "") or session_id,
+
+        def _on_session(sid: str) -> None:
+            if sid and not state.found_session:
+                state.found_session.append(sid)
+                if on_session:
+                    try:
+                        on_session(sid)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(cwd),
+            env=env,
+            bufsize=1,
+            start_new_session=True,
+        )
+        assert proc.stdout and proc.stderr
+        t_out = threading.Thread(
+            target=_pump_jsonl,
+            args=(proc.stdout, state, on_event, _on_session, watchdog),
+            daemon=True,
+        )
+        t_err = threading.Thread(
+            target=_pump_stderr,
+            args=(proc.stderr, state, _on_session),
+            daemon=True,
+        )
+        t_out.start()
+        t_err.start()
+
+        timed_out = False
+        loop_aborted = False
+        deadline = started + timeout
+        while True:
+            if state.abort_event.is_set():
+                loop_aborted = True
+                _kill_process_tree(proc)
+                break
+            if proc.poll() is not None:
+                break
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                timed_out = True
+                _kill_process_tree(proc)
+                break
+            # 短等 abort；超时则继续轮询
+            state.abort_event.wait(timeout=min(0.5, remaining))
+
+        t_out.join(timeout=2)
+        t_err.join(timeout=2)
+
+        stdout = "".join(state.stdout_chunks)
+        stderr = state.stderr_snapshot or "".join(state.stderr_chunks)
+        loop_reason = state.loop_reason
+        if loop_aborted:
+            diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
+            stderr += (
+                f"\n[autopoc] aborted commentary loop: {loop_reason}\n"
+                f"[autopoc] stderr_tail: {diag}\n"
             )
-        except subprocess.TimeoutExpired as exc:
-            stdout = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = (exc.stderr or b"").decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            result = CodexResult(
-                returncode=124,
-                stdout=stdout,
-                stderr=stderr + f"\n[autopoc] timed out after {timeout}s",
-                session_id=extract_session(stderr, stdout) or session_id,
-                timed_out=True,
+        if timed_out:
+            diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
+            stderr += (
+                f"\n[autopoc] timed out after {timeout}s\n"
+                f"[autopoc] stderr_tail: {diag}\n"
             )
+            if on_event:
+                on_event({"kind": "error", "text": f"timed out after {timeout}s"})
+
+        last_message = ""
+        if out_file.exists():
+            try:
+                last_message = out_file.read_text(encoding="utf-8")
+            except OSError:
+                last_message = ""
+
+        agent_text = "\n".join(state.agent_parts) or extract_agent_text_from_jsonl(stdout)
+        # 预置 session 直接信任；首轮优先 thread.started，再 stderr
+        if session_id:
+            final_session = session_id
+        else:
+            final_session = (
+                state.found_session[0] if state.found_session else None
+            ) or extract_session(stderr, stdout)
+
+        if timed_out:
+            rc = 124
+        elif loop_aborted:
+            rc = 125
+        else:
+            rc = proc.returncode if proc.returncode is not None else 0
+        if timed_out and proc.returncode in (137, -9):
+            rc = 124
+
+        result = CodexResult(
+            returncode=rc,
+            stdout=stdout,
+            stderr=stderr,
+            session_id=final_session,
+            timed_out=timed_out,
+            last_message=last_message,
+            last_message_path=out_file if last_message else None,
+            stderr_snapshot=state.stderr_snapshot,
+            agent_text=agent_text,
+            loop_aborted=loop_aborted,
+            loop_reason=loop_reason,
+        )
 
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             elapsed = time.time() - started
+            # 命令回显去掉 prompt 正文，避免日志膨胀；凭据只以 env_key 名出现
+            safe_cmd = " ".join(cmd[:-1]) + " <prompt>"
             log_path.write_text(
                 "\n".join(
                     [
-                        f"# cmd: {' '.join(cmd[:-1])} <prompt>",
+                        f"# cmd: {safe_cmd}",
                         f"# cwd: {cwd}",
                         f"# elapsed_sec: {elapsed:.1f}",
                         f"# returncode: {result.returncode}",
                         f"# session: {result.session_id}",
+                        f"# timed_out: {result.timed_out}",
+                        f"# loop_aborted: {result.loop_aborted}",
+                        f"# loop_reason: {result.loop_reason or ''}",
+                        f"# last_message_file: {out_file}",
                         "",
                         "## STDERR",
                         result.stderr,
                         "",
-                        "## STDOUT",
+                        "## LAST MESSAGE",
+                        result.last_message or "(empty)",
+                        "",
+                        "## STDOUT (jsonl)",
                         result.stdout,
                     ]
                 ),

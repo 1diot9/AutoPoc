@@ -1,0 +1,43 @@
+# Resume Docker lab build for one Java vulnerability
+
+You are continuing an interrupted AutoPoc Docker session for the vulnerability in `vuln.json`.
+
+## Context
+- A previous turn already researched images, started a build, and/or partially stood up a container.
+- Do **not** restart from scratch. Reuse prior work under `./build/`, any existing `env.json`, and containers labeled for this vuln.
+- Inspect the working directory and Docker state first (`ls`, `docker ps -a --filter label=autopoc=1`, existing Dockerfile) and continue from unfinished work.
+
+## Goals (unchanged)
+1. Prefer an existing public image over rebuilding from scratch.
+2. If building, keep Dockerfile minimal under `./build/`.
+3. Expose the service port and enable JDWP when practical.
+4. Start / repair the container with Docker CLI on this host.
+5. Health-check that the service port responds.
+6. Write / update `env.json` describing the final lab.
+
+## env.json schema
+```json
+{
+  "accepted": true,
+  "image": "repo:tag",
+  "container_id": "...",
+  "container_name": "autopoc-...",
+  "host_port": 18080,
+  "container_port": 8080,
+  "jdwp_host_port": 15005,
+  "jdwp_container_port": 5005,
+  "target_url": "http://127.0.0.1:18080",
+  "notes": "how to use / important caveats",
+  "status": "running"
+}
+```
+
+## Rules
+- Prefer continuing the prior approach unless it is clearly wrong.
+- Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary.
+- Label the container `autopoc=1` and `autopoc.vuln=<identifier>`.
+- Use host port bindings on 127.0.0.1 when possible.
+- Memory/CPU limits: follow `limits.json` if present.
+- If Docker start fails, still write `env.json` with `"accepted": false` and error in `notes`.
+- If you later receive a **conclude-phase** instruction, it overrides any keep-working rule immediately.
+- Print confirmation after writing `env.json`.

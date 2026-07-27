@@ -1,0 +1,30 @@
+# Conclude phase — stop and finalize Docker env
+
+This is the **conclude** phase. It **overrides** any earlier instruction that told you to keep working, continue exploring, wait for results, or perform more actions. **Stop immediately.**
+
+## Task
+1. Inspect the working directory (`env.json`, `./build/`, Docker state if already started).
+2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports).
+3. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
+4. You may run a single `docker ps` / inspect to fill accurate ids/ports if a container was already started earlier in this session.
+
+## env.json schema
+```json
+{
+  "accepted": true,
+  "image": "repo:tag",
+  "container_id": "...",
+  "container_name": "autopoc-...",
+  "host_port": 18080,
+  "container_port": 8080,
+  "jdwp_host_port": 15005,
+  "jdwp_container_port": 5005,
+  "target_url": "http://127.0.0.1:18080",
+  "notes": "facts only",
+  "status": "running|exited|absent"
+}
+```
+
+If nothing usable was created, set `"accepted": false`, `"status": "absent"`, and put the error in `notes`.
+
+After writing `env.json`, print one short confirmation line and stop.

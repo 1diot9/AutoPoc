@@ -114,7 +114,7 @@ export default function HomePage() {
             required
           />
           <button className="primary" disabled={busy} type="submit">
-            {busy ? '提交中…' : '开始分析'}
+            {busy ? '提交中…' : '开始收集漏洞'}
           </button>
         </form>
         {error && <p className="muted" style={{ color: 'var(--danger)' }}>{error}</p>}
@@ -187,7 +187,7 @@ export default function HomePage() {
                     <button
                       type="button"
                       onClick={() =>
-                        api.rerunJob(j.id, 'discover').then(refresh).catch((e: unknown) => setError(String(e)))
+                        api.rerunJob(j.id, 'discover', false).then(refresh).catch((e: unknown) => setError(String(e)))
                       }
                     >
                       重跑 discover

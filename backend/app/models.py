@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
@@ -28,6 +29,12 @@ class ComponentJob(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     component: Mapped[str] = mapped_column(String(256), nullable=False)
+    mode: Mapped[str] = mapped_column(String(32), default="natural_language")
+    input_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # discover 完成后是否自动按优先级跑 docker + poc
+    auto_mode: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 自动模式工作记录（JSON）：靶场 / PoC / 跳过项 / 停容器
+    auto_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(64), default="pending")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -51,6 +58,7 @@ class Vulnerability(Base):
     identifier: Mapped[str] = mapped_column(String(128), nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    vuln_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     affected_versions: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -157,6 +165,8 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    _migrate_component_jobs()
+    _migrate_vulnerabilities()
     with SessionLocal() as db:
         if db.query(AppSettings).first() is None:
             from .config import settings
@@ -170,6 +180,34 @@ def init_db() -> None:
                 )
             )
             db.commit()
+
+
+def _migrate_component_jobs() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(component_jobs)")).fetchall()
+        names = {row[1] for row in rows}
+        if "mode" not in names:
+            conn.execute(
+                text("ALTER TABLE component_jobs ADD COLUMN mode VARCHAR(32) DEFAULT 'natural_language'")
+            )
+        if "input_text" not in names:
+            conn.execute(text("ALTER TABLE component_jobs ADD COLUMN input_text TEXT"))
+        if "auto_mode" not in names:
+            conn.execute(
+                text("ALTER TABLE component_jobs ADD COLUMN auto_mode BOOLEAN DEFAULT 0")
+            )
+        if "auto_summary" not in names:
+            conn.execute(text("ALTER TABLE component_jobs ADD COLUMN auto_summary TEXT"))
+        conn.commit()
+
+
+def _migrate_vulnerabilities() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(vulnerabilities)")).fetchall()
+        names = {row[1] for row in rows}
+        if "vuln_type" not in names:
+            conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN vuln_type VARCHAR(64)"))
+        conn.commit()
 
 
 def get_db():

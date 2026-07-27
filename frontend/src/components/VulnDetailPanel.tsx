@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
+import { Download } from 'lucide-react'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
-import { api, type Vulnerability } from '../api'
-import { Button } from '@/components/ui/button'
+import { api, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { StatusBadge } from '@/components/StatusBadge'
+import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
+import { cn } from '@/lib/utils'
+import ExpandableCode from './ExpandableCode'
+import LiveLogPanel from './LiveLogPanel'
+import MarkdownView from './MarkdownView'
 
 type Tab = 'report' | 'poc' | 'nuclei' | 'logs' | 'shell'
 
@@ -19,66 +25,128 @@ export default function VulnDetailPanel({ vulnId }: Props) {
   const [vuln, setVuln] = useState<Vulnerability | null>(null)
   const [tab, setTab] = useState<Tab>('report')
   const [content, setContent] = useState('')
+  const [events, setEvents] = useState<LogEvent[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
+  const tabRef = useRef<Tab>(tab)
+  tabRef.current = tab
 
   const refresh = async () => {
     const v = await api.getVuln(vulnId)
     setVuln(v)
   }
 
+  const applyArtifact = (data: Awaited<ReturnType<typeof api.getArtifact>>) => {
+    let next = '(空)'
+    if (data.content) next = data.content
+    else if (data.files?.length) {
+      next = data.files.map((f) => `# ${f.path}\n\n${f.content}`).join('\n\n---\n\n')
+    }
+    setContent((prev) => (prev === next ? prev : next))
+  }
+
+  /** 静默刷新当前制品（不清空，避免闪烁） */
+  const silentReloadArtifact = async (kind: Tab) => {
+    if (kind === 'shell' || kind === 'logs') return
+    try {
+      applyArtifact(await api.getArtifact(vulnId, kind))
+    } catch {
+      // 静默失败，保留现有内容
+    }
+  }
+
   useEffect(() => {
     setTab('report')
     setContent('')
+    setEvents([])
     setError(null)
     refresh().catch((e) => setError(String(e)))
     const t = setInterval(() => refresh().catch(() => undefined), 4000)
     return () => clearInterval(t)
   }, [vulnId])
 
+  // 仅切换 tab / vuln 时重新拉制品；轮询更新 vuln 不应打断阅读
   useEffect(() => {
-    if (!vuln) return
     if (tab === 'shell' || tab === 'logs') return
+    let cancelled = false
     setContent('加载中…')
     api
       .getArtifact(vulnId, tab)
       .then((data) => {
-        if (data.content) setContent(data.content)
-        else if (data.files?.length) {
-          setContent(data.files.map((f) => `# ${f.path}\n\n${f.content}`).join('\n\n---\n\n'))
-        } else {
-          setContent('(空)')
-        }
+        if (!cancelled) applyArtifact(data)
       })
-      .catch((e) => setContent(String(e)))
-  }, [tab, vulnId, vuln])
+      .catch((e) => {
+        if (!cancelled) setContent(String(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, vulnId])
 
   useEffect(() => {
-    if (tab !== 'logs' || !vuln) return
-    const runs = [...vuln.phase_runs].sort((a, b) => b.id - a.id)
-    if (!runs.length) {
-      setContent('暂无阶段日志')
-      return
+    let mounted = true
+    setEvents([])
+    const source = new EventSource(`/api/vulns/${vulnId}/stream`)
+    source.onmessage = (event) => {
+      if (!mounted) return
+      const data = JSON.parse(event.data)
+      if (data.type === 'event') {
+        const { type: _t, ...ev } = data
+        setEvents((prev) => [...prev, ev as LogEvent])
+      }
+      if (data.type === 'status') {
+        refresh().catch(() => undefined)
+        // 状态变化时静默刷新当前制品，不清空内容避免闪烁
+        silentReloadArtifact(tabRef.current).catch(() => undefined)
+      }
+      if (data.type === 'end') {
+        source.close()
+      }
     }
-    const latest = runs[0]
-    api
-      .getPhaseLog(vulnId, latest.id)
-      .then(setContent)
-      .catch(async () => {
-        const texts: string[] = []
-        for (const r of runs.slice(0, 3)) {
-          try {
-            const t = await api.getPhaseLog(vulnId, r.id)
-            texts.push(`===== ${r.phase}#${r.id} (${r.status}) =====\n${t}`)
-          } catch {
-            texts.push(`===== ${r.phase}#${r.id} =====\n(log missing)`)
-          }
-        }
-        setContent(texts.join('\n\n'))
-      })
-  }, [tab, vuln, vulnId])
+    source.onerror = () => {
+      source.close()
+      api
+        .getVulnEvents(vulnId, 0)
+        .then((d) => mounted && setEvents(d.events))
+        .catch(() => undefined)
+    }
+    return () => {
+      mounted = false
+      source.close()
+    }
+  }, [vulnId])
+
+  // phase_runs 指纹：仅在阶段记录真正变化时才重载历史日志（null = vuln 尚未加载）
+  const phaseLogKey = vuln
+    ? vuln.phase_runs
+        .filter((run) => run.phase === 'docker' || run.phase === 'poc')
+        .map((run) => `${run.id}:${run.status}`)
+        .join(',')
+    : null
+
+  useEffect(() => {
+    if (tab !== 'logs' || events.length > 0 || phaseLogKey === null || !vuln) return
+    let cancelled = false
+    const runs = [...vuln.phase_runs]
+      .filter((run) => run.phase === 'docker' || run.phase === 'poc')
+      .sort((a, b) => b.id - a.id)
+    const loadPhaseLogs = async () => {
+      if (!runs.length) {
+        if (!cancelled) setContent('暂无 docker / poc 阶段日志')
+        return
+      }
+      const text = await formatPhaseLogs(vulnId, runs)
+      if (!cancelled) setContent((prev) => (prev === text ? prev : text))
+    }
+    loadPhaseLogs().catch((e) => {
+      if (!cancelled) setContent(String(e))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, events.length, phaseLogKey, vulnId])
 
   useEffect(() => {
     if (tab !== 'shell' || !termRef.current) return
@@ -130,11 +198,12 @@ export default function VulnDetailPanel({ vulnId }: Props) {
     }
   }
 
-  const rerun = async (phase: string) => {
+  const rerun = async (phase: string, resume?: boolean | null) => {
     setBusy(true)
     setError(null)
     try {
-      await api.rerunVuln(vulnId, phase)
+      await api.rerunVuln(vulnId, phase, resume)
+      setEvents([])
       await refresh()
     } catch (e) {
       setError(String(e))
@@ -154,6 +223,8 @@ export default function VulnDetailPanel({ vulnId }: Props) {
   }
 
   const env = vuln.docker_env
+  const canResumeDocker = Boolean(vuln.docker_session)
+  const canResumePoc = Boolean(vuln.poc_session)
 
   return (
     <div className="space-y-4">
@@ -165,11 +236,14 @@ export default function VulnDetailPanel({ vulnId }: Props) {
               <h2 className="text-xl font-bold font-mono">{vuln.identifier}</h2>
               <p className="text-sm text-muted-foreground">{vuln.title}</p>
             </div>
-            <StatusBadge status={vuln.status} />
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <VulnTypeBadge vulnType={vuln.vuln_type} />
+              <SeverityBadge severity={vuln.severity} />
+              <StatusBadge status={vuln.status} />
+            </div>
           </div>
           <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
             <span>任务：<span className="text-foreground">#{vuln.job_id}</span></span>
-            {vuln.severity && <span>严重度：<span className="text-foreground">{vuln.severity}</span></span>}
             {vuln.affected_versions && <span>影响版本：<span className="text-foreground">{vuln.affected_versions}</span></span>}
           </div>
           {vuln.summary && <p className="text-sm text-muted-foreground">{vuln.summary}</p>}
@@ -212,13 +286,41 @@ export default function VulnDetailPanel({ vulnId }: Props) {
             >
               停止
             </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker')}>
-              重跑 docker
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('poc')}>
-              重跑 poc
-            </Button>
+            {canResumeDocker ? (
+              <>
+                <Button size="sm" disabled={busy} onClick={() => rerun('docker', true)}>
+                  接续 docker
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
+                  全新 docker
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
+                构建 docker
+              </Button>
+            )}
+            {canResumePoc ? (
+              <>
+                <Button size="sm" disabled={busy} onClick={() => rerun('poc', true)}>
+                  接续 poc
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('poc', false)}>
+                  全新 poc
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('poc', false)}>
+                编写 poc
+              </Button>
+            )}
           </div>
+          {(canResumeDocker || canResumePoc) && (
+            <div className="space-y-1 text-xs text-muted-foreground font-mono">
+              {canResumeDocker && <p>可接续 docker session：{vuln.docker_session}</p>}
+              {canResumePoc && <p>可接续 poc session：{vuln.poc_session}</p>}
+            </div>
+          )}
           {env?.compose_or_run_notes && (
             <pre className="text-xs bg-muted rounded p-2 overflow-auto whitespace-pre-wrap border">
               {env.compose_or_run_notes}
@@ -231,16 +333,53 @@ export default function VulnDetailPanel({ vulnId }: Props) {
       <Card>
         <CardContent className="pt-4">
           <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
-            <TabsList className="mb-3">
-              {(['report', 'poc', 'nuclei', 'logs', 'shell'] as Tab[]).map((t) => (
-                <TabsTrigger key={t} value={t}>{t}</TabsTrigger>
-              ))}
-            </TabsList>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <TabsList>
+                {(['report', 'poc', 'nuclei', 'logs', 'shell'] as Tab[]).map((t) => (
+                  <TabsTrigger key={t} value={t}>{t}</TabsTrigger>
+                ))}
+              </TabsList>
+              {(tab === 'report' || tab === 'poc' || tab === 'nuclei') && (
+                <a
+                  href={api.artifactDownloadUrl(vulnId, tab)}
+                  download
+                  className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
+                >
+                  <Download className="size-3.5" />
+                  下载
+                </a>
+              )}
+            </div>
             {(['report', 'poc', 'nuclei', 'logs'] as Tab[]).map((t) => (
               <TabsContent key={t} value={t}>
-                <pre className="font-mono text-xs bg-[#1c2420] text-[#e8efe9] rounded-lg p-3 overflow-auto max-h-[420px] whitespace-pre-wrap">
-                  {content}
-                </pre>
+                {t === 'logs' ? (
+                  events.length > 0 ? (
+                    <LiveLogPanel
+                      events={events}
+                      placeholder="等待 docker / poc 输出…"
+                      autoScroll
+                      minHeight={360}
+                    />
+                  ) : (
+                    <ExpandableCode
+                      text={content}
+                      placeholder="等待 docker / poc 输出…"
+                      collapsedHeight={400}
+                    />
+                  )
+                ) : t === 'report' ? (
+                  <MarkdownView
+                    text={content === '加载中…' || content === '(空)' ? '' : content}
+                    placeholder={content === '加载中…' ? '加载中…' : '(空)'}
+                    collapsedHeight={400}
+                  />
+                ) : (
+                  <ExpandableCode
+                    text={content}
+                    placeholder="(空)"
+                    collapsedHeight={400}
+                  />
+                )}
               </TabsContent>
             ))}
             <TabsContent value="shell">
@@ -262,4 +401,17 @@ export default function VulnDetailPanel({ vulnId }: Props) {
       </Card>
     </div>
   )
+}
+
+async function formatPhaseLogs(vulnId: number, runs: PhaseRun[]) {
+  const texts: string[] = []
+  for (const r of runs.slice(0, 3)) {
+    try {
+      const t = await api.getPhaseLog(vulnId, r.id)
+      texts.push(`===== ${r.phase}#${r.id} (${r.status}) =====\n${t}`)
+    } catch {
+      texts.push(`===== ${r.phase}#${r.id} =====\n(log missing)`)
+    }
+  }
+  return texts.join('\n\n')
 }

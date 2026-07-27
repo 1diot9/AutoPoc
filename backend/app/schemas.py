@@ -1,11 +1,12 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 
 class JobCreate(BaseModel):
-    component: str = Field(min_length=1, max_length=256)
+    mode: Literal["crawler", "natural_language"] = "natural_language"
+    input: str = Field(min_length=1, max_length=8000)
 
 
 class DockerEnvOut(BaseModel):
@@ -63,6 +64,7 @@ class VulnerabilityOut(BaseModel):
     identifier: str
     title: str
     summary: str | None
+    vuln_type: str | None
     severity: str | None
     source_url: str | None
     affected_versions: str | None
@@ -73,6 +75,8 @@ class VulnerabilityOut(BaseModel):
     docker_env: DockerEnvOut | None = None
     artifact: ArtifactOut | None = None
     phase_runs: list[PhaseRunOut] = []
+    docker_session: str | None = None
+    poc_session: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -80,12 +84,15 @@ class VulnerabilityOut(BaseModel):
 class JobOut(BaseModel):
     id: int
     component: str
+    mode: str
+    input_text: str | None
     status: str
     error: str | None
     created_at: datetime
     updated_at: datetime
     vulnerabilities: list[VulnerabilityOut] = []
     phase_runs: list[PhaseRunOut] = []
+    discover_session: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -93,6 +100,8 @@ class JobOut(BaseModel):
 class JobListOut(BaseModel):
     id: int
     component: str
+    mode: str
+    input_text: str | None
     status: str
     error: str | None
     created_at: datetime
@@ -100,6 +109,13 @@ class JobListOut(BaseModel):
     vuln_count: int = 0
 
     model_config = {"from_attributes": True}
+
+
+class AutoStatusOut(BaseModel):
+    """全局自动模式状态（面向整份漏洞列表，不绑定单个任务）。"""
+
+    running: bool
+    summary: dict[str, Any] | None = None
 
 
 class SettingsOut(BaseModel):
@@ -137,3 +153,5 @@ class ArtifactContentOut(BaseModel):
 
 class RerunRequest(BaseModel):
     phase: str = Field(pattern="^(discover|docker|poc)$")
+    # None=自动（有 session 则接续）；True=强制接续；False=全新 session
+    resume: bool | None = None

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, isJobActive, modeLabel, type Job } from '../api'
+import { api, isJobActive, modeLabel, type Job, type LogEvent } from '../api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -11,15 +11,18 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { StatusBadge } from '@/components/StatusBadge'
+import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
+import LiveLogPanel from '@/components/LiveLogPanel'
 
 export default function JobDetailPage() {
   const { id } = useParams()
   const jobId = Number(id)
   const [job, setJob] = useState<Job | null>(null)
-  const [liveLog, setLiveLog] = useState('')
+  const [events, setEvents] = useState<LogEvent[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [streamKey, setStreamKey] = useState(0)
 
   const refresh = async () => {
     setJob(await api.getJob(jobId))
@@ -33,12 +36,14 @@ export default function JobDetailPage() {
   useEffect(() => {
     if (!Number.isFinite(jobId)) return
     let mounted = true
+    setEvents([])
     const source = new EventSource(`/api/jobs/${jobId}/stream`)
     source.onmessage = (event) => {
       if (!mounted) return
       const data = JSON.parse(event.data)
-      if (data.type === 'log' && data.text) {
-        setLiveLog((prev) => (prev + data.text).slice(-120000))
+      if (data.type === 'event') {
+        const { type: _t, ...ev } = data
+        setEvents((prev) => [...prev, ev as LogEvent])
       }
       if (data.type === 'status') {
         refresh().catch(() => undefined)
@@ -49,20 +54,23 @@ export default function JobDetailPage() {
     }
     source.onerror = () => {
       source.close()
-      api.getJobLog(jobId, 0).then((d) => mounted && setLiveLog(d.text)).catch(() => undefined)
+      api
+        .getJobEvents(jobId, 0)
+        .then((d) => mounted && setEvents(d.events))
+        .catch(() => undefined)
     }
     return () => {
       mounted = false
       source.close()
     }
-  }, [jobId])
+  }, [jobId, streamKey])
 
-  const rerunDiscover = async () => {
+  const rerunDiscover = async (resume?: boolean | null) => {
     setBusy(true)
     setError(null)
     try {
-      await api.rerunJob(jobId, 'discover')
-      setLiveLog('')
+      await api.rerunJob(jobId, 'discover', resume)
+      setStreamKey((k) => k + 1)
       await refresh()
     } catch (e) {
       setError(String(e))
@@ -72,7 +80,7 @@ export default function JobDetailPage() {
   }
 
   const sortedRuns = useMemo(
-    () => [...(job?.phase_runs || [])].sort((a, b) => b.id - a.id),
+    () => [...(job?.phase_runs || [])].filter((r) => r.phase === 'discover').sort((a, b) => b.id - a.id),
     [job],
   )
 
@@ -86,9 +94,11 @@ export default function JobDetailPage() {
     )
   }
 
+  const canResumeDiscover =
+    job.mode !== 'crawler' && Boolean(job.discover_session)
+
   return (
     <div className="space-y-4">
-      {/* 头部信息 */}
       <Card>
         <CardContent className="pt-4 space-y-3">
           <Link to="/jobs" className="text-sm text-primary hover:underline">
@@ -107,28 +117,62 @@ export default function JobDetailPage() {
             </pre>
           )}
           <div className="flex items-center gap-3 flex-wrap">
-            <Button size="sm" disabled={busy} onClick={rerunDiscover}>
-              重跑 discover
-            </Button>
-            <span className="text-sm text-muted-foreground">漏洞数：{job.vulnerabilities.length}</span>
+            {canResumeDiscover ? (
+              <>
+                <Button size="sm" disabled={busy || isJobActive(job.status)} onClick={() => rerunDiscover(true)}>
+                  接续 discover
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || isJobActive(job.status)}
+                  onClick={() => rerunDiscover(false)}
+                >
+                  全新 discover
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || isJobActive(job.status)}
+                onClick={() => rerunDiscover(false)}
+              >
+                重跑 discover
+              </Button>
+            )}
+            <span className="text-sm text-muted-foreground">
+              漏洞数：{job.vulnerabilities.length}（全局自动模式请前往{' '}
+              <Link to="/vulns" className="text-primary hover:underline">
+                漏洞目录
+              </Link>
+              ）
+            </span>
             {isJobActive(job.status) && (
               <span className="text-sm text-muted-foreground">任务运行中，日志实时更新</span>
             )}
           </div>
+          {canResumeDiscover && (
+            <p className="text-xs text-muted-foreground font-mono">
+              可接续 session：{job.discover_session}
+            </p>
+          )}
           {error && <p className="text-sm text-destructive">{error}</p>}
         </CardContent>
       </Card>
 
-      {/* 日志 + 详情 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-base">实时输出</CardTitle>
           </CardHeader>
           <CardContent>
-            <pre className="font-mono text-xs bg-[#1c2420] text-[#e8efe9] rounded-lg p-3 overflow-auto min-h-64 max-h-[560px] whitespace-pre-wrap">
-              {liveLog || '等待输出…'}
-            </pre>
+            <LiveLogPanel
+              events={events}
+              placeholder="等待输出…"
+              autoScroll={isJobActive(job.status)}
+              minHeight={420}
+            />
           </CardContent>
         </Card>
 
@@ -177,7 +221,6 @@ export default function JobDetailPage() {
         </Card>
       </div>
 
-      {/* 关联漏洞 */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base">关联漏洞</CardTitle>
@@ -185,10 +228,13 @@ export default function JobDetailPage() {
         <CardContent>
           <ul className="space-y-1 text-sm">
             {job.vulnerabilities.map((v) => (
-              <li key={v.id} className="flex items-center gap-2">
+              <li key={v.id} className="flex flex-wrap items-center gap-2">
                 <Link to={`/vulns/${v.id}`} className="text-primary hover:underline font-mono">
                   {v.identifier}
                 </Link>
+                <VulnTypeBadge vulnType={v.vuln_type} />
+                <SeverityBadge severity={v.severity} />
+                <StatusBadge status={v.status} />
                 <span className="text-muted-foreground">{v.title}</span>
               </li>
             ))}

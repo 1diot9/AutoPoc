@@ -49,6 +49,7 @@ export type Vulnerability = {
   identifier: string
   title: string
   summary: string | null
+  vuln_type: string | null
   severity: string | null
   source_url: string | null
   affected_versions: string | null
@@ -59,6 +60,26 @@ export type Vulnerability = {
   docker_env: DockerEnv | null
   artifact: Artifact | null
   phase_runs: PhaseRun[]
+  docker_session?: string | null
+  poc_session?: string | null
+}
+
+export type AutoCompletedEntry = {
+  docker: boolean
+  poc: boolean
+}
+
+export type AutoSummary = {
+  running?: boolean
+  stopped?: boolean
+  current?: string | null
+  /** 漏洞编号 → 是否完成 docker / poc */
+  completed?: Record<string, AutoCompletedEntry>
+}
+
+export type AutoStatus = {
+  running: boolean
+  summary: AutoSummary | null
 }
 
 export type Job = {
@@ -72,6 +93,7 @@ export type Job = {
   updated_at: string
   vulnerabilities: Vulnerability[]
   phase_runs: PhaseRun[]
+  discover_session?: string | null
 }
 
 export type JobListItem = {
@@ -108,6 +130,28 @@ export type JobLogChunk = {
   text: string
 }
 
+export type LogEvent = {
+  type?: string
+  ts?: string
+  kind: string
+  text?: string
+  source?: string
+  command?: string
+  output?: string
+  exit_code?: number | null
+  thread_id?: string
+  input?: number
+  total?: number
+  seq?: string
+  phase?: string
+  phase_label?: string
+}
+
+export type EventsChunk = {
+  offset: number
+  events: LogEvent[]
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -124,23 +168,44 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   listJobs: () => request<JobListItem[]>('/api/jobs'),
   createJob: (mode: JobMode, input: string) =>
-    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ mode, input }) }),
+    request<Job>('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ mode, input }),
+    }),
   getJob: (id: number) => request<Job>(`/api/jobs/${id}`),
   getJobLog: (id: number, offset = 0) =>
     request<JobLogChunk>(`/api/jobs/${id}/log?offset=${offset}`),
-  rerunJob: (id: number, phase: string) =>
-    request<Job>(`/api/jobs/${id}/rerun`, { method: 'POST', body: JSON.stringify({ phase }) }),
+  getJobEvents: (id: number, offset = 0) =>
+    request<EventsChunk>(`/api/jobs/${id}/events?offset=${offset}`),
+  rerunJob: (id: number, phase: string, resume?: boolean | null) =>
+    request<Job>(`/api/jobs/${id}/rerun`, {
+      method: 'POST',
+      body: JSON.stringify({ phase, resume: resume ?? null }),
+    }),
+  getAutoStatus: () => request<AutoStatus>('/api/auto'),
+  startAuto: () => request<AutoStatus>('/api/auto/start', { method: 'POST' }),
+  stopAuto: () => request<AutoStatus>('/api/auto/stop', { method: 'POST' }),
+  getAutoEvents: (offset = 0) =>
+    request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listVulns: () => request<Vulnerability[]>('/api/vulns'),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
-  rerunVuln: (id: number, phase: string) =>
+  getVulnLog: (id: number, offset = 0) =>
+    request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
+  getVulnEvents: (id: number, offset = 0) =>
+    request<EventsChunk>(`/api/vulns/${id}/events?offset=${offset}`),
+  rerunVuln: (id: number, phase: string, resume?: boolean | null) =>
     request<Vulnerability>(`/api/vulns/${id}/rerun`, {
       method: 'POST',
-      body: JSON.stringify({ phase }),
+      body: JSON.stringify({ phase, resume: resume ?? null }),
     }),
   getArtifact: (id: number, kind: string) =>
     request<{ kind: string; path: string; content?: string; files: { path: string; content: string }[] }>(
       `/api/vulns/${id}/artifacts/${kind}`,
     ),
+  artifactDownloadUrl: (id: number, kind: 'report' | 'poc' | 'nuclei', file?: string) => {
+    const qs = file ? `?file=${encodeURIComponent(file)}` : ''
+    return `/api/vulns/${id}/artifacts/${kind}/download${qs}`
+  },
   getPhaseLog: async (vulnId: number, phaseRunId: number) => {
     const res = await fetch(`/api/vulns/${vulnId}/phases/${phaseRunId}/log`)
     if (!res.ok) throw new Error(await res.text())

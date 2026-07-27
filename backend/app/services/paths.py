@@ -9,6 +9,22 @@ def job_dir(job_id: int) -> Path:
     return path
 
 
+def job_live_log_path(job_id: int) -> Path:
+    return job_dir(job_id) / "live.log"
+
+
+def job_live_events_path(job_id: int) -> Path:
+    return job_dir(job_id) / "live.events.jsonl"
+
+
+def vuln_live_log_path(job_id: int, vuln_id: int) -> Path:
+    return vuln_dir(job_id, vuln_id) / "live.log"
+
+
+def vuln_live_events_path(job_id: int, vuln_id: int) -> Path:
+    return vuln_dir(job_id, vuln_id) / "live.events.jsonl"
+
+
 def discover_dir(job_id: int) -> Path:
     path = job_dir(job_id) / "discover"
     path.mkdir(parents=True, exist_ok=True)
@@ -47,3 +63,24 @@ def phase_log_path(base: Path, phase: str, run_id: int) -> Path:
     logs = base / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     return logs / f"{phase}_{run_id}.log"
+
+
+def auto_dir() -> Path:
+    """全局自动模式工作目录（跨任务漏洞列表）。"""
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "auto"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def auto_summary_path() -> Path:
+    return auto_dir() / "summary.json"
+
+
+def auto_live_log_path() -> Path:
+    return auto_dir() / "live.log"
+
+
+def auto_live_events_path() -> Path:
+    return auto_dir() / "live.events.jsonl"

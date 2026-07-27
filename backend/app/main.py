@@ -1,8 +1,9 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api import docker_api, jobs, shell, system, vulns
-from .models import init_db
+from .api import auto, docker_api, jobs, shell, system, vulns
+from .models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, init_db
+from .services.live_log import live_log
 
 app = FastAPI(title="AutoPoc", version="0.1.0")
 
@@ -19,11 +20,87 @@ app.include_router(vulns.router)
 app.include_router(docker_api.router)
 app.include_router(system.router)
 app.include_router(shell.router)
+app.include_router(auto.router)
 
 
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
+    _reset_stale_states()
+
+
+# 进程间状态中断的 Job/Vuln 状态集合
+_RUNNING_JOB_STATUSES = {"discovering", "processing", "pending"}
+_RUNNING_VULN_STATUSES = {"queued", "docker_building", "poc_running"}
+
+
+def _reset_stale_states() -> None:
+    """将上次进程中断时遗留的「运行中」状态重置为 failed，并尽量保留可接续的 Codex session。"""
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        stale_jobs = (
+            db.query(ComponentJob)
+            .filter(ComponentJob.status.in_(_RUNNING_JOB_STATUSES))
+            .all()
+        )
+        for job in stale_jobs:
+            job.status = "failed"
+            job.error = "进程重启，任务中断（请手动重跑）"
+
+            running_discover = (
+                db.query(PhaseRun)
+                .filter(
+                    PhaseRun.job_id == job.id,
+                    PhaseRun.phase == "discover",
+                    PhaseRun.status == "running",
+                )
+                .all()
+            )
+            salvage = live_log.find_latest_thread_id(job.id, phase_prefix="discover")
+            for run in running_discover:
+                if salvage and not run.codex_session:
+                    run.codex_session = salvage
+                run.status = "interrupted"
+                run.error = run.error or "进程重启，阶段中断"
+                run.finished_at = now
+
+        stale_vulns = (
+            db.query(Vulnerability)
+            .filter(Vulnerability.status.in_(_RUNNING_VULN_STATUSES))
+            .all()
+        )
+        for vuln in stale_vulns:
+            vuln.status = "failed"
+            vuln.error = "进程重启，阶段中断（请手动重跑）"
+
+            # 关闭仍在 running 的 phase_runs，并从 live.events 捞 session 以便后续接续
+            running_runs = (
+                db.query(PhaseRun)
+                .filter(
+                    PhaseRun.vulnerability_id == vuln.id,
+                    PhaseRun.status == "running",
+                )
+                .all()
+            )
+            salvage = live_log.find_latest_thread_id(
+                vuln.job_id, vuln.id, phase_prefix="poc:"
+            )
+            salvage_docker = live_log.find_latest_thread_id(
+                vuln.job_id, vuln.id, phase_prefix="docker:"
+            )
+            for run in running_runs:
+                if run.phase == "poc" and salvage and not run.codex_session:
+                    run.codex_session = salvage
+                if run.phase == "docker" and salvage_docker and not run.codex_session:
+                    run.codex_session = salvage_docker
+                run.status = "interrupted"
+                run.error = run.error or "进程重启，阶段中断"
+                run.finished_at = now
+
+        if stale_jobs or stale_vulns:
+            db.commit()
 
 
 @app.get("/api/health")

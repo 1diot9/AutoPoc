@@ -37,4 +37,5 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 ## Rules
 - Keep PoC minimal and documented.
 - If reproduction fails, still write best-effort report/PoC/nuclei and set `reproduction_result` accordingly.
+- Keep working until artifacts + `result.json` exist. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
 - Print confirmation after writing `result.json`.

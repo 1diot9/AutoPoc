@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, isJobActive, modeLabel, type JobListItem } from '../api'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Table,
   TableBody,
@@ -49,15 +49,20 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-4">
-      {/* 新建任务 */}
       <Card>
         <CardHeader>
           <CardTitle>新建任务</CardTitle>
+          <CardDescription>
+            仅收集并建档漏洞。Docker / PoC 请在{' '}
+            <Link to="/vulns" className="text-primary hover:underline">
+              漏洞目录
+            </Link>{' '}
+            启动全局自动模式，或在漏洞详情中手动触发。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={onSubmit} className="space-y-3">
-            {/* 模式切换 */}
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
               <Button
                 type="button"
                 variant={mode === 'natural_language' ? 'default' : 'outline'}
@@ -87,14 +92,13 @@ export default function JobsPage() {
               required
             />
             <Button type="submit" disabled={busy}>
-              {busy ? '提交中…' : '创建并运行'}
+              {busy ? '提交中…' : '开始收集漏洞'}
             </Button>
             {error && <p className="text-sm text-destructive">{error}</p>}
           </form>
         </CardContent>
       </Card>
 
-      {/* 任务列表 */}
       <Card>
         <CardHeader>
           <CardTitle>任务列表</CardTitle>
