@@ -54,7 +54,7 @@ export default function HomePage() {
     setBusy(true)
     setError(null)
     try {
-      await api.createJob(component.trim())
+      await api.createJob('natural_language', component.trim())
       await refresh()
     } catch (err) {
       setError(String(err))

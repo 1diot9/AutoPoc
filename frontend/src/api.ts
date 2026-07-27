@@ -1,3 +1,5 @@
+export type JobMode = 'crawler' | 'natural_language'
+
 export type DockerEnv = {
   id: number
   vulnerability_id: number
@@ -62,6 +64,8 @@ export type Vulnerability = {
 export type Job = {
   id: number
   component: string
+  mode: JobMode | string
+  input_text: string | null
   status: string
   error: string | null
   created_at: string
@@ -73,6 +77,8 @@ export type Job = {
 export type JobListItem = {
   id: number
   component: string
+  mode: JobMode | string
+  input_text: string | null
   status: string
   error: string | null
   created_at: string
@@ -97,6 +103,11 @@ export type AppSettings = {
   max_containers: number
 }
 
+export type JobLogChunk = {
+  offset: number
+  text: string
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -112,9 +123,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listJobs: () => request<JobListItem[]>('/api/jobs'),
-  createJob: (component: string) =>
-    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ component }) }),
+  createJob: (mode: JobMode, input: string) =>
+    request<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ mode, input }) }),
   getJob: (id: number) => request<Job>(`/api/jobs/${id}`),
+  getJobLog: (id: number, offset = 0) =>
+    request<JobLogChunk>(`/api/jobs/${id}/log?offset=${offset}`),
   rerunJob: (id: number, phase: string) =>
     request<Job>(`/api/jobs/${id}/rerun`, { method: 'POST', body: JSON.stringify({ phase }) }),
   listVulns: () => request<Vulnerability[]>('/api/vulns'),
@@ -145,4 +158,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+}
+
+export function modeLabel(mode: string | null | undefined): string {
+  if (mode === 'crawler') return '爬虫'
+  return '自然语言'
+}
+
+export function isJobActive(status: string): boolean {
+  return /pending|discovering|processing|queued|docker|poc_running/i.test(status)
 }

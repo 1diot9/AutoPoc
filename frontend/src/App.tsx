@@ -1,13 +1,21 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import HomePage from './pages/HomePage'
-import VulnPage from './pages/VulnPage'
+import AppLayout from './components/AppLayout'
+import JobDetailPage from './pages/JobDetailPage'
+import JobsPage from './pages/JobsPage'
+import VulnsPage from './pages/VulnsPage'
+import SettingsPage from './pages/SettingsPage'
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/vulns/:id" element={<VulnPage />} />
+        <Route element={<AppLayout />}>
+          <Route path="/" element={<VulnsPage />} />
+          <Route path="/vulns/:id" element={<VulnsPage />} />
+          <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/jobs/:id" element={<JobDetailPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
