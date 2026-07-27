@@ -171,11 +171,20 @@ class PipelineManager:
         return True
 
     def stop_auto_pipeline(self) -> bool:
-        """请求停止全局自动模式（当前漏洞阶段结束后生效）。"""
-        if not self.is_auto_running():
+        """立即停止全局自动模式：设停止标志并杀掉当前 Codex 进程。"""
+        if not self.is_auto_running() and not self._auto_stop.is_set():
             return False
         self._auto_stop.set()
-        live_log.append_auto("收到停止请求，将在当前漏洞处理完后停止", source="system")
+        killed = codex_runner.cancel_active()
+        summary = self.get_auto_summary() or {}
+        summary["running"] = True
+        summary["stopping"] = True
+        self._persist_auto_summary(summary)
+        live_log.append_auto(
+            f"收到停止请求，正在中止当前任务"
+            + (f"（已终止 {killed} 个 Codex 进程）" if killed else ""),
+            source="system",
+        )
         return True
 
     def is_auto_running(self) -> bool:
@@ -183,6 +192,9 @@ class PipelineManager:
         with self._lock:
             t = self._threads.get(key)
             return t is not None and t.is_alive()
+
+    def is_auto_stopping(self) -> bool:
+        return self.is_auto_running() and self._auto_stop.is_set()
 
     def get_auto_summary(self) -> dict[str, Any] | None:
         path = paths.auto_summary_path()
@@ -404,11 +416,17 @@ class PipelineManager:
             )
             with sem:
                 if phase == "docker":
-                    ok = self._phase_docker(vuln_id, resume=resume)
+                    ok = self._phase_docker(
+                        vuln_id, resume=resume, cancel_event=self._auto_stop
+                    )
                 else:
-                    ok = self._phase_poc(vuln_id, resume=resume)
+                    ok = self._phase_poc(
+                        vuln_id, resume=resume, cancel_event=self._auto_stop
+                    )
             if ok:
                 return True, attempts
+            if self._auto_stop.is_set():
+                return False, attempts
 
             if resume_idx >= max_resumes:
                 break
@@ -464,10 +482,17 @@ class PipelineManager:
             if poc is not None:
                 entry["poc"] = poc
 
-        def snapshot(*, running: bool, current: str | None = None, stopped: bool = False) -> dict[str, Any]:
+        def snapshot(
+            *,
+            running: bool,
+            current: str | None = None,
+            stopped: bool = False,
+            stopping: bool = False,
+        ) -> dict[str, Any]:
             return {
                 "running": running,
                 "stopped": stopped,
+                "stopping": stopping,
                 "current": current,
                 "completed": completed,
             }
@@ -583,7 +608,7 @@ class PipelineManager:
 
             self._stop_vuln_container(job_id, vuln_id)
 
-        summary = snapshot(running=False, stopped=aborted)
+        summary = snapshot(running=False, stopped=aborted, stopping=False)
         self._persist_auto_summary(summary)
         done_docker = sum(1 for v in completed.values() if v.get("docker"))
         done_poc = sum(1 for v in completed.values() if v.get("poc"))
@@ -914,7 +939,12 @@ class PipelineManager:
         if stale:
             db.commit()
 
-    def _phase_docker(self, vuln_id: int, resume: bool | None = None) -> bool:
+    def _phase_docker(
+        self,
+        vuln_id: int,
+        resume: bool | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         with SessionLocal() as db:
             vuln = (
                 db.query(Vulnerability)
@@ -1065,7 +1095,22 @@ class PipelineManager:
                 conclude_prompt=conclude_prompt,
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
+                cancel_event=cancel_event,
             )
+
+            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                vuln.status = "failed"
+                vuln.error = "已取消（自动模式停止）"
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="cancelled",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                    error=vuln.error,
+                )
+                db.commit()
+                return False
 
             env_meta: dict[str, Any] = _load_json_file(env_file) or {}
             if not env_meta:
@@ -1126,7 +1171,12 @@ class PipelineManager:
     ) -> None:
         self._close_stale_phase_runs(db, vuln, "poc", salvage_session)
 
-    def _phase_poc(self, vuln_id: int, resume: bool | None = None) -> bool:
+    def _phase_poc(
+        self,
+        vuln_id: int,
+        resume: bool | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         with SessionLocal() as db:
             vuln = (
                 db.query(Vulnerability)
@@ -1285,7 +1335,22 @@ class PipelineManager:
                 conclude_prompt=conclude_prompt,
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
+                cancel_event=cancel_event,
             )
+
+            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                vuln.status = "failed"
+                vuln.error = "已取消（自动模式停止）"
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="cancelled",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                    error=vuln.error,
+                )
+                db.commit()
+                return False
 
             result_meta: dict[str, Any] = _load_json_file(result_file) or {}
             if not result_meta:

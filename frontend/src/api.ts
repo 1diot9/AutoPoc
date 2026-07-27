@@ -72,6 +72,7 @@ export type AutoCompletedEntry = {
 export type AutoSummary = {
   running?: boolean
   stopped?: boolean
+  stopping?: boolean
   current?: string | null
   /** 漏洞编号 → 是否完成 docker / poc */
   completed?: Record<string, AutoCompletedEntry>
@@ -79,6 +80,7 @@ export type AutoSummary = {
 
 export type AutoStatus = {
   running: boolean
+  stopping?: boolean
   summary: AutoSummary | null
 }
 

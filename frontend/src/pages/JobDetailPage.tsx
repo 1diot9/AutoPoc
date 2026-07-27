@@ -142,9 +142,9 @@ export default function JobDetailPage() {
               </Button>
             )}
             <span className="text-sm text-muted-foreground">
-              漏洞数：{job.vulnerabilities.length}（全局自动模式请前往{' '}
-              <Link to="/vulns" className="text-primary hover:underline">
-                漏洞目录
+              漏洞数：{job.vulnerabilities.length}（批量处理请前往{' '}
+              <Link to="/auto" className="text-primary hover:underline">
+                自动模式
               </Link>
               ）
             </span>

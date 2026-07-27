@@ -15,6 +15,12 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
+## Language (mandatory)
+- Write **`../report.md` entirely in Chinese** (摘要、环境、复现步骤、证据、结论等正文均为中文；CVE/组件专有名词可保留英文原文)。
+- PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
+- `poc/README.md` 用中文写清用法、目标端口、依赖与示例命令。
+- Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
+
 ## result.json schema
 ```json
 {
@@ -35,7 +41,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 - Prefer matchers that succeed against this lab when the issue is present.
 
 ## Rules
-- Keep PoC minimal and documented.
+- Keep PoC minimal and documented (Chinese help text + comments as required above).
 - If reproduction fails, still write best-effort report/PoC/nuclei and set `reproduction_result` accordingly.
 - Keep working until artifacts + `result.json` exist. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
 - Print confirmation after writing `result.json`.

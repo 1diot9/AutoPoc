@@ -10,11 +10,15 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 ## Goals (unchanged)
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).
 2. Produce / update:
-   - `../report.md`
-   - runnable PoC under `./` plus short `README.md`
+   - `../report.md`（**全文中文**）
+   - runnable PoC under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
    - `../nuclei/*.yaml`
 3. Write `result.json` with the schema below when done.
 4. Java remote debugging MCP (`Java-debug-mcp`) remains available if helpful.
+
+## Language (mandatory)
+- `../report.md` must be Chinese throughout.
+- PoC `-h` / `--help`, user-facing messages, and code comments must be Chinese (identifiers may stay English).
 
 ## result.json schema
 ```json
@@ -33,6 +37,6 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 ## Rules
 - Prefer continuing the prior approach unless it is clearly wrong.
 - If the lab container is down, bring it back only if needed (do not rebuild from zero unless necessary).
-- Keep PoC minimal and documented.
+- Keep PoC minimal and documented; if existing report/help/comments are English, rewrite them to Chinese before finishing.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
 - Print confirmation after writing `result.json`.

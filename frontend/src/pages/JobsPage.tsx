@@ -53,11 +53,11 @@ export default function JobsPage() {
         <CardHeader>
           <CardTitle>新建任务</CardTitle>
           <CardDescription>
-            仅收集并建档漏洞。Docker / PoC 请在{' '}
-            <Link to="/vulns" className="text-primary hover:underline">
-              漏洞目录
-            </Link>{' '}
-            启动全局自动模式，或在漏洞详情中手动触发。
+            仅收集并建档漏洞。批量 Docker / PoC 请前往{' '}
+            <Link to="/auto" className="text-primary hover:underline">
+              自动模式
+            </Link>
+            ，或在漏洞详情中手动触发。
           </CardDescription>
         </CardHeader>
         <CardContent>

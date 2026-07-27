@@ -7,6 +7,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 2. Finalize `result.json` based **only on facts already established** in this session / files.
 3. Do **not** launch new exploitation attempts, rebuild the lab, or start open-ended research.
 4. You may make minimal one-shot edits so that `result.json` / report paths are consistent with files on disk.
+5. Language check (minimal edits only): if `../report.md` or PoC `-h`/`--help`/comments are still English, convert them to Chinese before writing `result.json`.
 
 ## result.json schema
 ```json

@@ -115,6 +115,7 @@ class AutoStatusOut(BaseModel):
     """全局自动模式状态（面向整份漏洞列表，不绑定单个任务）。"""
 
     running: bool
+    stopping: bool = False
     summary: dict[str, Any] | None = None
 
 

@@ -13,9 +13,10 @@ router = APIRouter(prefix="/api/auto", tags=["auto"])
 def get_auto_status():
     summary = pipeline_manager.get_auto_summary()
     running = pipeline_manager.is_auto_running()
+    stopping = pipeline_manager.is_auto_stopping()
     if summary is not None:
-        summary = {**summary, "running": running}
-    return AutoStatusOut(running=running, summary=summary)
+        summary = {**summary, "running": running, "stopping": stopping}
+    return AutoStatusOut(running=running, stopping=stopping, summary=summary)
 
 
 @router.post("/start", response_model=AutoStatusOut)
@@ -38,8 +39,9 @@ def start_auto(db: Session = Depends(get_db)):
 
 @router.post("/stop", response_model=AutoStatusOut)
 def stop_auto():
-    if not pipeline_manager.stop_auto_pipeline():
+    if not pipeline_manager.is_auto_running() and not pipeline_manager.is_auto_stopping():
         raise HTTPException(409, "自动模式未在运行")
+    pipeline_manager.stop_auto_pipeline()
     return get_auto_status()
 
 

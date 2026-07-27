@@ -1,5 +1,11 @@
 # AutoPoc v0.1 产物格式（以 CVE-2023-46604 ActiveMQ 为例）
 
+## 语言要求
+
+- `report.md`：**全文中文**（CVE/组件名等专有名词可保留英文）。
+- PoC：`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。
+- Nuclei `info` 字段可不强制中文。
+
 ## report.md 结构
 
 ```markdown
@@ -32,12 +38,12 @@
 
 ```
 poc/
-  README.md          # 用法、目标端口、依赖
-  exploit.py         # 或 poc.sh / 载荷文件
+  README.md          # 用法、目标端口、依赖（中文）
+  exploit.py         # 或 poc.sh / 载荷文件（-help 与注释用中文）
   payload.bin        # 可选
 ```
 
-`README.md` 至少包含：目标 URL/端口、前置条件、一条可执行命令。
+`README.md` 至少包含：目标 URL/端口、前置条件、一条可执行命令（中文说明）。
 
 ## nuclei/*.yaml
 

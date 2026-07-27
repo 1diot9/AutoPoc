@@ -32,6 +32,7 @@ class CodexResult:
     agent_text: str = ""
     loop_aborted: bool = False
     loop_reason: str = ""
+    cancelled: bool = False
 
     @property
     def parse_text(self) -> str:
@@ -46,6 +47,7 @@ class CodexResult:
         return (
             self.timed_out
             or self.loop_aborted
+            or self.cancelled
             or self.returncode not in (0, None)
         )
 
@@ -341,6 +343,18 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
 
 
 class CodexRunner:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active_procs: list[subprocess.Popen[str]] = []
+
+    def cancel_active(self) -> int:
+        """立即杀掉当前活跃的 Codex 进程（用于自动模式停止）。"""
+        with self._lock:
+            procs = list(self._active_procs)
+        for proc in procs:
+            _kill_process_tree(proc)
+        return len(procs)
+
     def run(
         self,
         prompt: str,
@@ -356,6 +370,7 @@ class CodexRunner:
         conclude_prompt: str | None = None,
         conclude_timeout: int | None = None,
         needs_conclude: Callable[[CodexResult], bool] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> CodexResult:
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
@@ -377,7 +392,13 @@ class CodexRunner:
             on_event=on_event,
             on_session=on_session,
             stream_label=stream_label,
+            cancel_event=cancel_event,
         )
+
+        # 用户取消：不再进入 conclude，尽快退出
+        if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+            result.cancelled = True
+            return result
 
         should_conclude = False
         if conclude_prompt and result.session_id:
@@ -422,7 +443,12 @@ class CodexRunner:
                 on_event=on_event,
                 on_session=on_session,
                 stream_label=f"{stream_label}:conclude",
+                cancel_event=cancel_event,
             )
+            if conclude.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                result.cancelled = True
+                result.returncode = 130
+                return result
             # 收尾优先采用其产物；session 保持首轮/预置
             merged = CodexResult(
                 returncode=conclude.returncode if not conclude.timed_out else result.returncode,
@@ -438,6 +464,7 @@ class CodexRunner:
                 ),
                 loop_aborted=result.loop_aborted or conclude.loop_aborted,
                 loop_reason=conclude.loop_reason or result.loop_reason,
+                cancelled=conclude.cancelled,
             )
             # 若收尾写出了可用正文，用收尾的 exit；否则保留首轮失败码便于上层诊断
             if conclude.returncode == 0 and (conclude.last_message or conclude.agent_text):
@@ -459,6 +486,7 @@ class CodexRunner:
         on_event: Callable[[dict[str, Any]], None] | None,
         on_session: Callable[[str], None] | None = None,
         stream_label: str = "codex",
+        cancel_event: threading.Event | None = None,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
         out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
@@ -500,6 +528,8 @@ class CodexRunner:
             bufsize=1,
             start_new_session=True,
         )
+        with self._lock:
+            self._active_procs.append(proc)
         assert proc.stdout and proc.stderr
         t_out = threading.Thread(
             target=_pump_jsonl,
@@ -516,21 +546,34 @@ class CodexRunner:
 
         timed_out = False
         loop_aborted = False
+        cancelled = False
         deadline = started + timeout
-        while True:
-            if state.abort_event.is_set():
-                loop_aborted = True
-                _kill_process_tree(proc)
-                break
-            if proc.poll() is not None:
-                break
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                timed_out = True
-                _kill_process_tree(proc)
-                break
-            # 短等 abort；超时则继续轮询
-            state.abort_event.wait(timeout=min(0.5, remaining))
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    _kill_process_tree(proc)
+                    break
+                if state.abort_event.is_set():
+                    loop_aborted = True
+                    _kill_process_tree(proc)
+                    break
+                if proc.poll() is not None:
+                    break
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    timed_out = True
+                    _kill_process_tree(proc)
+                    break
+                # 短等 abort / cancel；超时则继续轮询
+                if cancel_event is not None:
+                    cancel_event.wait(timeout=min(0.5, remaining))
+                else:
+                    state.abort_event.wait(timeout=min(0.5, remaining))
+        finally:
+            with self._lock:
+                if proc in self._active_procs:
+                    self._active_procs.remove(proc)
 
         t_out.join(timeout=2)
         t_err.join(timeout=2)
@@ -544,6 +587,14 @@ class CodexRunner:
                 f"\n[autopoc] aborted commentary loop: {loop_reason}\n"
                 f"[autopoc] stderr_tail: {diag}\n"
             )
+        if cancelled:
+            diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
+            stderr += (
+                "\n[autopoc] cancelled by user\n"
+                f"[autopoc] stderr_tail: {diag}\n"
+            )
+            if on_event:
+                on_event({"kind": "system", "text": "已取消（用户停止）"})
         if timed_out:
             diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
             stderr += (
@@ -569,7 +620,9 @@ class CodexRunner:
                 state.found_session[0] if state.found_session else None
             ) or extract_session(stderr, stdout)
 
-        if timed_out:
+        if cancelled:
+            rc = 130
+        elif timed_out:
             rc = 124
         elif loop_aborted:
             rc = 125
@@ -590,6 +643,7 @@ class CodexRunner:
             agent_text=agent_text,
             loop_aborted=loop_aborted,
             loop_reason=loop_reason,
+            cancelled=cancelled,
         )
 
         if log_path:
