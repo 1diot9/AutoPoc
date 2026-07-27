@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RUN_DIR="$ROOT/.run"
+BACKEND_PID="$RUN_DIR/backend.pid"
+FRONTEND_PID="$RUN_DIR/frontend.pid"
+BACKEND_LOG="$RUN_DIR/backend.log"
+FRONTEND_LOG="$RUN_DIR/frontend.log"
+
+mkdir -p "$RUN_DIR"
+
+is_running() {
+  local pid_file="$1"
+  [[ -f "$pid_file" ]] || return 1
+  local pid
+  pid="$(cat "$pid_file")"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+if is_running "$BACKEND_PID"; then
+  echo "后端已在运行 (PID $(cat "$BACKEND_PID"))，请先执行 ./scripts/stop.sh"
+  exit 1
+fi
+if is_running "$FRONTEND_PID"; then
+  echo "前端已在运行 (PID $(cat "$FRONTEND_PID"))，请先执行 ./scripts/stop.sh"
+  exit 1
+fi
+
+# 端口占用检查
+for port in 8000 5173; do
+  if lsof -ti ":$port" >/dev/null 2>&1; then
+    echo "端口 $port 已被占用，请先释放或执行 ./scripts/stop.sh"
+    exit 1
+  fi
+done
+
+echo "正在启动 AutoPoc…"
+
+# 后端
+cd "$ROOT/backend"
+if [[ ! -d .venv ]]; then
+  python3 -m venv .venv
+  .venv/bin/pip install -r requirements.txt
+fi
+nohup "$ROOT/backend/.venv/bin/uvicorn" app.main:app \
+  --app-dir "$ROOT/backend" \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --reload \
+  >"$BACKEND_LOG" 2>&1 &
+echo $! >"$BACKEND_PID"
+
+# 前端
+cd "$ROOT/frontend"
+if [[ ! -d node_modules ]]; then
+  npm install
+fi
+nohup npm run dev -- --host 127.0.0.1 --port 5173 >"$FRONTEND_LOG" 2>&1 &
+echo $! >"$FRONTEND_PID"
+
+sleep 1
+if ! is_running "$BACKEND_PID"; then
+  echo "后端启动失败，查看日志: $BACKEND_LOG"
+  tail -20 "$BACKEND_LOG" 2>/dev/null || true
+  exit 1
+fi
+if ! is_running "$FRONTEND_PID"; then
+  echo "前端启动失败，查看日志: $FRONTEND_LOG"
+  tail -20 "$FRONTEND_LOG" 2>/dev/null || true
+  "$ROOT/scripts/stop.sh" 2>/dev/null || true
+  exit 1
+fi
+
+echo ""
+echo "AutoPoc 已启动"
+echo "  API:  http://127.0.0.1:8000"
+echo "  UI:   http://127.0.0.1:5173"
+echo "  日志: $RUN_DIR/*.log"
+echo "  停止: ./scripts/stop.sh"
+echo ""

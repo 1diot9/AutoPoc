@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import json
+import socket
+from typing import Any
+
+import docker
+from docker.errors import DockerException, NotFound
+from docker.models.containers import Container
+
+from ..config import settings
+
+
+class DockerService:
+    def __init__(self) -> None:
+        self._client: docker.DockerClient | None = None
+
+    @property
+    def client(self) -> docker.DockerClient:
+        if self._client is None:
+            self._client = docker.from_env()
+        return self._client
+
+    def ping(self) -> bool:
+        try:
+            self.client.ping()
+            return True
+        except DockerException:
+            return False
+
+    def find_free_port(self) -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def get_container(self, container_id: str) -> Container | None:
+        try:
+            return self.client.containers.get(container_id)
+        except NotFound:
+            return None
+
+    def container_status(self, container_id: str | None) -> str:
+        if not container_id:
+            return "absent"
+        c = self.get_container(container_id)
+        if c is None:
+            return "absent"
+        return c.status
+
+    def list_autopoc_containers(self) -> list[dict[str, Any]]:
+        containers = self.client.containers.list(all=True, filters={"label": "autopoc=1"})
+        result = []
+        for c in containers:
+            ports = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
+            result.append(
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "status": c.status,
+                    "image": c.image.tags[0] if c.image.tags else c.image.short_id,
+                    "ports": ports,
+                    "labels": c.labels,
+                }
+            )
+        return result
+
+    def count_running(self) -> tuple[int, int]:
+        all_c = self.client.containers.list(all=True, filters={"label": "autopoc=1"})
+        running = [c for c in all_c if c.status == "running"]
+        return len(running), len(all_c)
+
+    def start(self, container_id: str) -> str:
+        c = self.client.containers.get(container_id)
+        if c.status != "running":
+            c.start()
+        c.reload()
+        return c.status
+
+    def stop(self, container_id: str) -> str:
+        c = self.client.containers.get(container_id)
+        if c.status == "running":
+            c.stop(timeout=10)
+        c.reload()
+        return c.status
+
+    def remove(self, container_id: str, force: bool = True) -> None:
+        c = self.get_container(container_id)
+        if c is not None:
+            c.remove(force=force)
+
+    def run_container(
+        self,
+        *,
+        image: str,
+        name: str,
+        ports: dict[str, int],
+        env: dict[str, str] | None = None,
+        command: str | list[str] | None = None,
+        memory: str | None = None,
+        nano_cpus: int | None = None,
+        labels: dict[str, str] | None = None,
+        volumes: dict[str, dict[str, str]] | None = None,
+        detach: bool = True,
+    ) -> Container:
+        merged_labels = {"autopoc": "1", **(labels or {})}
+        kwargs: dict[str, Any] = {
+            "image": image,
+            "name": name,
+            "ports": ports,
+            "environment": env or {},
+            "labels": merged_labels,
+            "detach": detach,
+            "restart_policy": {"Name": "no"},
+        }
+        if command is not None:
+            kwargs["command"] = command
+        if memory:
+            kwargs["mem_limit"] = memory
+        if nano_cpus is not None:
+            kwargs["nano_cpus"] = nano_cpus
+        if volumes:
+            kwargs["volumes"] = volumes
+        return self.client.containers.run(**kwargs)
+
+    def ensure_image(self, image: str) -> None:
+        try:
+            self.client.images.get(image)
+        except NotFound:
+            self.client.images.pull(image)
+
+    def build_image(self, path: str, tag: str) -> str:
+        image, _logs = self.client.images.build(path=path, tag=tag, rm=True)
+        return tag if image.tags else image.id
+
+    def exec_create_interactive(self, container_id: str, cmd: list[str] | None = None):
+        api = self.client.api
+        c = self.client.containers.get(container_id)
+        if c.status != "running":
+            raise RuntimeError(f"container {container_id} is not running")
+        exec_id = api.exec_create(
+            container_id,
+            cmd or ["/bin/sh"],
+            stdin=True,
+            tty=True,
+            stdout=True,
+            stderr=True,
+        )["Id"]
+        sock = api.exec_start(exec_id, socket=True, tty=True)
+        return sock
+
+    def stats_summary(self) -> dict[str, Any]:
+        running, total = self.count_running()
+        return {"docker_containers_running": running, "docker_containers_total": total}
+
+    def load_env_meta(self, meta_path: str) -> dict[str, Any]:
+        with open(meta_path, encoding="utf-8") as f:
+            return json.load(f)
+
+
+docker_service = DockerService()
+
+
+def cpus_to_nano(cpus: float) -> int:
+    return int(cpus * 1e9)
+
+
+def build_target_url(host_port: int | None, scheme: str = "http") -> str | None:
+    if host_port is None:
+        return None
+    return f"{scheme}://{settings.target_host}:{host_port}"

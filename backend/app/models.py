@@ -1,0 +1,180 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+from .config import DB_PATH
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class ComponentJob(Base):
+    __tablename__ = "component_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    component: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), default="pending")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    vulnerabilities: Mapped[list["Vulnerability"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+    phase_runs: Mapped[list["PhaseRun"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+
+
+class Vulnerability(Base):
+    __tablename__ = "vulnerabilities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("component_jobs.id"), nullable=False)
+    identifier: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    affected_versions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(64), default="discovered")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    job: Mapped["ComponentJob"] = relationship(back_populates="vulnerabilities")
+    docker_env: Mapped["DockerEnv | None"] = relationship(
+        back_populates="vulnerability", uselist=False, cascade="all, delete-orphan"
+    )
+    artifact: Mapped["Artifact | None"] = relationship(
+        back_populates="vulnerability", uselist=False, cascade="all, delete-orphan"
+    )
+    phase_runs: Mapped[list["PhaseRun"]] = relationship(
+        back_populates="vulnerability", cascade="all, delete-orphan"
+    )
+
+
+class DockerEnv(Base):
+    __tablename__ = "docker_envs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vulnerability_id: Mapped[int] = mapped_column(
+        ForeignKey("vulnerabilities.id"), unique=True, nullable=False
+    )
+    image: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    container_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(64), default="absent")
+    host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    jdwp_host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    jdwp_container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    target_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    memory_limit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cpu_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    compose_or_run_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    vulnerability: Mapped["Vulnerability"] = relationship(back_populates="docker_env")
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vulnerability_id: Mapped[int] = mapped_column(
+        ForeignKey("vulnerabilities.id"), unique=True, nullable=False
+    )
+    report_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    poc_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    nuclei_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    reproduction_result: Mapped[str] = mapped_column(String(32), default="unknown")
+    nuclei_result: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    nuclei_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    vulnerability: Mapped["Vulnerability"] = relationship(back_populates="artifact")
+
+
+class PhaseRun(Base):
+    __tablename__ = "phase_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("component_jobs.id"), nullable=True)
+    vulnerability_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vulnerabilities.id"), nullable=True
+    )
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    codex_session: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    log_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    job: Mapped["ComponentJob | None"] = relationship(back_populates="phase_runs")
+    vulnerability: Mapped["Vulnerability | None"] = relationship(back_populates="phase_runs")
+
+
+class AppSettings(Base):
+    __tablename__ = "app_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    max_concurrent_vuln_phases: Mapped[int] = mapped_column(Integer, default=1)
+    default_container_memory: Mapped[str] = mapped_column(String(32), default="1g")
+    default_container_cpus: Mapped[float] = mapped_column(Float, default=1.0)
+    max_containers: Mapped[int] = mapped_column(Integer, default=5)
+
+
+engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+def init_db() -> None:
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        if db.query(AppSettings).first() is None:
+            from .config import settings
+
+            db.add(
+                AppSettings(
+                    max_concurrent_vuln_phases=settings.max_concurrent_vuln_phases,
+                    default_container_memory=settings.default_container_memory,
+                    default_container_cpus=settings.default_container_cpus,
+                    max_containers=settings.max_containers,
+                )
+            )
+            db.commit()
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
