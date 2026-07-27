@@ -1,0 +1,43 @@
+---
+description: 前端 UI 组件必须使用 shadcn/ui，禁止手写等价基础组件或裸 CSS
+globs: frontend/**/*.{tsx,ts,css}
+alwaysApply: false
+---
+
+# 前端 shadcn/ui 规范
+
+## 规则
+
+- 所有 UI 组件（按钮、输入框、卡片、表格、徽章、对话框等）**必须优先使用 shadcn/ui**
+- 添加新组件：`cd frontend && npx shadcn@latest add <name>`，组件落在 `src/components/ui/`
+- 样式只用 Tailwind utility class，禁止新增裸 CSS 类
+- 主题固定暗色，不引入亮色覆盖
+- 路径统一用 `@/` 别名（指向 `src/`）
+
+## 正确示例
+
+```tsx
+// ✅ 使用 shadcn Button
+import { Button } from '@/components/ui/button'
+<Button variant="outline" size="sm">操作</Button>
+
+// ✅ 使用 shadcn Card
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+
+// ✅ 状态标签用统一组件
+import { StatusBadge } from '@/components/StatusBadge'
+<StatusBadge status={job.status} />
+```
+
+## 错误示例
+
+```tsx
+// ❌ 手写 button 样式
+<button className="bg-green-500 text-white px-4 py-2 rounded">操作</button>
+
+// ❌ 裸 CSS 类
+// .my-card { border: 1px solid #333; border-radius: 8px; }
+
+// ❌ 内联重复实现状态 Badge
+<span className={`badge ${status === 'ok' ? 'text-green-400' : ''}`}>{status}</span>
+```
