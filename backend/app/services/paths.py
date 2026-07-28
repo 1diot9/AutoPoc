@@ -55,6 +55,12 @@ def nuclei_dir(job_id: int, vuln_id: int) -> Path:
     return path
 
 
+def exp_dir(job_id: int, vuln_id: int) -> Path:
+    path = vuln_dir(job_id, vuln_id) / "exp"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def report_path(job_id: int, vuln_id: int) -> Path:
     return vuln_dir(job_id, vuln_id) / "report.md"
 

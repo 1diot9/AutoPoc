@@ -3,11 +3,12 @@
 This is the **conclude** phase. It **overrides** any earlier instruction that told you to keep working, continue exploring, wait for results, or perform more actions. **Stop immediately.**
 
 ## Task
-1. Inspect the working directory and existing artifacts (`../report.md`, PoC files, `../nuclei/`, `result.json`).
+1. Inspect the working directory and existing artifacts (`../report.md`, PoC files, `../nuclei/`, `../exp/`, `result.json`).
 2. Finalize `result.json` based **only on facts already established** in this session / files.
 3. Do **not** launch new exploitation attempts, rebuild the lab, or start open-ended research.
 4. You may make minimal one-shot edits so that `result.json` / report paths are consistent with files on disk.
 5. Language check (minimal edits only): if `../report.md` or PoC `-h`/`--help`/comments are still English, convert them to Chinese before writing `result.json`.
+6. If exploit logic is already clear in PoC/report but `../exp/` lacks a paired `.go`+`.yml`, add a best-effort Enten module from confirmed facts only (no new research). Spec: `templates/enten-format.md`.
 
 ## result.json schema
 ```json
@@ -19,6 +20,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
   "report_path": "../report.md",
   "poc_path": ".",
   "nuclei_path": "../nuclei",
+  "exp_path": "../exp",
   "notes": "key observations — facts only, no completion claims beyond evidence"
 }
 ```
@@ -26,4 +28,5 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 Rules:
 - `reproduction_result` must reflect evidence, not aspiration.
 - If unsure, use `unknown` / `fail` rather than `success`.
+- Missing Enten exp is allowed; set `exp_path` only if files exist.
 - After writing `result.json`, print one short confirmation line and stop.

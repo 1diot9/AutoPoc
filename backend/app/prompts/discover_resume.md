@@ -41,6 +41,8 @@ Notes:
 
 ## Rules
 - Prefer continuing the prior approach unless it is clearly wrong.
+- If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
+- If no User direction is given, continue unfinished work as before.
 - Merge / refine the existing list rather than discarding good entries.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
 - After writing `vulnerabilities.json`, print a short confirmation.

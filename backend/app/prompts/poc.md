@@ -12,6 +12,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
    - `./` (this `poc/` directory) — runnable PoC scripts/payloads + short `README.md`
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue
+   - `../exp/*.go` + `../exp/*.yml` — Enten format exploit module (paired files, flat under `exp/`)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
@@ -20,6 +21,17 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 - PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
 - `poc/README.md` 用中文写清用法、目标端口、依赖与示例命令。
 - Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
+
+## Enten exp (mandatory when exploitation is understood)
+- Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
+- Write **paired** files directly under `../exp/` (no `{app}/` subdirectory):
+  - `../exp/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
+  - `../exp/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI
+  - optional `../exp/app.go` with `const AppName = "..."`
+- Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName`; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
+- Go deeper than the standalone PoC: at least a detection attack (`check`/`detect`) plus a real exploit action with form args where needed.
+- Prefer `enten/pkg/args` (`StringParam`) and `enten/pkg/http` for HTTP; emit via `emitter`; return `*core.ExpResult`.
+- Do **not** write `attack-chain.yml`.
 
 ## result.json schema
 ```json
@@ -31,6 +43,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
   "report_path": "../report.md",
   "poc_path": ".",
   "nuclei_path": "../nuclei",
+  "exp_path": "../exp",
   "notes": "key observations"
 }
 ```
@@ -42,6 +55,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 
 ## Rules
 - Keep PoC minimal and documented (Chinese help text + comments as required above).
-- If reproduction fails, still write best-effort report/PoC/nuclei and set `reproduction_result` accordingly.
+- If reproduction fails, still write best-effort report/PoC/nuclei/exp and set `reproduction_result` accordingly.
+- Missing Enten exp must not block finishing when report/PoC exist; still prefer producing the paired `.go`+`.yml` once the exploit path is clear.
 - Keep working until artifacts + `result.json` exist. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
 - Print confirmation after writing `result.json`.

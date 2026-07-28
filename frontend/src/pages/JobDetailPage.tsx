@@ -10,6 +10,7 @@ import {
   TableHead,
   TableRow,
 } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
@@ -23,6 +24,7 @@ export default function JobDetailPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [streamKey, setStreamKey] = useState(0)
+  const [resumeInstruction, setResumeInstruction] = useState('')
 
   const refresh = async () => {
     setJob(await api.getJob(jobId))
@@ -69,7 +71,8 @@ export default function JobDetailPage() {
     setBusy(true)
     setError(null)
     try {
-      await api.rerunJob(jobId, 'discover', resume)
+      const instruction = resume === true ? resumeInstruction : null
+      await api.rerunJob(jobId, 'discover', resume, instruction)
       setStreamKey((k) => k + 1)
       await refresh()
     } catch (e) {
@@ -153,9 +156,18 @@ export default function JobDetailPage() {
             )}
           </div>
           {canResumeDiscover && (
-            <p className="text-xs text-muted-foreground font-mono">
-              可接续 session：{job.discover_session}
-            </p>
+            <div className="space-y-2">
+              <Textarea
+                value={resumeInstruction}
+                onChange={(e) => setResumeInstruction(e.target.value)}
+                disabled={busy || isJobActive(job.status)}
+                placeholder="接续指令（可选）：用自然语言指定接续方向，例如「只保留 RCE 类 CVE」。留空则直接接续。"
+                className="min-h-16 text-sm"
+              />
+              <p className="text-xs text-muted-foreground font-mono">
+                可接续 session：{job.discover_session}
+              </p>
+            </div>
           )}
           {error && <p className="text-sm text-destructive">{error}</p>}
         </CardContent>

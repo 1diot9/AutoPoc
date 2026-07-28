@@ -1,12 +1,89 @@
 # AutoPoc — AI Agent 指引
 
+本机单用户工具：发现 Java 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
+
+---
+
 ## 项目结构
 
 ```
 AutoPoc/
-├── backend/      # FastAPI 后端
-└── frontend/     # React + Vite + shadcn/ui 前端
+├── backend/                 # FastAPI + SQLite
+│   └── app/
+│       ├── api/             # 路由：jobs / vulns / auto / docker / system / shell
+│       ├── prompts/         # Codex 阶段提示词（*.md）
+│       ├── services/
+│       │   ├── pipeline/    # discover / docker / poc / auto 编排
+│       │   ├── codex_runner.py
+│       │   ├── docker_service.py
+│       │   ├── live_log.py
+│       │   └── paths.py     # data/ 路径约定
+│       ├── models.py
+│       ├── schemas.py
+│       └── config.py        # AUTOPOC_* 环境变量
+├── frontend/                # React + Vite + shadcn/ui
+├── templates/               # 产物格式说明与示例
+│   ├── artifact-format.md   # report / poc / nuclei
+│   ├── enten-format.md      # Enten exp（.go + .yml）
+│   └── examples/enten/
+├── data/                    # 运行时数据（勿提交敏感产物）
+│   ├── app.db
+│   ├── jobs/{job_id}/...
+│   └── auto/                # 全局自动模式摘要与事件
+├── scripts/                 # start/stop/dev 脚本
+└── labs/                    # 本地靶场实验（gitignore）
 ```
+
+---
+
+## 流水线与产物
+
+### 阶段
+
+| 阶段 | 职责 | 主要产物 |
+|------|------|----------|
+| `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
+| `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
+| `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`、`exp/` |
+
+任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
+
+### 漏洞目录布局
+
+```
+data/jobs/{job_id}/vulns/{vuln_id}/
+  docker/
+  poc/
+  nuclei/
+  exp/           # Enten：平铺 .go + .yml（无 app 子目录）
+  report.md
+  live.events.jsonl
+```
+
+### 产物语言（强制）
+
+- `report.md`：**全文中文**（CVE/组件专有名词可保留英文）。
+- PoC：`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。
+- Nuclei `info` 字段可不强制中文。
+- 规范见 `templates/artifact-format.md`；提示词见 `backend/app/prompts/poc*.md`。
+
+### Enten exp
+
+- 一对一双文件：`exp/<module>.go` + `exp/<module>.yml`（可选 `app.go`）。
+- 格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
+- **缺失 exp 不阻断** poc 阶段完成（有 report/PoC 即可）；利用路径明确时应尽量产出。
+
+修改产物约定时：**同步**更新 `templates/*.md` 与 `backend/app/prompts/poc*.md`（含 resume/conclude）。
+
+---
+
+## 自动模式
+
+- **范围**：全局漏洞列表（非任务级），排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）。
+- **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
+- **API**：`/api/auto/start`、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
+- **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
+- 停止时应取消活跃 Codex 进程；失败可按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）接续。
 
 ---
 
@@ -44,8 +121,15 @@ frontend/src/
 ├── components/
 │   ├── ui/                  # shadcn 组件（由 CLI 生成，不要手动新建）
 │   ├── AppLayout.tsx        # 全局布局 + 导航
+│   ├── VulnDetailPanel.tsx  # 漏洞详情（含 report/poc/nuclei/exp Tab）
+│   ├── LiveLogPanel.tsx     # 实时日志
 │   └── *.tsx                # 业务组件
-├── pages/                   # 路由页面组件
+├── pages/
+│   ├── VulnsPage.tsx        # 漏洞列表（默认首页 /）
+│   ├── AutoPage.tsx         # 全局自动模式
+│   ├── JobsPage.tsx         # 任务列表（仅 discover/建档）
+│   ├── JobDetailPage.tsx
+│   └── SettingsPage.tsx
 ├── lib/
 │   ├── utils.ts             # shadcn cn() 工具
 │   └── status.ts            # 状态 → 颜色映射工具
@@ -66,4 +150,29 @@ frontend/src/
 
 ## 后端开发规范
 
-详见 `backend/` 目录，后端使用 FastAPI + SQLite，此处不展开。
+- **栈**：FastAPI、SQLAlchemy、SQLite（`data/app.db`）、Pydantic Settings（前缀 `AUTOPOC_`）。
+- **编排入口**：`backend/app/services/pipeline/`（`pipeline_manager`）；勿再新增单体 `pipeline.py`。
+- **Codex**：`codex_runner.py` 统一拉起；支持 resume、conclude、`cancel_event` 取消；配合 `commentary_watchdog` 防死循环。
+- **提示词**：阶段逻辑写在 `backend/app/prompts/`；改行为优先改 md，而不是把大段 prompt 内联进 Python。
+- **路径**：一律经 `services/paths.py`，不要手写 `data/jobs/...` 字符串拼接。
+- **API 分层**：路由在 `api/`，业务在 `services/`；对外 schema 放 `schemas.py`。
+- **实时日志**：`live_log` + `*.events.jsonl`；前端用对应 events API 拉取。
+
+### 常用提示词文件
+
+| 文件 | 用途 |
+|------|------|
+| `discover.md` / `discover_nl.md` | 爬虫 / 自然语言发现 |
+| `docker.md` | 搭靶场 |
+| `poc.md` | 复现与产物（含中文与 Enten 要求） |
+| `*_resume.md` / `*_conclude.md` | 接续 / 强制收尾 |
+| `hygiene.md` | 上下文卫生（勿读内部 log） |
+
+---
+
+## Agent 改动原则
+
+1. 保持前后端约定一致：改 API / schema 时同步 `frontend/src/api.ts`。
+2. 改产物格式时同步 `templates/` 与 `prompts/poc*.md`。
+3. 不要提交 `data/` 运行时状态、`.DS_Store`、本地 `labs/` 实验垃圾。
+4. UI 文案与用户可见说明优先中文；与现有页面语气一致。

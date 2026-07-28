@@ -144,13 +144,19 @@ def rerun_job(job_id: int, body: RerunRequest, db: Session = Depends(get_db)):
     job.status = "pending"
     job.error = None
     db.commit()
+    instruction = (body.instruction or "").strip() or None
     if body.resume is True:
-        live_log.append(job_id, "接续 discover 阶段", source="system")
+        msg = "接续 discover 阶段"
+        if instruction:
+            msg += f"（用户指令：{instruction[:200]}）"
+        live_log.append(job_id, msg, source="system")
     elif body.resume is False:
         live_log.append(job_id, "全新重跑 discover 阶段", source="system")
     else:
         live_log.append(job_id, "重新运行 discover 阶段", source="system")
-    pipeline_manager.rerun_job_discover(job_id, resume=body.resume)
+    pipeline_manager.rerun_job_discover(
+        job_id, resume=body.resume, instruction=instruction
+    )
     return _job_detail(db, job_id)
 
 

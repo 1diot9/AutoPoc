@@ -34,6 +34,8 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 
 ## Rules
 - Prefer continuing the prior approach unless it is clearly wrong.
+- If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
+- If no User direction is given, continue unfinished work as before.
 - Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary.
 - Label the container `autopoc=1` and `autopoc.vuln=<identifier>`.
 - Use host port bindings on 127.0.0.1 when possible.

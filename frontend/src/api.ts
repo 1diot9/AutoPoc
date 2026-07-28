@@ -23,6 +23,7 @@ export type Artifact = {
   report_path: string | null
   poc_path: string | null
   nuclei_path: string | null
+  exp_path: string | null
   reproduction_result: string
   nuclei_result: string | null
   nuclei_output: string | null
@@ -179,10 +180,14 @@ export const api = {
     request<JobLogChunk>(`/api/jobs/${id}/log?offset=${offset}`),
   getJobEvents: (id: number, offset = 0) =>
     request<EventsChunk>(`/api/jobs/${id}/events?offset=${offset}`),
-  rerunJob: (id: number, phase: string, resume?: boolean | null) =>
+  rerunJob: (id: number, phase: string, resume?: boolean | null, instruction?: string | null) =>
     request<Job>(`/api/jobs/${id}/rerun`, {
       method: 'POST',
-      body: JSON.stringify({ phase, resume: resume ?? null }),
+      body: JSON.stringify({
+        phase,
+        resume: resume ?? null,
+        instruction: instruction?.trim() || null,
+      }),
     }),
   getAutoStatus: () => request<AutoStatus>('/api/auto'),
   startAuto: () => request<AutoStatus>('/api/auto/start', { method: 'POST' }),
@@ -195,16 +200,20 @@ export const api = {
     request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
   getVulnEvents: (id: number, offset = 0) =>
     request<EventsChunk>(`/api/vulns/${id}/events?offset=${offset}`),
-  rerunVuln: (id: number, phase: string, resume?: boolean | null) =>
+  rerunVuln: (id: number, phase: string, resume?: boolean | null, instruction?: string | null) =>
     request<Vulnerability>(`/api/vulns/${id}/rerun`, {
       method: 'POST',
-      body: JSON.stringify({ phase, resume: resume ?? null }),
+      body: JSON.stringify({
+        phase,
+        resume: resume ?? null,
+        instruction: instruction?.trim() || null,
+      }),
     }),
   getArtifact: (id: number, kind: string) =>
     request<{ kind: string; path: string; content?: string; files: { path: string; content: string }[] }>(
       `/api/vulns/${id}/artifacts/${kind}`,
     ),
-  artifactDownloadUrl: (id: number, kind: 'report' | 'poc' | 'nuclei', file?: string) => {
+  artifactDownloadUrl: (id: number, kind: 'report' | 'poc' | 'nuclei' | 'exp', file?: string) => {
     const qs = file ? `?file=${encodeURIComponent(file)}` : ''
     return `/api/vulns/${id}/artifacts/${kind}/download${qs}`
   },

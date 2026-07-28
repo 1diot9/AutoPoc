@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any
+
+from sqlalchemy.orm import Session, joinedload
+
+from ...config import ROOT_DIR, settings
+from ...models import Artifact, PhaseRun, SessionLocal, Vulnerability
+from .. import paths
+from ..codex_runner import CodexResult, codex_runner, load_prompt
+from ..live_log import live_log
+from .util import (
+    first_json_from_result,
+    format_resume_instruction,
+    load_json_file,
+    poc_has_real_outputs,
+)
+
+
+class PocMixin:
+    def _close_stale_poc_runs(
+        self, db: Session, vuln: Vulnerability, salvage_session: str | None
+    ) -> None:
+        self._close_stale_phase_runs(db, vuln, "poc", salvage_session)
+
+    def _phase_poc(
+        self,
+        vuln_id: int,
+        resume: bool | None = None,
+        cancel_event: threading.Event | None = None,
+        instruction: str | None = None,
+    ) -> bool:
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(
+                    joinedload(Vulnerability.job),
+                    joinedload(Vulnerability.docker_env),
+                    joinedload(Vulnerability.phase_runs),
+                    joinedload(Vulnerability.artifact),
+                )
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            if not vuln:
+                return False
+
+            prior_session = self.find_poc_session(
+                job_id=vuln.job_id,
+                vuln_id=vuln.id,
+                phase_runs=list(vuln.phase_runs or []),
+            )
+            use_resume = bool(prior_session) if resume is None else bool(resume)
+            session_id = prior_session if use_resume else None
+            if resume is True and not session_id:
+                live_log.append_vuln(
+                    vuln.job_id,
+                    vuln.id,
+                    "请求接续但无可用 Codex session，改为全新编写",
+                    source="pipeline",
+                )
+                use_resume = False
+
+            self._close_stale_poc_runs(db, vuln, prior_session)
+
+            vuln.status = "poc_running"
+            vuln.error = None
+            db.commit()
+            mode_label = "接续" if use_resume and session_id else "全新"
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"开始 poc 阶段（{mode_label}）"
+                + (f" session={session_id}" if session_id else ""),
+                source="pipeline",
+            )
+
+            work = paths.poc_dir(vuln.job_id, vuln.id)
+            nuclei = paths.nuclei_dir(vuln.job_id, vuln.id)
+            exp = paths.exp_dir(vuln.job_id, vuln.id)
+            report = paths.report_path(vuln.job_id, vuln.id)
+            log = paths.phase_log_path(work, "poc", 0)
+            run = self._create_phase_run(
+                db,
+                phase="poc",
+                job_id=vuln.job_id,
+                vulnerability_id=vuln.id,
+                log_path=log,
+            )
+            log = paths.phase_log_path(work, "poc", run.id)
+            run.log_path = str(log)
+            if session_id:
+                run.codex_session = session_id
+            db.commit()
+            run_id = run.id
+
+            env_meta = {}
+            if vuln.docker_env:
+                env_meta = {
+                    "image": vuln.docker_env.image,
+                    "container_id": vuln.docker_env.container_id,
+                    "container_name": vuln.docker_env.container_name,
+                    "host_port": vuln.docker_env.host_port,
+                    "container_port": vuln.docker_env.container_port,
+                    "jdwp_host_port": vuln.docker_env.jdwp_host_port,
+                    "jdwp_container_port": vuln.docker_env.jdwp_container_port,
+                    "target_url": vuln.docker_env.target_url,
+                    "status": vuln.docker_env.status,
+                    "notes": vuln.docker_env.compose_or_run_notes,
+                }
+            (work / "vuln.json").write_text(
+                json.dumps(
+                    {
+                        "id": vuln.id,
+                        "identifier": vuln.identifier,
+                        "title": vuln.title,
+                        "summary": vuln.summary,
+                        "vuln_type": vuln.vuln_type,
+                        "severity": vuln.severity,
+                        "source_url": vuln.source_url,
+                        "affected_versions": vuln.affected_versions,
+                        "component": vuln.job.component,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (work / "env.json").write_text(
+                json.dumps(env_meta, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+
+            if use_resume and session_id:
+                prompt = (
+                    load_prompt("poc_resume.md")
+                    + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
+                    + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`,"
+                    + f" and Enten exp under `{exp}`.\n"
+                    + format_resume_instruction(instruction)
+                )
+                msg = f"接续 Codex POC session={session_id}"
+                if (instruction or "").strip():
+                    msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
+                live_log.append_vuln(
+                    vuln.job_id,
+                    vuln.id,
+                    msg,
+                    source="codex",
+                )
+            else:
+                prompt = (
+                    load_prompt("poc.md")
+                    + "\n\n## Context files\nRead `vuln.json` and `env.json` "
+                    "(JSON already on disk; do not expect them inline)."
+                    + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`,"
+                    + f" and Enten exp (paired .go+.yml) under `{exp}`.\n"
+                )
+                live_log.append_vuln(vuln.job_id, vuln.id, "启动 Codex POC", source="codex")
+
+            enten_format = ROOT_DIR / "templates" / "enten-format.md"
+            if enten_format.exists():
+                prompt += (
+                    "\n\n## Enten format reference (inlined)\n\n"
+                    + enten_format.read_text(encoding="utf-8")
+                    + "\n"
+                )
+            enten_example = ROOT_DIR / "templates" / "examples" / "enten" / "mod_rce.go"
+            enten_example_yml = ROOT_DIR / "templates" / "examples" / "enten" / "mod_rce.yml"
+            if enten_example.exists() and enten_example_yml.exists():
+                prompt += (
+                    "\n\n## Enten skeleton example (.go)\n\n```go\n"
+                    + enten_example.read_text(encoding="utf-8")
+                    + "\n```\n\n## Enten skeleton example (.yml)\n\n```yaml\n"
+                    + enten_example_yml.read_text(encoding="utf-8")
+                    + "\n```\n"
+                )
+
+            conclude_prompt = (
+                load_prompt("poc_conclude.md")
+                + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`; exp dir: `{exp}`.\n"
+            )
+            result_file = work / "result.json"
+
+            def persist_session(sid: str) -> None:
+                with SessionLocal() as sdb:
+                    prow = sdb.get(PhaseRun, run_id)
+                    if prow and not prow.codex_session:
+                        prow.codex_session = sid
+                        sdb.commit()
+
+            def needs_conclude(r: CodexResult) -> bool:
+                if getattr(r, "loop_aborted", False):
+                    return True
+                if poc_has_real_outputs(work, report, nuclei):
+                    return False
+                meta = load_json_file(result_file)
+                if meta and meta.get("reproduction_result"):
+                    return False
+                return bool(r.session_id) and (
+                    r.timed_out or r.returncode != 0 or meta is None
+                )
+
+            result = codex_runner.run(
+                prompt,
+                cwd=work,
+                timeout=settings.codex_timeout_poc,
+                log_path=log,
+                session_id=session_id if use_resume else None,
+                job_id=vuln.job_id,
+                vuln_id=vuln.id,
+                stream_label=f"poc:{vuln.identifier}",
+                on_session=persist_session,
+                conclude_prompt=conclude_prompt,
+                conclude_timeout=settings.codex_timeout_conclude,
+                needs_conclude=needs_conclude,
+                cancel_event=cancel_event,
+            )
+
+            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                vuln.status = "failed"
+                vuln.error = "已取消（自动模式停止）"
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="cancelled",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                    error=vuln.error,
+                )
+                db.commit()
+                return False
+
+            result_meta: dict[str, Any] = load_json_file(result_file) or {}
+            if not result_meta:
+                result_meta = first_json_from_result(result, "reproduction_result")
+
+            artifact = vuln.artifact
+            if artifact is None:
+                artifact = Artifact(vulnerability_id=vuln.id)
+                db.add(artifact)
+
+            artifact.report_path = str(report) if report.exists() else result_meta.get("report_path")
+            artifact.poc_path = str(work)
+            artifact.nuclei_path = str(nuclei) if nuclei.exists() else result_meta.get("nuclei_path")
+            artifact.exp_path = (
+                str(exp)
+                if exp.exists() and any(exp.iterdir())
+                else result_meta.get("exp_path")
+            )
+            artifact.reproduction_result = str(
+                result_meta.get("reproduction_result") or "unknown"
+            )
+            artifact.nuclei_result = result_meta.get("nuclei_result")
+            artifact.nuclei_output = result_meta.get("nuclei_output")
+            artifact.notes = result_meta.get("notes")
+
+            has_outputs = poc_has_real_outputs(work, report, nuclei)
+            stderr_hint = result.stderr_tail()
+            # 仅认磁盘上的真实制品；聊天里抽到的 reproduction_result 不能单独算完成
+            if result.returncode == 0 and has_outputs:
+                vuln.status = "completed"
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="succeeded",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                )
+                db.commit()
+                return True
+
+            if result.returncode == 0 and not has_outputs:
+                vuln.status = "failed"
+                vuln.error = "poc 结束但未产出 report/PoC/result.json"
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="failed",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                    error=vuln.error,
+                )
+                db.commit()
+                return False
+
+            if has_outputs:
+                vuln.status = "completed"
+                extra = f"[autopoc] exit={result.returncode}; kept partial artifacts"
+                artifact.notes = f"{artifact.notes}\n{extra}" if artifact.notes else extra
+                self._finish_phase_run(
+                    db,
+                    run,
+                    status="succeeded_with_warnings",
+                    exit_code=result.returncode,
+                    session_id=result.session_id or session_id,
+                )
+                db.commit()
+                return True
+
+            vuln.status = "failed"
+            vuln.error = (
+                result_meta.get("notes")
+                or stderr_hint
+                or f"poc phase failed (exit {result.returncode})"
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="failed",
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+                error=vuln.error,
+            )
+            db.commit()
+            return False

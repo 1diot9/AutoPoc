@@ -69,6 +69,17 @@ def _list_poc_scripts(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if _is_poc_script(p, root))
 
 
+_EXP_EXTS = frozenset({".go", ".yml", ".yaml"})
+
+
+def _is_exp_file(path: Path) -> bool:
+    return path.is_file() and not path.name.startswith(".") and path.suffix.lower() in _EXP_EXTS
+
+
+def _list_exp_files(root: Path) -> list[Path]:
+    return sorted(p for p in root.iterdir() if _is_exp_file(p))
+
+
 def _zip_files(files: list[tuple[str, Path]]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -212,7 +223,9 @@ def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
     row.status = "queued"
     row.error = None
     db.commit()
-    pipeline_manager.rerun_vuln_phase(vuln_id, body.phase, resume=body.resume)
+    pipeline_manager.rerun_vuln_phase(
+        vuln_id, body.phase, resume=body.resume, instruction=body.instruction
+    )
     return get_vuln(vuln_id, db)
 
 
@@ -257,7 +270,19 @@ def get_artifact_content(vuln_id: int, kind: str, db: Session = Depends(get_db))
                 }
             )
         return ArtifactContentOut(kind=kind, path=str(path), files=files)
-    raise HTTPException(400, "kind must be report|poc|nuclei")
+    if kind == "exp":
+        path = Path(art.exp_path) if art.exp_path else None
+        if not path or not path.exists():
+            raise HTTPException(404, "exp missing")
+        files = [
+            {
+                "path": p.name,
+                "content": p.read_text(encoding="utf-8", errors="replace")[:100_000],
+            }
+            for p in _list_exp_files(path)
+        ]
+        return ArtifactContentOut(kind=kind, path=str(path), files=files)
+    raise HTTPException(400, "kind must be report|poc|nuclei|exp")
 
 
 @router.get("/{vuln_id}/phases/{phase_run_id}/log")
@@ -287,8 +312,8 @@ def download_artifact_file(
     )
     if not row or not row.artifact:
         raise HTTPException(404, "artifact not found")
-    if kind not in {"report", "poc", "nuclei"}:
-        raise HTTPException(400, "kind must be report|poc|nuclei")
+    if kind not in {"report", "poc", "nuclei", "exp"}:
+        raise HTTPException(400, "kind must be report|poc|nuclei|exp")
 
     slug = row.identifier.replace("/", "_") or f"vuln-{vuln_id}"
 
@@ -317,6 +342,27 @@ def download_artifact_file(
             content=data,
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{slug}-poc.zip"'},
+        )
+
+    if kind == "exp":
+        base = Path(row.artifact.exp_path) if row.artifact.exp_path else None
+        if not base or not base.exists():
+            raise HTTPException(404, "exp missing")
+        if file:
+            target = (base / file).resolve()
+            if not str(target).startswith(str(base.resolve())) or not _is_exp_file(target):
+                raise HTTPException(404, "exp file missing")
+            return FileResponse(target, filename=target.name)
+        files = _list_exp_files(base)
+        if not files:
+            raise HTTPException(404, "exp files missing")
+        if len(files) == 1:
+            return FileResponse(files[0], filename=files[0].name)
+        data = _zip_files([(p.name, p) for p in files])
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{slug}-exp.zip"'},
         )
 
     # nuclei

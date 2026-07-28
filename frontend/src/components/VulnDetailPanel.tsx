@@ -7,6 +7,7 @@ import { api, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
@@ -15,7 +16,7 @@ import ExpandableCode from './ExpandableCode'
 import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
 
-type Tab = 'report' | 'poc' | 'nuclei' | 'logs' | 'shell'
+type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell'
 
 type Props = {
   vulnId: number
@@ -28,6 +29,7 @@ export default function VulnDetailPanel({ vulnId }: Props) {
   const [events, setEvents] = useState<LogEvent[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [resumeInstruction, setResumeInstruction] = useState('')
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
   const tabRef = useRef<Tab>(tab)
@@ -62,6 +64,7 @@ export default function VulnDetailPanel({ vulnId }: Props) {
     setContent('')
     setEvents([])
     setError(null)
+    setResumeInstruction('')
     refresh().catch((e) => setError(String(e)))
     const t = setInterval(() => refresh().catch(() => undefined), 4000)
     return () => clearInterval(t)
@@ -202,7 +205,8 @@ export default function VulnDetailPanel({ vulnId }: Props) {
     setBusy(true)
     setError(null)
     try {
-      await api.rerunVuln(vulnId, phase, resume)
+      const instruction = resume === true ? resumeInstruction : null
+      await api.rerunVuln(vulnId, phase, resume, instruction)
       setEvents([])
       await refresh()
     } catch (e) {
@@ -316,9 +320,18 @@ export default function VulnDetailPanel({ vulnId }: Props) {
             )}
           </div>
           {(canResumeDocker || canResumePoc) && (
-            <div className="space-y-1 text-xs text-muted-foreground font-mono">
-              {canResumeDocker && <p>可接续 docker session：{vuln.docker_session}</p>}
-              {canResumePoc && <p>可接续 poc session：{vuln.poc_session}</p>}
+            <div className="space-y-2">
+              <Textarea
+                value={resumeInstruction}
+                onChange={(e) => setResumeInstruction(e.target.value)}
+                disabled={busy}
+                placeholder="接续指令（可选）：用自然语言指定接续方向，例如「换一个更轻量的镜像」「优先补 Enten exp」。留空则直接接续。"
+                className="min-h-16 text-sm"
+              />
+              <div className="space-y-1 text-xs text-muted-foreground font-mono">
+                {canResumeDocker && <p>可接续 docker session：{vuln.docker_session}</p>}
+                {canResumePoc && <p>可接续 poc session：{vuln.poc_session}</p>}
+              </div>
             </div>
           )}
           {env?.compose_or_run_notes && (
@@ -335,11 +348,11 @@ export default function VulnDetailPanel({ vulnId }: Props) {
           <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <TabsList>
-                {(['report', 'poc', 'nuclei', 'logs', 'shell'] as Tab[]).map((t) => (
+                {(['report', 'poc', 'nuclei', 'exp', 'logs', 'shell'] as Tab[]).map((t) => (
                   <TabsTrigger key={t} value={t}>{t}</TabsTrigger>
                 ))}
               </TabsList>
-              {(tab === 'report' || tab === 'poc' || tab === 'nuclei') && (
+              {(tab === 'report' || tab === 'poc' || tab === 'nuclei' || tab === 'exp') && (
                 <a
                   href={api.artifactDownloadUrl(vulnId, tab)}
                   download
@@ -350,7 +363,7 @@ export default function VulnDetailPanel({ vulnId }: Props) {
                 </a>
               )}
             </div>
-            {(['report', 'poc', 'nuclei', 'logs'] as Tab[]).map((t) => (
+            {(['report', 'poc', 'nuclei', 'exp', 'logs'] as Tab[]).map((t) => (
               <TabsContent key={t} value={t}>
                 {t === 'logs' ? (
                   events.length > 0 ? (

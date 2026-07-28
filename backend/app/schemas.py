@@ -34,6 +34,7 @@ class ArtifactOut(BaseModel):
     report_path: str | None
     poc_path: str | None
     nuclei_path: str | None
+    exp_path: str | None = None
     reproduction_result: str
     nuclei_result: str | None
     nuclei_output: str | None
@@ -156,3 +157,5 @@ class RerunRequest(BaseModel):
     phase: str = Field(pattern="^(discover|docker|poc)$")
     # None=自动（有 session 则接续）；True=强制接续；False=全新 session
     resume: bool | None = None
+    # 接续时的自然语言方向；留空则按原路径直接接续
+    instruction: str | None = None

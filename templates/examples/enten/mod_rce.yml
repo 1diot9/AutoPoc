@@ -1,0 +1,25 @@
+info:
+  name: CVE-2024-XXXX
+  app: ecology9
+  author: autopoc
+  version: 1.0.0
+  vul_type: RCE
+  severity: critical
+  version_detect: "ExampleApp v1.0"
+  vul_id: CVE-2024-XXXX
+  default_config:
+    timeout: 60s
+    user_agent: "ExampleApp-Client/1.0"
+attacks:
+  - name: check
+    alias: 漏洞检测
+  - name: cmd
+    alias: 命令执行
+    args:
+      - key: cmd
+        title: 命令
+        type: string
+        default_value: whoami
+        required: true
+    config:
+      timeout: 120s

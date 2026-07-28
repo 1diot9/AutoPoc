@@ -74,6 +74,23 @@ tcp:
 
 HTTP 管理台类漏洞使用 `http` 段；JDWP 仅作调试，一般不作为 Nuclei 主检测面。
 
+## exp/ 目录（Enten 格式）
+
+与 PoC 重叠但利用更深，产出 **一对一双文件**（平铺，无 app 子目录）：
+
+```
+exp/
+  app.go          # 可选，const AppName
+  cve_xxxx.go     # Info / Attacks / Execute + init
+  cve_xxxx.yml    # 与 Go 字段对齐的前端表单
+```
+
+约束详见 `templates/enten-format.md`；骨架示例见 `templates/examples/enten/`。
+
+- `info.name` / `attacks[].name` / `args[].key` 必须与 Go 一致
+- `info.app` 与 Go `AppName` 一致
+- 至少含检测类攻击（如 `check`）+ 实际利用动作
+
 ## result.json（Codex 写入 poc 工作目录）
 
 见 `backend/app/prompts/poc.md`。

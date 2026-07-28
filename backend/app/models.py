@@ -117,6 +117,7 @@ class Artifact(Base):
     report_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     poc_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     nuclei_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    exp_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     reproduction_result: Mapped[str] = mapped_column(String(32), default="unknown")
     nuclei_result: Mapped[str | None] = mapped_column(String(32), nullable=True)
     nuclei_output: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -167,6 +168,7 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate_component_jobs()
     _migrate_vulnerabilities()
+    _migrate_artifacts()
     with SessionLocal() as db:
         if db.query(AppSettings).first() is None:
             from .config import settings
@@ -207,6 +209,15 @@ def _migrate_vulnerabilities() -> None:
         names = {row[1] for row in rows}
         if "vuln_type" not in names:
             conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN vuln_type VARCHAR(64)"))
+        conn.commit()
+
+
+def _migrate_artifacts() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(artifacts)")).fetchall()
+        names = {row[1] for row in rows}
+        if "exp_path" not in names:
+            conn.execute(text("ALTER TABLE artifacts ADD COLUMN exp_path VARCHAR(1024)"))
         conn.commit()
 
 
