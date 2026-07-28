@@ -47,5 +47,6 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 - If no User direction is given, continue unfinished work as before.
 - If the lab container is down, bring it back only if needed (do not rebuild from zero unless necessary).
 - Keep PoC minimal and documented; if existing report/help/comments are English, rewrite them to Chinese before finishing.
+- Pipeline **completed** requires full suite (`report` + PoC + nuclei + Enten `.go`+`.yml`) with `reproduction_result=success` and `nuclei_result=hit`. Keep working until that is true unless conclude overrides.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
 - Print confirmation after writing `result.json`.

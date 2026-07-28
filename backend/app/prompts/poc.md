@@ -55,7 +55,11 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 
 ## Rules
 - Keep PoC minimal and documented (Chinese help text + comments as required above).
-- If reproduction fails, still write best-effort report/PoC/nuclei/exp and set `reproduction_result` accordingly.
-- Missing Enten exp must not block finishing when report/PoC exist; still prefer producing the paired `.go`+`.yml` once the exploit path is clear.
-- Keep working until artifacts + `result.json` exist. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
+- Pipeline marks the vuln **completed** only when **all** of these hold:
+  - artifacts on disk: `../report.md`, runnable PoC under `./`, `../nuclei/*.yaml`, paired `../exp/<module>.go` + `../exp/<module>.yml`
+  - `reproduction_result` = `success`
+  - `nuclei_result` = `hit` (self-test templates against the lab)
+- If reproduction fails or Nuclei misses, still write best-effort artifacts + honest `result.json`; the pipeline will mark the phase **failed** (not completed).
+- Enten exp is **required** for completed; do not skip the paired `.go`+`.yml` once the exploit path is clear.
+- Keep working until the completed criteria above are met. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
 - Print confirmation after writing `result.json`.

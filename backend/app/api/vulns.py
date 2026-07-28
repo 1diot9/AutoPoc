@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import PhaseRun, SessionLocal, Vulnerability, get_db
-from ..schemas import ArtifactContentOut, RerunRequest, VulnerabilityOut
+from ..schemas import ArtifactContentOut, RerunRequest, VulnDownloadRequest, VulnerabilityOut
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
@@ -88,6 +88,87 @@ def _zip_files(files: list[tuple[str, Path]]) -> bytes:
     return buf.getvalue()
 
 
+def _vuln_slug(row: Vulnerability) -> str:
+    base = (row.identifier or "").replace("/", "_").replace("\\", "_").strip()
+    return base or f"vuln-{row.id}"
+
+
+def _arcname(prefix: str, *parts: str) -> str:
+    bits = [prefix, *parts] if prefix else list(parts)
+    return "/".join(bits)
+
+
+def _collect_vuln_pack_files(row: Vulnerability, prefix: str = "") -> list[tuple[str, Path]]:
+    """收集单漏洞可下载产物：report / poc / nuclei / exp。"""
+    art = row.artifact
+    if not art:
+        return []
+    files: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+
+    def add(arc: str, path: Path) -> None:
+        if arc in seen or not path.is_file():
+            return
+        seen.add(arc)
+        files.append((arc, path))
+
+    if art.report_path:
+        report = Path(art.report_path)
+        if report.exists():
+            add(_arcname(prefix, "report.md"), report)
+
+    if art.poc_path:
+        poc_root = Path(art.poc_path)
+        if poc_root.exists():
+            for p in _list_poc_scripts(poc_root):
+                add(_arcname(prefix, "poc", str(p.relative_to(poc_root))), p)
+            for name in ("README.md", "readme.md", "README.txt"):
+                readme = poc_root / name
+                if readme.is_file():
+                    add(_arcname(prefix, "poc", name), readme)
+
+    if art.nuclei_path:
+        nuclei_root = Path(art.nuclei_path)
+        if nuclei_root.exists():
+            for p in sorted(nuclei_root.glob("*.y*ml")):
+                if p.is_file() and not p.name.startswith("."):
+                    add(_arcname(prefix, "nuclei", p.name), p)
+
+    if art.exp_path:
+        exp_root = Path(art.exp_path)
+        if exp_root.exists():
+            for p in _list_exp_files(exp_root):
+                add(_arcname(prefix, "exp", p.name), p)
+
+    return files
+
+
+def _zip_response(files: list[tuple[str, Path]], filename: str) -> Response:
+    if not files:
+        raise HTTPException(404, "no downloadable artifacts")
+    data = _zip_files(files)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _load_vulns_with_artifacts(db: Session, vuln_ids: list[int] | None = None) -> list[Vulnerability]:
+    q = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact))
+        .order_by(Vulnerability.id.asc())
+    )
+    if vuln_ids is not None:
+        q = q.filter(Vulnerability.id.in_(vuln_ids))
+    rows = q.all()
+    if vuln_ids is not None:
+        by_id = {r.id: r for r in rows}
+        return [by_id[i] for i in vuln_ids if i in by_id]
+    return rows
+
+
 def _vuln_out(row: Vulnerability) -> VulnerabilityOut:
     out = VulnerabilityOut.model_validate(row)
     phase_runs = list(row.phase_runs or [])
@@ -117,6 +198,52 @@ def list_vulns(db: Session = Depends(get_db)):
         .all()
     )
     return [_vuln_out(r) for r in rows]
+
+
+@router.get("/download/completed")
+def download_completed_packs(db: Session = Depends(get_db)):
+    """一键打包下载全部 status=completed 的漏洞产物。"""
+    rows = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact))
+        .filter(Vulnerability.status == "completed")
+        .order_by(Vulnerability.id.asc())
+        .all()
+    )
+    files: list[tuple[str, Path]] = []
+    for row in rows:
+        prefix = f"{row.id}-{_vuln_slug(row)}"
+        files.extend(_collect_vuln_pack_files(row, prefix))
+    return _zip_response(files, "autopoc-completed.zip")
+
+
+@router.post("/download")
+def download_batch_packs(body: VulnDownloadRequest, db: Session = Depends(get_db)):
+    """批量打包下载指定漏洞产物。"""
+    rows = _load_vulns_with_artifacts(db, body.ids)
+    if not rows:
+        raise HTTPException(404, "vulnerabilities not found")
+    files: list[tuple[str, Path]] = []
+    for row in rows:
+        prefix = f"{row.id}-{_vuln_slug(row)}"
+        files.extend(_collect_vuln_pack_files(row, prefix))
+    return _zip_response(files, f"autopoc-selected-{len(rows)}.zip")
+
+
+@router.get("/{vuln_id}/download")
+def download_vuln_pack(vuln_id: int, db: Session = Depends(get_db)):
+    """一键打包下载单个漏洞的 report / poc / nuclei / exp。"""
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+    slug = _vuln_slug(row)
+    files = _collect_vuln_pack_files(row, slug)
+    return _zip_response(files, f"{slug}-artifacts.zip")
 
 
 @router.get("/{vuln_id}", response_model=VulnerabilityOut)

@@ -28,5 +28,6 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 Rules:
 - `reproduction_result` must reflect evidence, not aspiration.
 - If unsure, use `unknown` / `fail` rather than `success`.
-- Missing Enten exp is allowed; set `exp_path` only if files exist.
+- Pipeline **completed** requires: full suite (`../report.md` + PoC + `../nuclei/*.yaml` + paired `../exp/*.go`+`*.yml`) **and** `reproduction_result=success` **and** `nuclei_result=hit`. Write honest values even if that means the phase will be marked failed.
+- Prefer filling any missing required artifacts from confirmed facts; set `exp_path` only if files exist.
 - After writing `result.json`, print one short confirmation line and stop.

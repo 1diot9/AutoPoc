@@ -15,7 +15,8 @@ from .util import (
     first_json_from_result,
     format_resume_instruction,
     load_json_file,
-    poc_has_real_outputs,
+    poc_incomplete_reason,
+    poc_is_completed,
 )
 
 
@@ -193,14 +194,11 @@ class PocMixin:
             def needs_conclude(r: CodexResult) -> bool:
                 if getattr(r, "loop_aborted", False):
                     return True
-                if poc_has_real_outputs(work, report, nuclei):
+                meta = load_json_file(result_file) or {}
+                if poc_is_completed(work, report, nuclei, exp, meta):
                     return False
-                meta = load_json_file(result_file)
-                if meta and meta.get("reproduction_result"):
-                    return False
-                return bool(r.session_id) and (
-                    r.timed_out or r.returncode != 0 or meta is None
-                )
+                # 未达 completed 条件时尽量收尾补齐产物
+                return bool(r.session_id)
 
             result = codex_runner.run(
                 prompt,
@@ -256,51 +254,44 @@ class PocMixin:
             artifact.nuclei_output = result_meta.get("nuclei_output")
             artifact.notes = result_meta.get("notes")
 
-            has_outputs = poc_has_real_outputs(work, report, nuclei)
+            # completed：全套 report/poc/nuclei/exp(.go+.yml) + 复现 success + nuclei hit
+            # 优先认磁盘 result.json；聊天抽到的字段不能单独算完成
+            disk_meta = load_json_file(result_file) or {}
+            complete = poc_is_completed(work, report, nuclei, exp, disk_meta)
             stderr_hint = result.stderr_tail()
-            # 仅认磁盘上的真实制品；聊天里抽到的 reproduction_result 不能单独算完成
-            if result.returncode == 0 and has_outputs:
+
+            if complete:
+                # 以磁盘 result.json 为准回写结果字段
+                artifact.reproduction_result = str(
+                    disk_meta.get("reproduction_result") or artifact.reproduction_result
+                )
+                if disk_meta.get("nuclei_result") is not None:
+                    artifact.nuclei_result = disk_meta.get("nuclei_result")
+                if disk_meta.get("nuclei_output") is not None:
+                    artifact.nuclei_output = disk_meta.get("nuclei_output")
+                if disk_meta.get("notes") is not None:
+                    artifact.notes = disk_meta.get("notes")
                 vuln.status = "completed"
+                vuln.error = None
+                run_status = "succeeded" if result.returncode == 0 else "succeeded_with_warnings"
+                if result.returncode != 0:
+                    extra = f"[autopoc] exit={result.returncode}; suite complete"
+                    artifact.notes = (
+                        f"{artifact.notes}\n{extra}" if artifact.notes else extra
+                    )
                 self._finish_phase_run(
                     db,
                     run,
-                    status="succeeded",
+                    status=run_status,
                     exit_code=result.returncode,
                     session_id=result.session_id or session_id,
                 )
                 db.commit()
                 return True
 
-            if result.returncode == 0 and not has_outputs:
-                vuln.status = "failed"
-                vuln.error = "poc 结束但未产出 report/PoC/result.json"
-                self._finish_phase_run(
-                    db,
-                    run,
-                    status="failed",
-                    exit_code=result.returncode,
-                    session_id=result.session_id or session_id,
-                    error=vuln.error,
-                )
-                db.commit()
-                return False
-
-            if has_outputs:
-                vuln.status = "completed"
-                extra = f"[autopoc] exit={result.returncode}; kept partial artifacts"
-                artifact.notes = f"{artifact.notes}\n{extra}" if artifact.notes else extra
-                self._finish_phase_run(
-                    db,
-                    run,
-                    status="succeeded_with_warnings",
-                    exit_code=result.returncode,
-                    session_id=result.session_id or session_id,
-                )
-                db.commit()
-                return True
-
+            reason = poc_incomplete_reason(work, report, nuclei, exp, disk_meta or result_meta)
             vuln.status = "failed"
-            vuln.error = (
+            vuln.error = reason or (
                 result_meta.get("notes")
                 or stderr_hint
                 or f"poc phase failed (exit {result.returncode})"

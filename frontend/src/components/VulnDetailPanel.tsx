@@ -244,6 +244,26 @@ export default function VulnDetailPanel({ vulnId }: Props) {
               <VulnTypeBadge vulnType={vuln.vuln_type} />
               <SeverityBadge severity={vuln.severity} />
               <StatusBadge status={vuln.status} />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !vuln.artifact}
+                title={vuln.artifact ? '打包下载 report / poc / nuclei / exp' : '暂无产物'}
+                onClick={async () => {
+                  setBusy(true)
+                  setError(null)
+                  try {
+                    await api.downloadVulnPack(vulnId)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                <Download className="size-3.5" />
+                打包下载
+              </Button>
             </div>
           </div>
           <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">

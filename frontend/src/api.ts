@@ -217,6 +217,42 @@ export const api = {
     const qs = file ? `?file=${encodeURIComponent(file)}` : ''
     return `/api/vulns/${id}/artifacts/${kind}/download${qs}`
   },
+  vulnPackDownloadUrl: (id: number) => `/api/vulns/${id}/download`,
+  completedPackDownloadUrl: () => `/api/vulns/download/completed`,
+  /** 触发浏览器下载 zip（支持 GET / POST） */
+  downloadBlob: async (path: string, init?: RequestInit, fallbackName = 'autopoc-artifacts.zip') => {
+    const res = await fetch(path, init)
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(text || res.statusText)
+    }
+    const blob = await res.blob()
+    const cd = res.headers.get('Content-Disposition') || ''
+    const match = /filename="?([^";]+)"?/i.exec(cd)
+    const filename = match?.[1] || fallbackName
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  },
+  downloadVulnPack: (id: number) =>
+    api.downloadBlob(api.vulnPackDownloadUrl(id), undefined, `vuln-${id}-artifacts.zip`),
+  downloadVulnPacks: (ids: number[]) =>
+    api.downloadBlob(
+      '/api/vulns/download',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      },
+      `autopoc-selected-${ids.length}.zip`,
+    ),
+  downloadCompletedPacks: () =>
+    api.downloadBlob(api.completedPackDownloadUrl(), undefined, 'autopoc-completed.zip'),
   getPhaseLog: async (vulnId: number, phaseRunId: number) => {
     const res = await fetch(`/api/vulns/${vulnId}/phases/${phaseRunId}/log`)
     if (!res.ok) throw new Error(await res.text())

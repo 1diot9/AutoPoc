@@ -71,7 +71,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 
 - 一对一双文件：`exp/<module>.go` + `exp/<module>.yml`（可选 `app.go`）。
 - 格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
-- **缺失 exp 不阻断** poc 阶段完成（有 report/PoC 即可）；利用路径明确时应尽量产出。
+- **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
 
 修改产物约定时：**同步**更新 `templates/*.md` 与 `backend/app/prompts/poc*.md`（含 resume/conclude）。
 

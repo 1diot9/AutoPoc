@@ -159,3 +159,9 @@ class RerunRequest(BaseModel):
     resume: bool | None = None
     # 接续时的自然语言方向；留空则按原路径直接接续
     instruction: str | None = None
+
+
+class VulnDownloadRequest(BaseModel):
+    """批量打包下载指定漏洞的产物。"""
+
+    ids: list[int] = Field(min_length=1, max_length=500)

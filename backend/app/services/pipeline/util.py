@@ -84,15 +84,8 @@ def format_resume_instruction(instruction: str | None) -> str:
     )
 
 
-def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:
-    """判断是否产出了真正的 POC 制品（排除预置文件与 .codex_* 等内部噪声）。"""
-    if report.exists() and report.stat().st_size > 0:
-        return True
-    if any(nuclei.glob("*.y*ml")):
-        return True
-    result_file = work / "result.json"
-    if result_file.exists() and result_file.stat().st_size > 0:
-        return True
+def poc_has_poc_files(work: Path) -> bool:
+    """poc/ 下是否有真实脚本/载荷（排除预置文件与 .codex_* 等内部噪声）。"""
     if not work.exists():
         return False
     for p in work.iterdir():
@@ -107,3 +100,107 @@ def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:
         ):
             return True
     return False
+
+
+def poc_has_nuclei_templates(nuclei: Path) -> bool:
+    """nuclei/ 下是否有非空 YAML 模板。"""
+    if not nuclei.exists():
+        return False
+    return any(
+        p.is_file() and p.stat().st_size > 0 for p in nuclei.glob("*.y*ml")
+    )
+
+
+def poc_has_enten_pair(exp: Path) -> bool:
+    """exp/ 下是否存在至少一对同名的 .go + .yml（app.go 可不配对）。"""
+    if not exp.exists():
+        return False
+    go_stems = {
+        p.stem
+        for p in exp.glob("*.go")
+        if p.is_file() and p.stat().st_size > 0 and p.name != "app.go"
+    }
+    yml_stems = {
+        p.stem
+        for p in exp.glob("*.y*ml")
+        if p.is_file() and p.stat().st_size > 0
+    }
+    return bool(go_stems & yml_stems)
+
+
+def poc_artifact_suite_complete(
+    work: Path, report: Path, nuclei: Path, exp: Path
+) -> bool:
+    """磁盘上是否具备全套产物：report + poc + nuclei + Enten(.go+.yml)。"""
+    if not (report.exists() and report.stat().st_size > 0):
+        return False
+    if not poc_has_poc_files(work):
+        return False
+    if not poc_has_nuclei_templates(nuclei):
+        return False
+    if not poc_has_enten_pair(exp):
+        return False
+    return True
+
+
+def poc_is_completed(
+    work: Path,
+    report: Path,
+    nuclei: Path,
+    exp: Path,
+    result_meta: dict[str, Any] | None,
+) -> bool:
+    """
+    poc 阶段 completed 判定：
+    全套 report/poc/nuclei/exp(.go+.yml)，且 reproduction_result=success、nuclei_result=hit。
+    """
+    if not poc_artifact_suite_complete(work, report, nuclei, exp):
+        return False
+    meta = result_meta or {}
+    if str(meta.get("reproduction_result") or "").strip().lower() != "success":
+        return False
+    if str(meta.get("nuclei_result") or "").strip().lower() != "hit":
+        return False
+    return True
+
+
+def poc_incomplete_reason(
+    work: Path,
+    report: Path,
+    nuclei: Path,
+    exp: Path,
+    result_meta: dict[str, Any] | None,
+) -> str:
+    """生成未达 completed 条件的简短原因（用于 vuln.error）。"""
+    missing: list[str] = []
+    if not (report.exists() and report.stat().st_size > 0):
+        missing.append("report.md")
+    if not poc_has_poc_files(work):
+        missing.append("poc")
+    if not poc_has_nuclei_templates(nuclei):
+        missing.append("nuclei/*.yaml")
+    if not poc_has_enten_pair(exp):
+        missing.append("exp(.go+.yml)")
+    meta = result_meta or {}
+    repro = str(meta.get("reproduction_result") or "").strip().lower() or "missing"
+    nuclei_r = str(meta.get("nuclei_result") or "").strip().lower() or "missing"
+    parts: list[str] = []
+    if missing:
+        parts.append("缺少 " + "/".join(missing))
+    if repro != "success":
+        parts.append(f"reproduction_result={repro}（需要 success）")
+    if nuclei_r != "hit":
+        parts.append(f"nuclei_result={nuclei_r}（需要 hit）")
+    return "；".join(parts) or "未满足 completed 条件"
+
+
+def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:
+    """兼容旧调用：是否存在任一真实制品（不等同于 completed）。"""
+    if report.exists() and report.stat().st_size > 0:
+        return True
+    if poc_has_nuclei_templates(nuclei):
+        return True
+    result_file = work / "result.json"
+    if result_file.exists() and result_file.stat().st_size > 0:
+        return True
+    return poc_has_poc_files(work)
