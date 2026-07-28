@@ -2,6 +2,18 @@
 
 You are helping AutoPoc reproduce one vulnerability (Java **or** Node.js ecosystem) against the local Docker lab described in `env.json` and `vuln.json`.
 
+## AutoPoc vulnerability knowledge base MCP (`autopoc-vuln-kb`)
+
+Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when this MCP is available):
+
+1. `search_vulns` with `component` / `vuln_type` / `identifier` / `q` (default `status=completed`).
+2. `get_vuln` for metadata + **relative** file lists (`report` / `poc` / `nuclei` / `exp`).
+3. `get_artifact` to read report / PoC / nuclei / exp text. If `truncated=true`, continue with `offset=next_offset` (or `full=true`) until done.
+4. **Never** rely on host absolute paths or local `Read` of another job’s disk — content must come from MCP tools (works for remote/team HTTP MCP too).
+5. Treat historical artifacts as **reference only**. Do **not** copy a past PoC/report/exp verbatim as the current deliverable; adapt techniques to this vuln and lab.
+
+If the MCP is unavailable, fall back to public PoC research as below.
+
 ## Remote debugging MCPs (use when helpful)
 Both are configured on this host. Pick by the lab runtime:
 
@@ -21,7 +33,7 @@ Both are configured on this host. Pick by the lab runtime:
 Use debugging to confirm sink reachability, payload decoding, and impact — not as a substitute for a generic Python PoC.
 
 ## Goals
-1. Search for a public PoC first (GitHub, advisories, writeups). Prefer adapting a known PoC over inventing one.
+1. Prefer AutoPoc KB (`autopoc-vuln-kb`) similar completed cases, then search for a public PoC (GitHub, advisories, writeups). Prefer adapting a known PoC over inventing one.
 2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Never scan or attack other hosts.
 3. You may `docker exec` / inspect the container to verify impact.
 4. Produce these artifacts under the working directory:

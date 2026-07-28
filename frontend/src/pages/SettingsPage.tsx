@@ -1,20 +1,42 @@
-import { useEffect, useState } from 'react'
-import { api, type AppSettings } from '../api'
+import { useCallback, useEffect, useState } from 'react'
+import { api, type AppSettings, type KbMcpStatus } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { StatusBadge } from '@/components/StatusBadge'
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [mcp, setMcp] = useState<KbMcpStatus | null>(null)
   const [busy, setBusy] = useState(false)
+  const [mcpBusy, setMcpBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [mcpError, setMcpError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+
+  const refreshMcp = useCallback(async () => {
+    try {
+      const st = await api.getKbMcpStatus()
+      setMcp(st)
+      setMcpError(st.error)
+    } catch (e) {
+      setMcpError(String(e))
+    }
+  }, [])
 
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => setError(String(e)))
-  }, [])
+    void refreshMcp()
+  }, [refreshMcp])
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void refreshMcp()
+    }, 4000)
+    return () => window.clearInterval(id)
+  }, [refreshMcp])
 
   const save = async () => {
     if (!settings) return
@@ -33,11 +55,53 @@ export default function SettingsPage() {
     }
   }
 
+  const startMcp = async () => {
+    if (!settings) return
+    setMcpBusy(true)
+    setMcpError(null)
+    try {
+      // 先保存端口等配置，再启动
+      const next = await api.updateSettings({
+        kb_mcp_host: settings.kb_mcp_host,
+        kb_mcp_port: settings.kb_mcp_port,
+        kb_mcp_token: settings.kb_mcp_token,
+      })
+      setSettings({ ...settings, ...next })
+      const st = await api.startKbMcp({
+        host: next.kb_mcp_host,
+        port: next.kb_mcp_port,
+        token: next.kb_mcp_token,
+      })
+      setMcp(st)
+    } catch (err) {
+      setMcpError(String(err))
+      void refreshMcp()
+    } finally {
+      setMcpBusy(false)
+    }
+  }
+
+  const stopMcp = async () => {
+    setMcpBusy(true)
+    setMcpError(null)
+    try {
+      const st = await api.stopKbMcp()
+      setMcp(st)
+    } catch (err) {
+      setMcpError(String(err))
+      void refreshMcp()
+    } finally {
+      setMcpBusy(false)
+    }
+  }
+
+  const running = Boolean(mcp?.running)
+
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">设置</h1>
-        <p className="text-sm text-muted-foreground mt-1">配置运行时资源限制</p>
+        <p className="text-sm text-muted-foreground mt-1">配置运行时资源限制与 Agent 漏洞库 MCP</p>
       </div>
 
       <Separator />
@@ -113,6 +177,107 @@ export default function SettingsPage() {
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between gap-3">
+            <CardTitle className="text-base">漏洞库 MCP</CardTitle>
+            <StatusBadge status={running ? 'running' : 'stopped'} />
+          </div>
+          <CardDescription>
+            以 HTTP（Streamable HTTP）对外提供 completed 漏洞查询，供 Cursor / Codex 等 Agent
+            使用。全文经 MCP 拉取，不暴露本机路径。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-mcp-host">绑定地址</Label>
+                  <Input
+                    id="kb-mcp-host"
+                    value={settings.kb_mcp_host ?? '127.0.0.1'}
+                    disabled={running}
+                    onChange={(e) =>
+                      setSettings({ ...settings, kb_mcp_host: e.target.value })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">本机用 127.0.0.1；团队共享可用 0.0.0.0</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-mcp-port">端口</Label>
+                  <Input
+                    id="kb-mcp-port"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={settings.kb_mcp_port ?? 8765}
+                    disabled={running}
+                    onChange={(e) =>
+                      setSettings({ ...settings, kb_mcp_port: Number(e.target.value) })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">默认 8765，运行中不可改</p>
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="kb-mcp-token">访问令牌（可选）</Label>
+                  <Input
+                    id="kb-mcp-token"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="非本机绑定时必填"
+                    value={settings.kb_mcp_token ?? ''}
+                    disabled={running}
+                    onChange={(e) =>
+                      setSettings({ ...settings, kb_mcp_token: e.target.value })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    客户端 Header：Authorization: Bearer &lt;token&gt;（也支持 ?token=）
+                  </p>
+                </div>
+              </div>
+
+              {mcp && (
+                <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm space-y-1">
+                  <div className="font-mono text-xs break-all">URL: {mcp.url}</div>
+                  {mcp.pid != null && (
+                    <div className="text-xs text-muted-foreground">PID: {mcp.pid}</div>
+                  )}
+                  <div className="text-xs text-muted-foreground">
+                    鉴权: {mcp.auth_enabled ? '已启用' : '关闭（仅建议本机）'}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                {running ? (
+                  <Button variant="destructive" onClick={stopMcp} disabled={mcpBusy}>
+                    {mcpBusy ? '停止中…' : '停止 MCP'}
+                  </Button>
+                ) : (
+                  <Button onClick={startMcp} disabled={mcpBusy}>
+                    {mcpBusy ? '启动中…' : '启动 MCP'}
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  onClick={() => void refreshMcp()}
+                  disabled={mcpBusy}
+                >
+                  刷新状态
+                </Button>
+                {(mcpError || error) && (
+                  <span className="text-sm text-destructive">{mcpError || error}</span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">加载中…</p>
           )}
         </CardContent>
       </Card>

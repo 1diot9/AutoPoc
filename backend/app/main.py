@@ -27,6 +27,36 @@ app.include_router(auto.router)
 def on_startup() -> None:
     init_db()
     _reset_stale_states()
+    _sync_kb_mcp_config()
+
+
+@app.on_event("shutdown")
+def on_shutdown() -> None:
+    from .services.kb_mcp_manager import kb_mcp_manager
+
+    try:
+        kb_mcp_manager.stop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _sync_kb_mcp_config() -> None:
+    """把 DB 中的 MCP 绑定配置同步到管理器。"""
+    from .models import AppSettings
+    from .services.kb_mcp_manager import kb_mcp_manager
+
+    with SessionLocal() as db:
+        row = db.query(AppSettings).first()
+        if not row:
+            return
+        try:
+            kb_mcp_manager.configure(
+                host=getattr(row, "kb_mcp_host", None) or "127.0.0.1",
+                port=int(getattr(row, "kb_mcp_port", None) or 8765),
+                token=getattr(row, "kb_mcp_token", None) or "",
+            )
+        except ValueError:
+            pass
 
 
 # 进程间状态中断的 Job/Vuln 状态集合

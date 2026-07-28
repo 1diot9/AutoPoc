@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     skip_git_repo_check: bool = True
     # 网页一键复现：python PoC 执行超时（秒）
     poc_run_timeout: int = 120
+    # Agent 漏洞库 MCP（HTTP 传输）
+    kb_mcp_host: str = "127.0.0.1"
+    kb_mcp_port: int = 8765
+    kb_token: str = ""  # AUTOPOC_KB_TOKEN；非本机绑定时必填
 
 
 settings = Settings()

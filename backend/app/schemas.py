@@ -68,6 +68,7 @@ class VulnerabilityOut(BaseModel):
     identifier: str
     title: str
     summary: str | None
+    component: str | None = None
     vuln_type: str | None
     severity: str | None
     source_url: str | None
@@ -92,6 +93,7 @@ class VulnerabilityListOut(BaseModel):
     job_id: int
     identifier: str
     title: str
+    component: str | None = None
     vuln_type: str | None
     severity: str | None
     status: str
@@ -144,6 +146,9 @@ class SettingsOut(BaseModel):
     default_container_memory: str
     default_container_cpus: float
     max_containers: int
+    kb_mcp_host: str = "127.0.0.1"
+    kb_mcp_port: int = 8765
+    kb_mcp_token: str = ""
 
     model_config = {"from_attributes": True}
 
@@ -153,6 +158,26 @@ class SettingsUpdate(BaseModel):
     default_container_memory: str | None = None
     default_container_cpus: float | None = None
     max_containers: int | None = None
+    kb_mcp_host: str | None = None
+    kb_mcp_port: int | None = None
+    kb_mcp_token: str | None = None
+
+
+class KbMcpStatusOut(BaseModel):
+    running: bool
+    host: str
+    port: int
+    url: str
+    auth_enabled: bool
+    pid: int | None = None
+    error: str | None = None
+    started_at: float | None = None
+
+
+class KbMcpStartRequest(BaseModel):
+    host: str | None = None
+    port: int | None = None
+    token: str | None = None
 
 
 class HostStatsOut(BaseModel):

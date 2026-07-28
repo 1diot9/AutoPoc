@@ -19,6 +19,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
    - Java / JVM → `Java-debug-mcp` (JDWP via `jdwp_host_port`)
    - Node.js → `Node-debug-mcp` (`debug_connect` to `--inspect` via `inspect_host_port`)
    - Prefer the MCP matching `runtime` / populated debug ports in `env.json`.
+5. If `autopoc-vuln-kb` is available and you still need reference cases, use `search_vulns` / `get_artifact` (paginate via `offset`); do not Read absolute paths from other jobs.
 
 ## PoC — generic verification script (mandatory)
 - PoC is a **generic verification script** (CLI target args), **not** a container-lab-only script. Lab is only for reproduce/self-test.

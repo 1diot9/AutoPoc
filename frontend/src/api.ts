@@ -76,6 +76,7 @@ export type Vulnerability = {
   identifier: string
   title: string
   summary: string | null
+  component: string | null
   vuln_type: string | null
   severity: string | null
   source_url: string | null
@@ -97,6 +98,7 @@ export type VulnerabilityListItem = {
   job_id: number
   identifier: string
   title: string
+  component: string | null
   vuln_type: string | null
   severity: string | null
   status: string
@@ -165,6 +167,20 @@ export type AppSettings = {
   default_container_memory: string
   default_container_cpus: number
   max_containers: number
+  kb_mcp_host: string
+  kb_mcp_port: number
+  kb_mcp_token: string
+}
+
+export type KbMcpStatus = {
+  running: boolean
+  host: string
+  port: number
+  url: string
+  auth_enabled: boolean
+  pid: number | null
+  error: string | null
+  started_at: number | null
 }
 
 export type JobLogChunk = {
@@ -284,6 +300,8 @@ export const api = {
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listVulns: () => request<VulnerabilityListItem[]>('/api/vulns'),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
+  deleteVuln: (id: number) =>
+    request<void>(`/api/vulns/${id}`, { method: 'DELETE' }),
   getVulnLog: (id: number, offset = 0) =>
     request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
   getVulnEvents: (id: number, offset = 0) =>
@@ -419,6 +437,16 @@ export const api = {
     request<AppSettings>('/api/system/settings', {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+  getKbMcpStatus: () => request<KbMcpStatus>('/api/system/kb-mcp'),
+  startKbMcp: (body?: { host?: string; port?: number; token?: string }) =>
+    request<KbMcpStatus>('/api/system/kb-mcp/start', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  stopKbMcp: () =>
+    request<KbMcpStatus>('/api/system/kb-mcp/stop', {
+      method: 'POST',
     }),
 }
 

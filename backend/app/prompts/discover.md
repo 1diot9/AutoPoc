@@ -3,9 +3,11 @@
 You are helping AutoPoc discover vulnerabilities for a software component/library/middleware in the **Java (JVM)** or **Node.js** ecosystem.
 
 ## Task
-1. Research publicly known vulnerabilities for the component named in `input.json`.
-2. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
-3. Write results to `vulnerabilities.json` in this working directory.
+1. If `known_vulnerabilities.json` exists, read it — skip any CVE listed in `known_cves` (already in AutoPoc).
+2. If the `autopoc-vuln-kb` MCP is available, you may `search_vulns(identifier=CVE-…)` / `search_vulns(component=…)` to cross-check completed entries in the knowledge base (read-only). Prefer skipping CVEs already completed; do not dump full artifacts during discover.
+3. Research publicly known vulnerabilities for the component named in `input.json`.
+4. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
+5. Write **newly found** results to `vulnerabilities.json` in this working directory (pipeline dedupes by CVE).
 
 ## Output file: vulnerabilities.json
 Write a single JSON object (no markdown wrapper in the file):
@@ -13,12 +15,13 @@ Write a single JSON object (no markdown wrapper in the file):
 ```json
 {
   "accepted": true,
-  "component": "<component>",
+  "component": "<default component label>",
   "vulnerabilities": [
     {
       "identifier": "CVE-YYYY-NNNNN",
       "title": "short title",
       "summary": "1-3 sentences",
+      "component": "activemq",
       "vuln_type": "rce",
       "source_url": "https://...",
       "affected_versions": "e.g. <=5.17.3"
@@ -26,6 +29,9 @@ Write a single JSON object (no markdown wrapper in the file):
   ]
 }
 ```
+
+## component (required per entry)
+`component` = **short product slug only** (e.g. `n8n`, `activemq`, `log4j`). Never paste the user's full natural-language request or Chinese task phrases (收集 / 历史 / 漏洞). Infer the product name from context. Top-level `component` is fallback only.
 
 ## vuln_type (required)
 Every entry **must** set `vuln_type` to exactly one of:
@@ -57,4 +63,6 @@ Do **not** invent other type strings. Do **not** output `severity` — severity 
 - Only **Java** (JVM libs, Java middleware) or **Node.js** (npm/yarn packages, Node middleware/frameworks) ecosystem vulnerabilities.
 - Include 3-10 high-signal entries; skip noisy low-value noise if many exist.
 - Prefer CVE / GHSA identifiers when available.
+- Every entry must set `component` to a short product slug only (not a sentence).
+- Do not delete or replace already-catalogued vulns from `known_vulnerabilities.json`.
 - After writing `vulnerabilities.json`, print a short confirmation on stdout.

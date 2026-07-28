@@ -58,6 +58,8 @@ class Vulnerability(Base):
     identifier: Mapped[str] = mapped_column(String(128), nullable=False)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 受影响组件标签（如 activemq / lodash）；discover 时由 Codex/爬虫填写
+    component: Mapped[str | None] = mapped_column(String(256), nullable=True)
     vuln_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
@@ -161,6 +163,10 @@ class AppSettings(Base):
     default_container_memory: Mapped[str] = mapped_column(String(32), default="1g")
     default_container_cpus: Mapped[float] = mapped_column(Float, default=1.0)
     max_containers: Mapped[int] = mapped_column(Integer, default=5)
+    # 漏洞库 MCP HTTP
+    kb_mcp_host: Mapped[str] = mapped_column(String(128), default="127.0.0.1")
+    kb_mcp_port: Mapped[int] = mapped_column(Integer, default=8765)
+    kb_mcp_token: Mapped[str] = mapped_column(String(256), default="")
 
 
 engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
@@ -173,6 +179,8 @@ def init_db() -> None:
     _migrate_vulnerabilities()
     _migrate_artifacts()
     _migrate_docker_envs()
+    _migrate_app_settings()
+    _normalize_vulnerability_components()
     with SessionLocal() as db:
         if db.query(AppSettings).first() is None:
             from .config import settings
@@ -183,6 +191,9 @@ def init_db() -> None:
                     default_container_memory=settings.default_container_memory,
                     default_container_cpus=settings.default_container_cpus,
                     max_containers=settings.max_containers,
+                    kb_mcp_host=settings.kb_mcp_host,
+                    kb_mcp_port=settings.kb_mcp_port,
+                    kb_mcp_token=settings.kb_token or "",
                 )
             )
             db.commit()
@@ -213,7 +224,33 @@ def _migrate_vulnerabilities() -> None:
         names = {row[1] for row in rows}
         if "vuln_type" not in names:
             conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN vuln_type VARCHAR(64)"))
+        if "component" not in names:
+            conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN component VARCHAR(256)"))
+            # 旧数据用所属任务的 component 回填
+            conn.execute(
+                text(
+                    "UPDATE vulnerabilities SET component = ("
+                    "SELECT component FROM component_jobs "
+                    "WHERE component_jobs.id = vulnerabilities.job_id"
+                    ") WHERE component IS NULL"
+                )
+            )
         conn.commit()
+
+
+def _normalize_vulnerability_components() -> None:
+    from .component_label import normalize_component_label
+
+    with SessionLocal() as db:
+        rows = db.query(Vulnerability).all()
+        changed = False
+        for v in rows:
+            norm = normalize_component_label(v.component)
+            if norm and norm != (v.component or ""):
+                v.component = norm
+                changed = True
+        if changed:
+            db.commit()
 
 
 def _migrate_artifacts() -> None:
@@ -235,6 +272,21 @@ def _migrate_docker_envs() -> None:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN inspect_container_port INTEGER"))
         if "runtime" not in names:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN runtime VARCHAR(32)"))
+        conn.commit()
+
+
+def _migrate_app_settings() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(app_settings)")).fetchall()
+        names = {row[1] for row in rows}
+        if "kb_mcp_host" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN kb_mcp_host VARCHAR(128) DEFAULT '127.0.0.1'")
+            )
+        if "kb_mcp_port" not in names:
+            conn.execute(text("ALTER TABLE app_settings ADD COLUMN kb_mcp_port INTEGER DEFAULT 8765"))
+        if "kb_mcp_token" not in names:
+            conn.execute(text("ALTER TABLE app_settings ADD COLUMN kb_mcp_token VARCHAR(256) DEFAULT ''"))
         conn.commit()
 
 
