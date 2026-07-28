@@ -1,7 +1,7 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
@@ -86,7 +86,7 @@ def get_job_log_tail(job_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{job_id}/stream")
-async def stream_job(job_id: int, db: Session = Depends(get_db)):
+async def stream_job(job_id: int, request: Request, db: Session = Depends(get_db)):
     if not db.get(ComponentJob, job_id):
         raise HTTPException(404, "job not found")
 
@@ -94,7 +94,10 @@ async def stream_job(job_id: int, db: Session = Depends(get_db)):
         offset = 0
         last_status: str | None = None
         # 保持推送直到客户端断开；任务可能在页面打开后才被 rerun / 自动模式拉起。
+        # 必须在断开 / 服务 reload 时退出，否则会拖住 uvicorn graceful shutdown。
         while True:
+            if await request.is_disconnected():
+                break
             events, offset = live_log.read_events_from(job_id, offset)
             for ev in events:
                 payload = json.dumps({"type": "event", **ev}, ensure_ascii=False)

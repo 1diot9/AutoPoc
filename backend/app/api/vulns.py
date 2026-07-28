@@ -4,7 +4,7 @@ import json
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
@@ -309,7 +309,7 @@ def get_vuln_log_tail(vuln_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{vuln_id}/stream")
-async def stream_vuln(vuln_id: int, db: Session = Depends(get_db)):
+async def stream_vuln(vuln_id: int, request: Request, db: Session = Depends(get_db)):
     row = db.get(Vulnerability, vuln_id)
     if not row:
         raise HTTPException(404, "vulnerability not found")
@@ -320,7 +320,10 @@ async def stream_vuln(vuln_id: int, db: Session = Depends(get_db)):
         last_status: str | None = None
         # 客户端保持连接期间一直推送：空闲漏洞也可能随后被手动/自动模式启动，
         # 不能因短暂非 ACTIVE 就 end，否则 logs 需整页刷新才能看到 Codex 输出。
+        # 必须在断开 / 服务 reload 时退出，否则会拖住 uvicorn graceful shutdown。
         while True:
+            if await request.is_disconnected():
+                break
             events, offset = live_log.read_vuln_events_from(job_id, vuln_id, offset)
             for ev in events:
                 payload = json.dumps({"type": "event", **ev}, ensure_ascii=False)
