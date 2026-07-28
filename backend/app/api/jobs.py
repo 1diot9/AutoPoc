@@ -93,13 +93,12 @@ async def stream_job(job_id: int, db: Session = Depends(get_db)):
     async def event_generator():
         offset = 0
         last_status: str | None = None
-        idle_after_done = 0
-        while idle_after_done < 6:
+        # 保持推送直到客户端断开；任务可能在页面打开后才被 rerun / 自动模式拉起。
+        while True:
             events, offset = live_log.read_events_from(job_id, offset)
             for ev in events:
                 payload = json.dumps({"type": "event", **ev}, ensure_ascii=False)
                 yield f"data: {payload}\n\n"
-                idle_after_done = 0
 
             with SessionLocal() as session:
                 job = session.get(ComponentJob, job_id)
@@ -116,14 +115,7 @@ async def stream_job(job_id: int, db: Session = Depends(get_db)):
                 )
                 yield f"data: {payload}\n\n"
 
-            if status in ("completed", "completed_with_errors", "failed"):
-                idle_after_done += 1
-            else:
-                idle_after_done = 0
-
             await asyncio.sleep(0.35)
-
-        yield f"data: {json.dumps({'type': 'end'})}\n\n"
 
     return StreamingResponse(
         event_generator(),

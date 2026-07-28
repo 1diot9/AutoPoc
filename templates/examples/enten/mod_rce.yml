@@ -13,6 +13,16 @@ info:
 attacks:
   - name: check
     alias: 漏洞检测
+  - name: bytecode
+    alias: 加载字节码
+    args:
+      - key: bytecode_b64
+        title: Base64 字节码
+        type: textarea
+        required: true
+        tips: 自定义 Java 字节码或利用链载荷的 base64；解码后经漏洞路径加载执行
+    config:
+      timeout: 300s
   - name: cmd
     alias: 命令执行
     args:

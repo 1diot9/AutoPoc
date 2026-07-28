@@ -63,14 +63,15 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 ### 产物语言（强制）
 
 - `report.md`：**全文中文**（CVE/组件专有名词可保留英文）。
-- PoC：`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。
+- PoC：**必须用 Python（`.py`）编写**；`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。不要以 shell/Go/Java 等作为主交付物。
 - Nuclei `info` 字段可不强制中文。
 - 规范见 `templates/artifact-format.md`；提示词见 `backend/app/prompts/poc*.md`。
 
 ### Enten exp
 
 - 一对一双文件：`exp/<module>.go` + `exp/<module>.yml`（可选 `app.go`）。
-- 格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
+- **定位**：深度利用（相对 PoC）。格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
+- **代码执行类**（RCE / 反序列化 / SSTI 等）：须通过加载自定义 base64 字节码/载荷等方式实现任意代码执行；不可仅封装固定命令。
 - **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json`（`poc/` 或漏洞根目录均可）中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
 
 修改产物约定时：**同步**更新 `templates/*.md` 与 `backend/app/prompts/poc*.md`（含 resume/conclude）。

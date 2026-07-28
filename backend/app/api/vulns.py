@@ -9,13 +9,23 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import PhaseRun, SessionLocal, Vulnerability, get_db
-from ..schemas import ArtifactContentOut, RerunRequest, VulnDownloadRequest, VulnerabilityOut
+from ..schemas import (
+    ArtifactContentOut,
+    PocArgMeta,
+    PocRunMetaOut,
+    PocRunRequest,
+    PocRunResultOut,
+    PocScriptMeta,
+    RerunRequest,
+    VulnDownloadRequest,
+    VulnerabilityListOut,
+    VulnerabilityOut,
+)
+from ..services import poc_runner
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
 router = APIRouter(prefix="/api/vulns", tags=["vulns"])
-
-ACTIVE_VULN_STATUSES = frozenset({"queued", "docker_building", "docker_ready", "poc_running"})
 
 # PoC 展示/下载只保留脚本与配套 payload，排除 README/元数据（避免与 report 重复）
 _POC_SCRIPT_EXTS = frozenset(
@@ -185,19 +195,29 @@ def _vuln_out(row: Vulnerability) -> VulnerabilityOut:
     return out
 
 
-@router.get("", response_model=list[VulnerabilityOut])
+@router.get("", response_model=list[VulnerabilityListOut])
 def list_vulns(db: Session = Depends(get_db)):
+    """列表接口只返回侧栏所需字段，避免对每条漏洞扫描 live.events / 序列化 phase_runs。"""
     rows = (
         db.query(Vulnerability)
-        .options(
-            joinedload(Vulnerability.docker_env),
-            joinedload(Vulnerability.artifact),
-            joinedload(Vulnerability.phase_runs),
-        )
+        .options(joinedload(Vulnerability.docker_env))
         .order_by(Vulnerability.id.desc())
         .all()
     )
-    return [_vuln_out(r) for r in rows]
+    return [
+        VulnerabilityListOut(
+            id=r.id,
+            job_id=r.job_id,
+            identifier=r.identifier,
+            title=r.title,
+            vuln_type=r.vuln_type,
+            severity=r.severity,
+            status=r.status,
+            updated_at=r.updated_at,
+            target_url=r.docker_env.target_url if r.docker_env else None,
+        )
+        for r in rows
+    ]
 
 
 @router.get("/download/completed")
@@ -299,13 +319,13 @@ async def stream_vuln(vuln_id: int, db: Session = Depends(get_db)):
     async def event_generator():
         offset = 0
         last_status: str | None = None
-        idle_after_done = 0
-        while idle_after_done < 6:
+        # 客户端保持连接期间一直推送：空闲漏洞也可能随后被手动/自动模式启动，
+        # 不能因短暂非 ACTIVE 就 end，否则 logs 需整页刷新才能看到 Codex 输出。
+        while True:
             events, offset = live_log.read_vuln_events_from(job_id, vuln_id, offset)
             for ev in events:
                 payload = json.dumps({"type": "event", **ev}, ensure_ascii=False)
                 yield f"data: {payload}\n\n"
-                idle_after_done = 0
 
             with SessionLocal() as session:
                 vuln = session.get(Vulnerability, vuln_id)
@@ -322,14 +342,7 @@ async def stream_vuln(vuln_id: int, db: Session = Depends(get_db)):
                 )
                 yield f"data: {payload}\n\n"
 
-            if status not in ACTIVE_VULN_STATUSES and last_status is not None:
-                idle_after_done += 1
-            else:
-                idle_after_done = 0
-
             await asyncio.sleep(0.35)
-
-        yield f"data: {json.dumps({'type': 'end'})}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -354,6 +367,105 @@ def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
         vuln_id, body.phase, resume=body.resume, instruction=body.instruction
     )
     return get_vuln(vuln_id, db)
+
+
+def _poc_root_or_404(row: Vulnerability) -> Path:
+    if not row.artifact or not row.artifact.poc_path:
+        raise HTTPException(404, "poc missing")
+    root = Path(row.artifact.poc_path)
+    if not root.is_dir():
+        raise HTTPException(404, "poc missing")
+    return root
+
+
+@router.get("/{vuln_id}/poc/run/meta", response_model=PocRunMetaOut)
+def get_poc_run_meta(vuln_id: int, db: Session = Depends(get_db)):
+    """列出可一键复现的 Python PoC 及其 argparse 参数元数据。"""
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact), joinedload(Vulnerability.docker_env))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+
+    target_url = row.docker_env.target_url if row.docker_env else None
+    docker_status = row.docker_env.status if row.docker_env else None
+    host_port = row.docker_env.host_port if row.docker_env else None
+    suggested = poc_runner.build_suggested_defaults(target_url, host_port)
+
+    if not row.artifact or not row.artifact.poc_path:
+        return PocRunMetaOut(
+            scripts=[],
+            target_url=target_url,
+            docker_status=docker_status,
+            suggested=suggested,
+        )
+
+    root = Path(row.artifact.poc_path)
+    if not root.is_dir():
+        return PocRunMetaOut(
+            scripts=[],
+            target_url=target_url,
+            docker_status=docker_status,
+            suggested=suggested,
+        )
+
+    scripts: list[PocScriptMeta] = []
+    for path in poc_runner.list_python_pocs(root):
+        rel = str(path.relative_to(root.resolve())).replace("\\", "/")
+        description, args, parse_ok = poc_runner.parse_argparse_script(path)
+        scripts.append(
+            PocScriptMeta(
+                path=rel,
+                description=description,
+                parse_ok=parse_ok,
+                args=[
+                    PocArgMeta(
+                        name=a["name"],
+                        flags=a.get("flags") or [],
+                        positional=bool(a.get("positional")),
+                        required=bool(a.get("required")),
+                        arg_type=a.get("arg_type") or "str",
+                        default=a.get("default"),
+                        help=a.get("help"),
+                        choices=a.get("choices"),
+                    )
+                    for a in args
+                ],
+            )
+        )
+    return PocRunMetaOut(
+        scripts=scripts,
+        target_url=target_url,
+        docker_status=docker_status,
+        suggested=suggested,
+    )
+
+
+@router.post("/{vuln_id}/poc/run", response_model=PocRunResultOut)
+def run_poc(vuln_id: int, body: PocRunRequest, db: Session = Depends(get_db)):
+    """在本机执行指定 Python PoC，返回 stdout/stderr/退出码。"""
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+    root = _poc_root_or_404(row)
+    try:
+        result = poc_runner.run_poc_script(
+            root,
+            body.script,
+            args=body.args,
+            extra_args=body.extra_args,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return PocRunResultOut(**result)
 
 
 @router.get("/{vuln_id}/artifacts/{kind}", response_model=ArtifactContentOut)

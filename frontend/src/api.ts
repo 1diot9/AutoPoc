@@ -65,6 +65,19 @@ export type Vulnerability = {
   poc_session?: string | null
 }
 
+/** 漏洞侧栏 / 自动模式列表用的轻量摘要 */
+export type VulnerabilityListItem = {
+  id: number
+  job_id: number
+  identifier: string
+  title: string
+  vuln_type: string | null
+  severity: string | null
+  status: string
+  updated_at: string
+  target_url: string | null
+}
+
 export type AutoCompletedEntry = {
   docker: boolean
   poc: boolean
@@ -155,6 +168,41 @@ export type EventsChunk = {
   events: LogEvent[]
 }
 
+export type PocArgMeta = {
+  name: string
+  flags: string[]
+  positional: boolean
+  required: boolean
+  arg_type: 'str' | 'int' | 'float' | 'bool'
+  default: unknown
+  help: string | null
+  choices: string[] | null
+}
+
+export type PocScriptMeta = {
+  path: string
+  description: string | null
+  args: PocArgMeta[]
+  parse_ok: boolean
+}
+
+export type PocRunMeta = {
+  scripts: PocScriptMeta[]
+  target_url: string | null
+  docker_status: string | null
+  suggested: Record<string, string>
+}
+
+export type PocRunResult = {
+  script: string
+  command: string[]
+  stdout: string
+  stderr: string
+  exit_code: number | null
+  duration_ms: number
+  timed_out: boolean
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -194,7 +242,7 @@ export const api = {
   stopAuto: () => request<AutoStatus>('/api/auto/stop', { method: 'POST' }),
   getAutoEvents: (offset = 0) =>
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
-  listVulns: () => request<Vulnerability[]>('/api/vulns'),
+  listVulns: () => request<VulnerabilityListItem[]>('/api/vulns'),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
   getVulnLog: (id: number, offset = 0) =>
     request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
@@ -258,6 +306,16 @@ export const api = {
     if (!res.ok) throw new Error(await res.text())
     return res.text()
   },
+  getPocRunMeta: (id: number) => request<PocRunMeta>(`/api/vulns/${id}/poc/run/meta`),
+  runPoc: (id: number, body: { script: string; args?: Record<string, unknown>; extra_args?: string[] }) =>
+    request<PocRunResult>(`/api/vulns/${id}/poc/run`, {
+      method: 'POST',
+      body: JSON.stringify({
+        script: body.script,
+        args: body.args ?? {},
+        extra_args: body.extra_args ?? [],
+      }),
+    }),
   startDocker: (vulnId: number) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}/start`, { method: 'POST' }),
   stopDocker: (vulnId: number) =>

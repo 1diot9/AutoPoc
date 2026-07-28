@@ -28,13 +28,13 @@ export default function HomePage() {
     ])
     setJobs(j)
     setVulnRows(
-      v.map((x: import('../api').Vulnerability) => ({
+      v.map((x) => ({
         id: x.id,
         identifier: x.identifier,
         title: x.title,
         status: x.status,
         job_id: x.job_id,
-        target: x.docker_env?.target_url,
+        target: x.target_url,
       })),
     )
     setStats(s)

@@ -82,6 +82,22 @@ class VulnerabilityOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class VulnerabilityListOut(BaseModel):
+    """侧栏 / 自动模式等列表视图用的轻量漏洞摘要，不含 phase_runs / session 扫描。"""
+
+    id: int
+    job_id: int
+    identifier: str
+    title: str
+    vuln_type: str | None
+    severity: str | None
+    status: str
+    updated_at: datetime
+    target_url: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
 class JobOut(BaseModel):
     id: int
     component: str
@@ -165,3 +181,46 @@ class VulnDownloadRequest(BaseModel):
     """批量打包下载指定漏洞的产物。"""
 
     ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class PocArgMeta(BaseModel):
+    """从 argparse.add_argument 解析出的单个参数元数据。"""
+
+    name: str
+    flags: list[str] = []
+    positional: bool = False
+    required: bool = False
+    arg_type: Literal["str", "int", "float", "bool"] = "str"
+    default: Any = None
+    help: str | None = None
+    choices: list[str] | None = None
+
+
+class PocScriptMeta(BaseModel):
+    path: str
+    description: str | None = None
+    args: list[PocArgMeta] = []
+    parse_ok: bool = True
+
+
+class PocRunMetaOut(BaseModel):
+    scripts: list[PocScriptMeta] = []
+    target_url: str | None = None
+    docker_status: str | None = None
+    suggested: dict[str, str] = {}
+
+
+class PocRunRequest(BaseModel):
+    script: str = Field(min_length=1, max_length=512)
+    args: dict[str, Any] = {}
+    extra_args: list[str] = Field(default_factory=list, max_length=64)
+
+
+class PocRunResultOut(BaseModel):
+    script: str
+    command: list[str]
+    stdout: str
+    stderr: str
+    exit_code: int | None
+    duration_ms: int
+    timed_out: bool

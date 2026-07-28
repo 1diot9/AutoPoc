@@ -3,7 +3,7 @@
 ## 语言要求
 
 - `report.md`：**全文中文**（CVE/组件名等专有名词可保留英文）。
-- PoC：`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。
+- PoC：**必须用 Python（`.py`）编写**；`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。不要以 `.sh` / Go / Java 等作为主 PoC 交付物（公开非 Python PoC 需改写为 Python）。
 - Nuclei `info` 字段可不强制中文。
 
 ## report.md 结构
@@ -39,11 +39,11 @@
 ```
 poc/
   README.md          # 用法、目标端口、依赖（中文）
-  exploit.py         # 或 poc.sh / 载荷文件（-help 与注释用中文）
-  payload.bin        # 可选
+  exploit.py         # 主入口必须是 Python（也可用 poc.py 等命名；-help 与注释用中文）
+  payload.bin        # 可选载荷文件
 ```
 
-`README.md` 至少包含：目标 URL/端口、前置条件、一条可执行命令（中文说明）。
+主入口必须是可运行的 `.py`（优先标准库 + 少量依赖如 `requests`）。`README.md` 至少包含：目标 URL/端口、前置条件、一条可执行命令（中文说明，示例形如 `python exploit.py ...`）。
 
 ## nuclei/*.yaml
 
@@ -76,7 +76,7 @@ HTTP 管理台类漏洞使用 `http` 段；JDWP 仅作调试，一般不作为 N
 
 ## exp/ 目录（Enten 格式）
 
-与 PoC 重叠但利用更深，产出 **一对一双文件**（平铺，无 app 子目录）：
+**深度利用**（相对 PoC）：不是 PoC 的 Go 翻译，而是面向实战的可组合攻击模块。产出 **一对一双文件**（平铺，无 app 子目录）：
 
 ```
 exp/
@@ -89,7 +89,8 @@ exp/
 
 - `info.name` / `attacks[].name` / `args[].key` 必须与 Go 一致
 - `info.app` 与 Go `AppName` 一致
-- 至少含检测类攻击（如 `check`）+ 实际利用动作
+- 至少含检测类攻击（如 `check`）+ 实际深度利用动作
+- **代码执行类**（RCE / 反序列化 / SSTI / 表达式注入等）：必须提供可加载**自定义 base64 字节码/载荷**的攻击动作以实现任意代码执行；仅封装 `cmd=whoami` 不够
 
 ## result.json（Codex 写入）
 

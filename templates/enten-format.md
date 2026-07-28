@@ -2,7 +2,28 @@
 
 Enten exp 是 **一对一双文件**：`.go` 负责真正执行，`.yml` 负责前端表单渲染。二者字段必须对齐。
 
-与 PoC 有重合，但利用更深入，且需满足本格式以便集成到 Enten 工具。
+## 定位：深度利用（相对 PoC）
+
+| 产物 | 职责 |
+|------|------|
+| PoC（Python） | 证明漏洞可复现：最小步骤、可读、可复跑 |
+| Enten exp | **深度利用**：面向实战集成，暴露可组合的攻击动作与参数 |
+
+Exp **不是** PoC 的 Go 翻译。应在已确认利用链上做更深一层的能力封装，而不是只跑一遍 `whoami`。
+
+### 代码执行类漏洞（强制）
+
+若漏洞类型可达成代码执行——典型包括但不限于 **RCE、反序列化、SSTI、表达式注入、JNDI/LDAP 注入、模板注入、脚本引擎滥用** 等——Enten exp **必须**提供「执行任意代码」能力，而不是仅封装固定命令字符串。
+
+推荐（优先）做法：
+
+1. 提供攻击动作（如 `bytecode` / `exec` / `load`），表单参数接收 **自定义 base64 编码的字节码 / 类文件 / 序列化载荷 / 脚本正文** 等。
+2. 在 `Execute` 中解码后，通过该漏洞的真实利用路径加载并执行（defineClass、反序列化 gadget、SSTI payload 嵌入等——以漏洞机制为准）。
+3. 可选再提供便捷的 `cmd`（命令执行）或 `check`（检测），但 **不能用「仅 cmd」替代任意代码加载**。
+
+非代码执行类（如纯信息泄露、未授权读文件且无法升到代码执行）按实际影响设计攻击动作即可，不强行做字节码加载。
+
+---
 
 ## AutoPoc 目录约定
 
@@ -39,25 +60,33 @@ info:
 attacks:
   - name: check                 # 攻击动作名（与 Execute 的 attackName 对应）
     alias: 漏洞检测             # 前端展示名
-  - name: exploit
-    alias: 命令执行
-    config:                     # 该攻击覆盖默认配置
+  - name: bytecode              # 代码执行类：加载自定义字节码
+    alias: 加载字节码
+    config:
       timeout: 300s
-    args:                       # 表单字段
-      - key: cmd                # 参数键（与 params["cmd"] 对应）
-        title: 命令             # 表单项标题
-        type: string            # string | textarea
-        default_value: "..."
+    args:
+      - key: bytecode_b64       # base64 编码的自定义字节码 / 类 / 载荷
+        title: Base64 字节码
+        type: textarea
         required: true
-        tips: 提示文案          # 可选
+        tips: 自定义 Java 字节码或利用链载荷的 base64；解码后经漏洞路径加载执行
+  - name: cmd                   # 可选便捷动作，不能替代 bytecode
+    alias: 命令执行
+    args:
+      - key: cmd
+        title: 命令
+        type: string
+        default_value: "id"
+        required: true
 ```
 
 要点：
 
 - `attacks[].name` ↔ Go `Execute(..., attackName, ...)` 分支
 - `args[].key` ↔ `params[key]`
-- `type` 目前：`string`、`textarea`
+- `type` 目前：`string`、`textarea`（长 base64 用 `textarea`）
 - 无参数攻击（如 `check`）可只写 `name` + `alias`
+- 代码执行类：至少有一个接收自定义 base64 载荷的攻击动作
 
 ---
 
@@ -98,14 +127,16 @@ func init() {
 - 结果：`Success`、`Summary`、`Error`、`Details`、`Result`（`Result` 可给攻击链下游引用）
 - 事件：`emitter.Emit(core.EventInfo|Success|Warning|Debug|..., msg, ...)`
 - HTTP 优先使用 `enten/pkg/http`
+- 代码执行类：对 base64 参数 `encoding/base64` 解码后走真实利用路径；不要把「固定写死的一段命令」冒充任意代码执行
 
-建议至少提供：
+建议攻击组合：
 
 1. `check`（或 `detect`）——漏洞检测
-2. 实际利用动作（如 `exploit` / `cmd`）——带必要表单参数
+2. **代码执行类必选**：`bytecode` / `exec` / `load` 等——接收自定义 base64 字节码/载荷并执行
+3. 可选：`cmd` 等便捷动作
 
 ---
 
 ## 对应关系一句话
 
-**yml 只描述「叫什么、有哪些攻击、表单怎么画」；go 用同名 `Info`/`Attacks` 声明元数据，在 `Execute` 里按 `attackName` + `params` 真正打目标。** 两边 `name` / `attacks.name` / `args.key` 必须一致。
+**yml 只描述「叫什么、有哪些攻击、表单怎么画」；go 用同名 `Info`/`Attacks` 声明元数据，在 `Execute` 里按 `attackName` + `params` 真正打目标。** 两边 `name` / `attacks.name` / `args.key` 必须一致。代码执行类漏洞的 exp 必须以可加载自定义 base64 载荷的方式暴露任意代码执行能力。

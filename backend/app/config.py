@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     target_host: str = "127.0.0.1"
     bypass_codex_sandbox: bool = True
     skip_git_repo_check: bool = True
+    # 网页一键复现：python PoC 执行超时（秒）
+    poc_run_timeout: int = 120
 
 
 settings = Settings()

@@ -10,26 +10,37 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 3. You may `docker exec` / inspect the container to verify impact.
 4. Produce these artifacts under the working directory:
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
-   - `./` (this `poc/` directory) — runnable PoC scripts/payloads + short `README.md`
+   - `./` (this `poc/` directory) — **Python** PoC (`.py`) + short `README.md` (+ optional payload files)
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue
    - `../exp/*.go` + `../exp/*.yml` — Enten format exploit module (paired files, flat under `exp/`)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
+## PoC language (mandatory)
+- **PoC must be written in Python** (primary entrypoint is a `.py` file, e.g. `exploit.py` / `poc.py`).
+- Do **not** use shell (`.sh`), Go, Java, or other languages as the main PoC. Adapting a public non-Python PoC means **rewriting it into Python**, not wrapping a `.sh`/binary as the deliverable.
+- Prefer stdlib + minimal deps (`requests` is fine); document any third-party deps in `README.md`.
+- Optional binary/payload files alongside the `.py` are allowed when needed.
+
 ## Language (mandatory)
 - Write **`../report.md` entirely in Chinese** (摘要、环境、复现步骤、证据、结论等正文均为中文；CVE/组件专有名词可保留英文原文)。
 - PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
-- `poc/README.md` 用中文写清用法、目标端口、依赖与示例命令。
+- `poc/README.md` 用中文写清用法、目标端口、依赖与示例命令（示例命令用 `python exploit.py ...`）。
 - Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
 
-## Enten exp (mandatory when exploitation is understood)
+## Enten exp — deep exploitation (mandatory when exploitation is understood)
+- **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC proves the bug; exp packages stronger, composable attacks for Enten.
 - Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
 - Write **paired** files directly under `../exp/` (no `{app}/` subdirectory):
   - `../exp/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
   - `../exp/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI
   - optional `../exp/app.go` with `const AppName = "..."`
 - Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName`; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
-- Go deeper than the standalone PoC: at least a detection attack (`check`/`detect`) plus a real exploit action with form args where needed.
+- At least: detection (`check`/`detect`) + a real deep-exploit action.
+- **Code-execution vulns** (RCE, deserialization, SSTI, expression injection, JNDI, template/script engine abuse, etc.):
+  - **Must** expose arbitrary code execution by accepting **custom base64-encoded bytecode / class / serialized payload / script body** (attack name e.g. `bytecode` / `exec` / `load`; arg e.g. `bytecode_b64` as `textarea`).
+  - Decode in `Execute` and load/run via the real exploit path (defineClass, gadget chain, SSTI embed, …).
+  - Optional convenience `cmd` is fine, but **must not** replace the base64 bytecode/payload attack.
 - Prefer `enten/pkg/args` (`StringParam`) and `enten/pkg/http` for HTTP; emit via `emitter`; return `*core.ExpResult`.
 - Do **not** write `attack-chain.yml`.
 
@@ -54,9 +65,9 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 - Prefer matchers that succeed against this lab when the issue is present.
 
 ## Rules
-- Keep PoC minimal and documented (Chinese help text + comments as required above).
+- Keep PoC minimal and documented: **Python `.py` entrypoint** + Chinese help text / comments as required above.
 - Pipeline marks the vuln **completed** only when **all** of these hold:
-  - artifacts on disk: `../report.md`, runnable PoC under `./`, `../nuclei/*.yaml`, paired `../exp/<module>.go` + `../exp/<module>.yml`
+  - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/<module>.go` + `../exp/<module>.yml`
   - `reproduction_result` = `success`
   - `nuclei_result` = `hit` (self-test templates against the lab)
 - If reproduction fails or Nuclei misses, still write best-effort artifacts + honest `result.json`; the pipeline will mark the phase **failed** (not completed).

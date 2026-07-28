@@ -143,6 +143,7 @@ class LiveLogService:
         """从 live.events 中找最近一次 Codex thread_id（进程中断后可据此 resume）。
 
         vuln_id 为 None 时读 job 级 events（discover）；否则读 vuln 级 events（poc 等）。
+        只扫描文件尾部，避免大 JSONL 全量读取阻塞列表/轮询。
         """
         path = (
             vuln_live_events_path(job_id, vuln_id)
@@ -151,26 +152,28 @@ class LiveLogService:
         )
         if not path.exists():
             return None
+        # thread_id 出现在近期事件中；尾部窗口足够 resume，且避免扫整份 百 KB~MB 日志
+        text = self._tail(path, max_bytes=262144)
+        if not text:
+            return None
         latest: str | None = None
-        with self._lock:
-            with path.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    tid = obj.get("thread_id")
-                    if not tid:
-                        continue
-                    label = str(obj.get("phase_label") or "")
-                    if phase_prefix and not label.startswith(phase_prefix):
-                        continue
-                    latest = str(tid)
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            tid = obj.get("thread_id")
+            if not tid:
+                continue
+            label = str(obj.get("phase_label") or "")
+            if phase_prefix and not label.startswith(phase_prefix):
+                continue
+            latest = str(tid)
         return latest
 
     def _tail(self, path: Path, max_bytes: int = 65536) -> str:

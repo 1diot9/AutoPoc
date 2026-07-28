@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type AutoStatus, type LogEvent, type Vulnerability } from '../api'
+import { api, type AutoStatus, type LogEvent, type VulnerabilityListItem } from '../api'
 import LiveLogPanel from '@/components/LiveLogPanel'
 import { Button } from '@/components/ui/button'
 import { buttonVariants } from '@/components/ui/button'
@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 
 export default function AutoPage() {
   const [auto, setAuto] = useState<AutoStatus | null>(null)
-  const [vulns, setVulns] = useState<Vulnerability[]>([])
+  const [vulns, setVulns] = useState<VulnerabilityListItem[]>([])
   const [events, setEvents] = useState<LogEvent[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -18,7 +18,20 @@ export default function AutoPage() {
   const refresh = async () => {
     const [a, v] = await Promise.all([api.getAutoStatus(), api.listVulns()])
     setAuto(a)
-    setVulns(v)
+    setVulns((prev) => {
+      if (
+        prev.length === v.length &&
+        prev.every(
+          (p, i) =>
+            p.id === v[i].id &&
+            p.status === v[i].status &&
+            p.updated_at === v[i].updated_at,
+        )
+      ) {
+        return prev
+      }
+      return v
+    })
   }
 
   useEffect(() => {

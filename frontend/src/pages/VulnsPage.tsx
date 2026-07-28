@@ -1,28 +1,125 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Download, Package } from 'lucide-react'
-import { api, type HostStats, type Vulnerability } from '../api'
+import { api, type HostStats, type VulnerabilityListItem } from '../api'
 import VulnDetailPanel from '../components/VulnDetailPanel'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { SEVERITY_LABELS } from '@/lib/vuln'
+
+type SeverityFilter = 'all' | keyof typeof SEVERITY_LABELS
+type StatusFilter = 'all' | string
+
+const SEVERITY_FILTER_OPTIONS: { value: SeverityFilter; label: string }[] = [
+  { value: 'all', label: '全部严重度' },
+  ...Object.entries(SEVERITY_LABELS).map(([value, label]) => ({
+    value: value as SeverityFilter,
+    label,
+  })),
+]
+
+const STATUS_LABELS: Record<string, string> = {
+  discovered: '已发现',
+  queued: '排队中',
+  docker_building: '构建靶场',
+  docker_ready: '靶场就绪',
+  poc_running: '复现中',
+  completed: '已完成',
+  failed: '失败',
+  skipped: '已跳过',
+}
+
+const STATUS_ORDER = Object.keys(STATUS_LABELS)
+
+function statusFilterLabel(status: string): string {
+  return STATUS_LABELS[status] || status
+}
+
+function listFingerprint(rows: VulnerabilityListItem[]): string {
+  return rows.map((v) => `${v.id}:${v.updated_at}:${v.status}:${v.target_url ?? ''}`).join('|')
+}
+
+type VulnRowProps = {
+  v: VulnerabilityListItem
+  selected: boolean
+  checked: boolean
+  onSelect: (id: number) => void
+  onToggleChecked: (id: number, next?: boolean) => void
+}
+
+const VulnRow = memo(function VulnRow({
+  v,
+  selected,
+  checked,
+  onSelect,
+  onToggleChecked,
+}: VulnRowProps) {
+  return (
+    <div
+      className={`flex items-start gap-2 rounded-md px-2 py-2 transition-colors text-sm ${
+        selected ? 'bg-muted ring-1 ring-primary/40' : 'hover:bg-muted/60'
+      }`}
+    >
+      <Checkbox
+        className="mt-0.5"
+        checked={checked}
+        onCheckedChange={(next) => onToggleChecked(v.id, next === true)}
+        onClick={(e) => e.stopPropagation()}
+      />
+      <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onSelect(v.id)}>
+        <div className="flex items-center justify-between gap-1.5 mb-0.5">
+          <code className="text-xs font-mono truncate">{v.identifier}</code>
+          <StatusBadge status={v.status} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1 mb-0.5">
+          <VulnTypeBadge vulnType={v.vuln_type} />
+          <SeverityBadge severity={v.severity} />
+        </div>
+        <div className="text-xs text-muted-foreground line-clamp-1">{v.title}</div>
+        {v.target_url && (
+          <div className="text-xs text-muted-foreground/70 truncate mt-0.5">{v.target_url}</div>
+        )}
+      </button>
+    </div>
+  )
+})
 
 export default function VulnsPage() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const [vulnRows, setVulnRows] = useState<Vulnerability[]>([])
+  const [vulnRows, setVulnRows] = useState<VulnerabilityListItem[]>([])
   const [stats, setStats] = useState<HostStats | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(id ? Number(id) : null)
   const [checkedIds, setCheckedIds] = useState<Set<number>>(new Set())
   const [downloading, setDownloading] = useState(false)
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const listFpRef = useRef('')
+  const statsFpRef = useRef('')
 
   const refresh = async () => {
     const [v, s] = await Promise.all([api.listVulns(), api.stats()])
-    setVulnRows(v)
-    setStats(s)
+    const nextFp = listFingerprint(v)
+    if (nextFp !== listFpRef.current) {
+      listFpRef.current = nextFp
+      startTransition(() => setVulnRows(v))
+    }
+    const nextStatsFp = `${s.cpu_percent}|${s.memory_used_gb}|${s.docker_containers_running}|${s.docker_containers_total}`
+    if (nextStatsFp !== statsFpRef.current) {
+      statsFpRef.current = nextStatsFp
+      setStats(s)
+    }
   }
 
   useEffect(() => {
@@ -37,19 +134,48 @@ export default function VulnsPage() {
       setSelectedId(routeId)
       return
     }
-    if (!selectedId && vulnRows.length > 0) setSelectedId(vulnRows[0].id)
+    if (!selectedId && vulnRows.length > 0) {
+      // 先让侧栏列表完成绘制，再挂载详情（report Markdown 较重）
+      startTransition(() => setSelectedId(vulnRows[0].id))
+    }
   }, [id, vulnRows, selectedId])
 
-  const sorted = useMemo(() => [...vulnRows].sort((a, b) => b.id - a.id), [vulnRows])
-  const selected = vulnRows.find((v) => v.id === selectedId) || null
+  const statusFilterOptions = useMemo(() => {
+    const present = new Set(vulnRows.map((v) => v.status).filter(Boolean))
+    const extra = [...present].filter((s) => !STATUS_LABELS[s]).sort()
+    return [
+      { value: 'all' as const, label: '全部状态' },
+      ...[...STATUS_ORDER, ...extra].map((value) => ({
+        value,
+        label: statusFilterLabel(value),
+      })),
+    ]
+  }, [vulnRows])
+
+  const sorted = useMemo(() => {
+    let rows = vulnRows
+    if (severityFilter !== 'all') {
+      rows = rows.filter((v) => (v.severity || '').toLowerCase() === severityFilter)
+    }
+    if (statusFilter !== 'all') {
+      rows = rows.filter((v) => v.status === statusFilter)
+    }
+    return [...rows].sort((a, b) => b.id - a.id)
+  }, [vulnRows, severityFilter, statusFilter])
+
   const completedCount = useMemo(
     () => vulnRows.filter((v) => v.status === 'completed').length,
     [vulnRows],
   )
   const checkedCount = checkedIds.size
   const allVisibleChecked = sorted.length > 0 && sorted.every((v) => checkedIds.has(v.id))
+  const hasActiveFilter = severityFilter !== 'all' || statusFilter !== 'all'
+  const severityFilterLabel =
+    SEVERITY_FILTER_OPTIONS.find((o) => o.value === severityFilter)?.label ?? '全部严重度'
+  const statusFilterDisplay =
+    statusFilterOptions.find((o) => o.value === statusFilter)?.label ?? '全部状态'
 
-  const toggleChecked = (vulnId: number, next?: boolean) => {
+  const toggleChecked = useCallback((vulnId: number, next?: boolean) => {
     setCheckedIds((prev) => {
       const copy = new Set(prev)
       const shouldCheck = next ?? !copy.has(vulnId)
@@ -57,7 +183,7 @@ export default function VulnsPage() {
       else copy.delete(vulnId)
       return copy
     })
-  }
+  }, [])
 
   const toggleCheckAll = (next: boolean) => {
     if (!next) {
@@ -66,6 +192,14 @@ export default function VulnsPage() {
     }
     setCheckedIds(new Set(sorted.map((v) => v.id)))
   }
+
+  const onSelectVuln = useCallback(
+    (vulnId: number) => {
+      setSelectedId(vulnId)
+      navigate(`/vulns/${vulnId}`)
+    },
+    [navigate],
+  )
 
   const runDownload = async (action: () => Promise<void>) => {
     setDownloading(true)
@@ -85,7 +219,11 @@ export default function VulnsPage() {
         <div className="px-3 pt-3 pb-2 shrink-0 space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold">漏洞目录</span>
-            <span className="text-xs text-muted-foreground">{sorted.length} 条</span>
+            <span className="text-xs text-muted-foreground">
+              {hasActiveFilter
+                ? `${sorted.length} / ${vulnRows.length} 条`
+                : `${sorted.length} 条`}
+            </span>
           </div>
           {stats && (
             <div className="flex gap-3 font-mono text-xs text-muted-foreground">
@@ -103,15 +241,51 @@ export default function VulnsPage() {
               </span>
             </div>
           )}
+          <div className="grid grid-cols-1 gap-1.5">
+            <Select
+              value={severityFilter}
+              onValueChange={(value) => {
+                if (value == null) return
+                setSeverityFilter(value as SeverityFilter)
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full">
+                <SelectValue placeholder="按严重度筛选">{severityFilterLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                {SEVERITY_FILTER_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={statusFilter}
+              onValueChange={(value) => {
+                if (value == null) return
+                setStatusFilter(value)
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full">
+                <SelectValue placeholder="按状态筛选">{statusFilterDisplay}</SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                {statusFilterOptions.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             <Button
               size="sm"
               variant="outline"
               className="h-7 px-2 text-xs"
               disabled={downloading || checkedCount === 0}
-              onClick={() =>
-                runDownload(() => api.downloadVulnPacks([...checkedIds]))
-              }
+              onClick={() => runDownload(() => api.downloadVulnPacks([...checkedIds]))}
             >
               <Download className="size-3" />
               下载选中{checkedCount > 0 ? ` (${checkedCount})` : ''}
@@ -163,53 +337,27 @@ export default function VulnsPage() {
 
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-2 space-y-1">
           {sorted.length === 0 && !error && (
-            <p className="text-xs text-muted-foreground px-2 py-1">暂无漏洞。</p>
+            <p className="text-xs text-muted-foreground px-2 py-1">
+              {vulnRows.length === 0 ? '暂无漏洞。' : '当前筛选条件下无匹配漏洞。'}
+            </p>
           )}
           {sorted.map((v) => (
-            <div
+            <VulnRow
               key={v.id}
-              className={`flex items-start gap-2 rounded-md px-2 py-2 transition-colors text-sm ${
-                selectedId === v.id ? 'bg-muted ring-1 ring-primary/40' : 'hover:bg-muted/60'
-              }`}
-            >
-              <Checkbox
-                className="mt-0.5"
-                checked={checkedIds.has(v.id)}
-                onCheckedChange={(checked) => toggleChecked(v.id, checked === true)}
-                onClick={(e) => e.stopPropagation()}
-              />
-              <button
-                type="button"
-                className="min-w-0 flex-1 text-left"
-                onClick={() => {
-                  setSelectedId(v.id)
-                  navigate(`/vulns/${v.id}`)
-                }}
-              >
-                <div className="flex items-center justify-between gap-1.5 mb-0.5">
-                  <code className="text-xs font-mono truncate">{v.identifier}</code>
-                  <StatusBadge status={v.status} />
-                </div>
-                <div className="flex flex-wrap items-center gap-1 mb-0.5">
-                  <VulnTypeBadge vulnType={v.vuln_type} />
-                  <SeverityBadge severity={v.severity} />
-                </div>
-                <div className="text-xs text-muted-foreground line-clamp-1">{v.title}</div>
-                {v.docker_env?.target_url && (
-                  <div className="text-xs text-muted-foreground/70 truncate mt-0.5">
-                    {v.docker_env.target_url}
-                  </div>
-                )}
-              </button>
-            </div>
+              v={v}
+              selected={selectedId === v.id}
+              checked={checkedIds.has(v.id)}
+              onSelect={onSelectVuln}
+              onToggleChecked={toggleChecked}
+            />
           ))}
         </div>
       </aside>
 
       <main className="flex-1 min-w-0 overflow-y-auto bg-background/50">
-        {selected ? (
+        {selectedId ? (
           <div className="p-4">
-            <VulnDetailPanel vulnId={selected.id} />
+            <VulnDetailPanel vulnId={selectedId} />
           </div>
         ) : (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">

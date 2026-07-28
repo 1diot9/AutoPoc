@@ -1,0 +1,376 @@
+"""网页一键复现：解析 PoC argparse 参数并在本机执行 Python 脚本。"""
+
+from __future__ import annotations
+
+import ast
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from ..config import settings
+
+_POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
+
+_HOST_ARG_NAMES = frozenset({"host", "ip"})
+_PORT_ARG_NAMES = frozenset({"port"})
+
+
+def list_python_pocs(poc_root: Path) -> list[Path]:
+    """列出 poc 目录下可运行的 .py 脚本（排除跳过目录与隐藏文件）。"""
+    if not poc_root.is_dir():
+        return []
+    root = poc_root.resolve()
+    out: list[Path] = []
+    for p in sorted(root.rglob("*.py")):
+        if not p.is_file():
+            continue
+        rel_parts = p.relative_to(root).parts
+        if any(part in _POC_SKIP_DIRS for part in rel_parts):
+            continue
+        if p.name.startswith("."):
+            continue
+        out.append(p)
+    return out
+
+
+def resolve_poc_script(poc_root: Path, script: str) -> Path:
+    """校验 script 相对路径落在 poc_root 内且为已登记的 .py。"""
+    root = poc_root.resolve()
+    rel = script.lstrip("/").replace("\\", "/")
+    if not rel or ".." in Path(rel).parts:
+        raise ValueError("非法脚本路径")
+    target = (root / rel).resolve()
+    if not str(target).startswith(str(root)):
+        raise ValueError("脚本路径越界")
+    if target.suffix.lower() != ".py" or not target.is_file():
+        raise ValueError("脚本不存在或不是 Python 文件")
+    allowed = {p.resolve() for p in list_python_pocs(root)}
+    if target not in allowed:
+        raise ValueError("脚本不在可运行列表中")
+    return target
+
+
+def _literal(node: ast.AST | None) -> Any:
+    if node is None:
+        return None
+    try:
+        return ast.literal_eval(node)
+    except Exception:  # noqa: BLE001
+        if isinstance(node, ast.Name):
+            if node.id == "True":
+                return True
+            if node.id == "False":
+                return False
+            if node.id == "None":
+                return None
+        return None
+
+
+def _type_name(node: ast.AST | None) -> str | None:
+    if node is None:
+        return None
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _dest_from_flags(flags: list[str], dest: str | None) -> str:
+    if dest:
+        return dest
+    for flag in flags:
+        if flag.startswith("--"):
+            return flag[2:].replace("-", "_")
+    for flag in flags:
+        if flag.startswith("-") and not flag.startswith("--"):
+            return flag.lstrip("-").replace("-", "_")
+    return flags[0].lstrip("-").replace("-", "_") if flags else "arg"
+
+
+def _parse_add_argument(call: ast.Call) -> dict[str, Any] | None:
+    flags: list[str] = []
+    for arg in call.args:
+        val = _literal(arg)
+        if isinstance(val, str):
+            flags.append(val)
+    if not flags:
+        return None
+
+    kwargs: dict[str, Any] = {}
+    for kw in call.keywords:
+        if not kw.arg:
+            continue
+        if kw.arg == "type":
+            kwargs["type"] = _type_name(kw.value)
+        elif kw.arg == "choices":
+            choices = _literal(kw.value)
+            if isinstance(choices, (list, tuple)):
+                kwargs["choices"] = [str(c) for c in choices]
+        else:
+            kwargs[kw.arg] = _literal(kw.value)
+
+    positional = not any(f.startswith("-") for f in flags)
+    action = kwargs.get("action")
+    arg_type = "str"
+    if action in ("store_true", "store_false"):
+        arg_type = "bool"
+    else:
+        t = kwargs.get("type")
+        if t in ("int", "float", "str"):
+            arg_type = t
+
+    required = bool(kwargs.get("required", False))
+    if positional:
+        required = kwargs.get("nargs") not in ("?", "*", "+") and "default" not in kwargs
+
+    default = kwargs.get("default")
+    if arg_type == "bool":
+        if action == "store_true":
+            default = False if default is None else bool(default)
+        elif action == "store_false":
+            default = True if default is None else bool(default)
+
+    name = _dest_from_flags(flags, kwargs.get("dest") if isinstance(kwargs.get("dest"), str) else None)
+    help_text = kwargs.get("help")
+    if help_text is not None:
+        help_text = str(help_text)
+
+    return {
+        "name": name,
+        "flags": flags,
+        "positional": positional,
+        "required": required,
+        "arg_type": arg_type,
+        "default": default,
+        "help": help_text,
+        "choices": kwargs.get("choices"),
+        "action": action,
+    }
+
+
+def parse_argparse_script(path: Path) -> tuple[str | None, list[dict[str, Any]], bool]:
+    """AST 解析脚本中的 ArgumentParser description 与 add_argument。
+
+    返回 (description, args, parse_ok)。解析失败时 args=[]、parse_ok=False。
+    """
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source, filename=str(path))
+    except Exception:  # noqa: BLE001
+        return None, [], False
+
+    description: str | None = None
+    args: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        # ArgumentParser(...)
+        is_parser = False
+        if isinstance(func, ast.Attribute) and func.attr == "ArgumentParser":
+            is_parser = True
+        elif isinstance(func, ast.Name) and func.id == "ArgumentParser":
+            is_parser = True
+        if is_parser and description is None:
+            for kw in node.keywords:
+                if kw.arg == "description":
+                    val = _literal(kw.value)
+                    if isinstance(val, str):
+                        description = val
+            continue
+
+        # *.add_argument(...)
+        if isinstance(func, ast.Attribute) and func.attr == "add_argument":
+            parsed = _parse_add_argument(node)
+            if not parsed:
+                continue
+            if parsed["name"] in seen:
+                continue
+            seen.add(parsed["name"])
+            args.append(parsed)
+
+    return description, args, True
+
+
+def build_suggested_defaults(
+    target_url: str | None,
+    host_port: int | None = None,
+) -> dict[str, str]:
+    """根据靶场地址生成通用参数建议值（按参数名匹配）。"""
+    suggested: dict[str, str] = {}
+    if not target_url:
+        return suggested
+    suggested["url"] = target_url
+    suggested["target"] = target_url
+    suggested["target_url"] = target_url
+
+    parsed = urlparse(target_url)
+    host = parsed.hostname or ""
+    if host:
+        for name in _HOST_ARG_NAMES:
+            suggested[name] = host
+    port = host_port or parsed.port
+    if port:
+        for name in _PORT_ARG_NAMES:
+            suggested[name] = str(port)
+    return suggested
+
+
+def _preferred_flag(flags: list[str], positional: bool) -> str | None:
+    if positional:
+        return None
+    for f in flags:
+        if f.startswith("--"):
+            return f
+    for f in flags:
+        if f.startswith("-"):
+            return f
+    return flags[0] if flags else None
+
+
+def build_command(
+    script_rel: str,
+    arg_metas: list[dict[str, Any]],
+    values: dict[str, Any],
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    """根据元数据与用户填写值组装 python3 argv（不含可执行文件）。"""
+    cmd = ["python3", script_rel]
+    for meta in arg_metas:
+        name = meta["name"]
+        if name not in values:
+            continue
+        raw = values[name]
+        if raw is None or raw == "":
+            continue
+        flag = _preferred_flag(meta.get("flags") or [], bool(meta.get("positional")))
+        arg_type = meta.get("arg_type") or "str"
+        action = meta.get("action")
+
+        if arg_type == "bool":
+            truthy = raw in (True, "true", "True", "1", 1)
+            if action == "store_false":
+                # store_false：默认 True，传 flag 表示关闭
+                if not truthy and flag:
+                    cmd.append(flag)
+            else:
+                if truthy and flag:
+                    cmd.append(flag)
+            continue
+
+        text = str(raw)
+        if meta.get("positional") or not flag:
+            cmd.append(text)
+        else:
+            cmd.extend([flag, text])
+
+    if extra_args:
+        cmd.extend(str(a) for a in extra_args if str(a).strip())
+    return cmd
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    pid = proc.pid
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.wait(timeout=3)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_poc_script(
+    poc_root: Path,
+    script: str,
+    args: dict[str, Any] | None = None,
+    extra_args: list[str] | None = None,
+    timeout: int | None = None,
+) -> dict[str, Any]:
+    """在 poc_root 下执行 Python PoC，返回 command/stdout/stderr/exit_code 等。"""
+    root = poc_root.resolve()
+    target = resolve_poc_script(root, script)
+    rel = str(target.relative_to(root)).replace("\\", "/")
+    _, arg_metas, parse_ok = parse_argparse_script(target)
+
+    values = dict(args or {})
+    # 解析失败时把所有非空值当作无法结构化，仅用 extra_args
+    if not parse_ok:
+        arg_metas = []
+
+    command = build_command(rel, arg_metas, values, extra_args)
+    # 可执行文件用绝对路径的 python3 由 PATH 解析
+    timeout_s = timeout if timeout is not None else settings.poc_run_timeout
+    started = time.monotonic()
+    timed_out = False
+    exit_code: int | None = None
+    stdout = ""
+    stderr = ""
+
+    proc = subprocess.Popen(
+        command,
+        cwd=str(root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+        exit_code = proc.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_process_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=2)
+            stdout = out or ""
+            stderr = err or ""
+        except Exception:  # noqa: BLE001
+            pass
+        exit_code = proc.returncode
+        if stderr:
+            stderr = stderr.rstrip() + "\n"
+        stderr += f"[超时] 执行超过 {timeout_s}s，已终止进程"
+
+    duration_ms = int((time.monotonic() - started) * 1000)
+    # 限制输出体量，避免撑爆响应
+    max_len = 200_000
+    if len(stdout) > max_len:
+        stdout = stdout[:max_len] + "\n…(stdout truncated)"
+    if len(stderr) > max_len:
+        stderr = stderr[:max_len] + "\n…(stderr truncated)"
+
+    return {
+        "script": rel,
+        "command": command,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "timed_out": timed_out,
+    }

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,7 @@ interface Props {
  * Markdown 渲染视图，带折叠/展开。
  * 用于 report 等 md 制品展示。
  */
-export default function MarkdownView({
+function MarkdownView({
   text,
   collapsedHeight = 400,
   placeholder = '(空)',
@@ -78,3 +78,5 @@ export default function MarkdownView({
     </div>
   )
 }
+
+export default memo(MarkdownView)

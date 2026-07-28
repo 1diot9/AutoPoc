@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import ExpandableCode from './ExpandableCode'
 import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
+import PocRunPanel from './PocRunPanel'
 
 type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell'
 
@@ -22,7 +23,24 @@ type Props = {
   vulnId: number
 }
 
-export default function VulnDetailPanel({ vulnId }: Props) {
+function vulnPollKey(v: Vulnerability): string {
+  const env = v.docker_env
+  const runs = v.phase_runs.map((r) => `${r.id}:${r.status}`).join(',')
+  return [
+    v.updated_at,
+    v.status,
+    v.error ?? '',
+    env?.status ?? '',
+    env?.target_url ?? '',
+    v.docker_session ?? '',
+    v.poc_session ?? '',
+    v.artifact?.reproduction_result ?? '',
+    v.artifact?.nuclei_result ?? '',
+    runs,
+  ].join('|')
+}
+
+function VulnDetailPanel({ vulnId }: Props) {
   const [vuln, setVuln] = useState<Vulnerability | null>(null)
   const [tab, setTab] = useState<Tab>('report')
   const [content, setContent] = useState('')
@@ -30,13 +48,18 @@ export default function VulnDetailPanel({ vulnId }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [resumeInstruction, setResumeInstruction] = useState('')
+  const [streamKey, setStreamKey] = useState(0)
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
   const tabRef = useRef<Tab>(tab)
+  const pollKeyRef = useRef('')
   tabRef.current = tab
 
   const refresh = async () => {
     const v = await api.getVuln(vulnId)
+    const key = vulnPollKey(v)
+    if (key === pollKeyRef.current) return
+    pollKeyRef.current = key
     setVuln(v)
   }
 
@@ -65,6 +88,9 @@ export default function VulnDetailPanel({ vulnId }: Props) {
     setEvents([])
     setError(null)
     setResumeInstruction('')
+    setVuln(null)
+    setStreamKey(0)
+    pollKeyRef.current = ''
     refresh().catch((e) => setError(String(e)))
     const t = setInterval(() => refresh().catch(() => undefined), 4000)
     return () => clearInterval(t)
@@ -90,36 +116,73 @@ export default function VulnDetailPanel({ vulnId }: Props) {
 
   useEffect(() => {
     let mounted = true
+    let source: EventSource | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let backoffMs = 800
+    let replaySkip = 0
+
+    const connect = () => {
+      source?.close()
+      source = new EventSource(`/api/vulns/${vulnId}/stream`)
+      source.onmessage = (event) => {
+        if (!mounted) return
+        backoffMs = 800
+        const data = JSON.parse(event.data)
+        if (data.type === 'event') {
+          if (replaySkip > 0) {
+            replaySkip -= 1
+            return
+          }
+          const { type: _t, ...ev } = data
+          setEvents((prev) => [...prev, ev as LogEvent])
+        }
+        if (data.type === 'status') {
+          refresh().catch(() => undefined)
+          silentReloadArtifact(tabRef.current).catch(() => undefined)
+        }
+        if (data.type === 'end') {
+          // 兼容旧后端；新后端不再主动 end
+          source?.close()
+          scheduleReconnect()
+        }
+      }
+      source.onerror = () => {
+        source?.close()
+        if (!mounted) return
+        api
+          .getVulnEvents(vulnId, 0)
+          .then((d) => {
+            if (!mounted) return
+            setEvents(d.events)
+            replaySkip = d.events.length
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (mounted) scheduleReconnect()
+          })
+      }
+    }
+
+    const scheduleReconnect = () => {
+      if (!mounted || reconnectTimer) return
+      const wait = backoffMs
+      backoffMs = Math.min(Math.round(backoffMs * 1.8), 8000)
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        if (mounted) connect()
+      }, wait)
+    }
+
     setEvents([])
-    const source = new EventSource(`/api/vulns/${vulnId}/stream`)
-    source.onmessage = (event) => {
-      if (!mounted) return
-      const data = JSON.parse(event.data)
-      if (data.type === 'event') {
-        const { type: _t, ...ev } = data
-        setEvents((prev) => [...prev, ev as LogEvent])
-      }
-      if (data.type === 'status') {
-        refresh().catch(() => undefined)
-        // 状态变化时静默刷新当前制品，不清空内容避免闪烁
-        silentReloadArtifact(tabRef.current).catch(() => undefined)
-      }
-      if (data.type === 'end') {
-        source.close()
-      }
-    }
-    source.onerror = () => {
-      source.close()
-      api
-        .getVulnEvents(vulnId, 0)
-        .then((d) => mounted && setEvents(d.events))
-        .catch(() => undefined)
-    }
+    replaySkip = 0
+    connect()
+
     return () => {
       mounted = false
-      source.close()
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      source?.close()
     }
-  }, [vulnId])
+  }, [vulnId, streamKey])
 
   // phase_runs 指纹：仅在阶段记录真正变化时才重载历史日志（null = vuln 尚未加载）
   const phaseLogKey = vuln
@@ -208,6 +271,8 @@ export default function VulnDetailPanel({ vulnId }: Props) {
       const instruction = resume === true ? resumeInstruction : null
       await api.rerunVuln(vulnId, phase, resume, instruction)
       setEvents([])
+      setStreamKey((k) => k + 1)
+      setTab('logs')
       await refresh()
     } catch (e) {
       setError(String(e))
@@ -385,6 +450,9 @@ export default function VulnDetailPanel({ vulnId }: Props) {
             </div>
             {(['report', 'poc', 'nuclei', 'exp', 'logs'] as Tab[]).map((t) => (
               <TabsContent key={t} value={t}>
+                {t === 'poc' && (
+                  <PocRunPanel vulnId={vulnId} dockerStatus={env?.status} />
+                )}
                 {t === 'logs' ? (
                   events.length > 0 ? (
                     <LiveLogPanel
@@ -435,6 +503,8 @@ export default function VulnDetailPanel({ vulnId }: Props) {
     </div>
   )
 }
+
+export default memo(VulnDetailPanel)
 
 async function formatPhaseLogs(vulnId: number, runs: PhaseRun[]) {
   const texts: string[] = []

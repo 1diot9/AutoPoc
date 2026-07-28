@@ -11,19 +11,24 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).
 2. Produce / update:
    - `../report.md`（**全文中文**）
-   - runnable PoC under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
+   - runnable **Python** PoC (`.py`) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
    - `../nuclei/*.yaml`
    - `../exp/<module>.go` + `../exp/<module>.yml`（Enten 一对一双文件，平铺在 `exp/`）
 3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
 4. Java remote debugging MCP (`Java-debug-mcp`) remains available if helpful.
 
+## PoC language (mandatory)
+- **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java as the main deliverable — rewrite into Python if prior turn only had non-Python scripts.
+- Prefer stdlib + minimal deps; document deps in `README.md`.
+
 ## Language (mandatory)
 - `../report.md` must be Chinese throughout.
 - PoC `-h` / `--help`, user-facing messages, and code comments must be Chinese (identifiers may stay English).
 
-## Enten exp
+## Enten exp (deep exploitation)
 - Spec: `templates/enten-format.md`; skeleton: `templates/examples/enten/`.
 - Paired `.go` + `.yml` under `../exp/` (no app subdirectory). Align `info` / `attacks` / `args` with Go.
+- Exp is deeper than PoC — not a Go translation. For code-execution vulns (RCE / deserialization / SSTI / …), include an attack that loads **custom base64 bytecode/payload** for arbitrary code execution; `cmd` alone is insufficient.
 - Prefer completing Enten exp once exploit logic is clear; do not write `attack-chain.yml`.
 
 ## result.json schema
@@ -46,7 +51,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - If no User direction is given, continue unfinished work as before.
 - If the lab container is down, bring it back only if needed (do not rebuild from zero unless necessary).
-- Keep PoC minimal and documented; if existing report/help/comments are English, rewrite them to Chinese before finishing.
+- Keep PoC minimal and documented (**Python `.py`**); if existing report/help/comments are English, rewrite them to Chinese before finishing. If the only PoC is non-Python, rewrite it to Python before finishing.
 - **Resume must refresh `result.json`**: after this turn’s work, rewrite `reproduction_result` and `nuclei_result` from **current** evidence (re-run PoC / nuclei self-test if needed). Stale `unknown`/`miss`/`fail` from the interrupted session is not acceptable if you have new success/hit evidence — and inventing `success`/`hit` without evidence is also forbidden.
 - Pipeline **completed** requires full suite (`report` + PoC + nuclei + Enten `.go`+`.yml`) with `reproduction_result=success` and `nuclei_result=hit`. Keep working until that is true unless conclude overrides.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
