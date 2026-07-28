@@ -1,6 +1,6 @@
 # AutoPoc — AI Agent 指引
 
-本机单用户工具：发现 Java 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
+本机单用户工具：发现 Java / Node.js 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
 
 ---
 
@@ -48,6 +48,16 @@ AutoPoc/
 
 任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
 
+### 语言生态与动态调试
+
+| 生态 | Discover 范围 | 靶场调试 | MCP |
+|------|---------------|----------|-----|
+| Java / JVM | JVM 库、Java 中间件 | JDWP（`jdwp_*`，常见 5005） | `Java-debug-mcp` |
+| Node.js | npm 包、Node 中间件/框架 | `--inspect`（`inspect_*`，常见 9229） | `Node-debug-mcp` |
+
+- `env.json` 应写明 `runtime`: `java` | `nodejs`，并按运行时填充对应调试端口。
+- PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；交付物仍是通用 Python PoC。
+
 ### 漏洞目录布局
 
 ```
@@ -63,7 +73,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 ### 产物语言（强制）
 
 - `report.md`：**全文中文**（CVE/组件专有名词可保留英文）。
-- PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（CLI 指定目标，不绑定容器靶场 / 不写死本机地址）；`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。不要以 shell/Go/Java 等作为主交付物。
+- PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（CLI 指定目标，不绑定容器靶场 / 不写死本机地址）；`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。不要以 shell/Go/Java/Node 等作为主交付物。
 - Nuclei `info` 字段可不强制中文。
 - 规范见 `templates/artifact-format.md`；提示词见 `backend/app/prompts/poc*.md`。
 

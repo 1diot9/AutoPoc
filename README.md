@@ -1,13 +1,13 @@
 # AutoPoc v0.1
 
-本机单用户工具：输入 Java 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / POC / Nuclei YAML。
+本机单用户工具：输入 Java / Node.js 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / POC / Nuclei YAML。
 
 ## 要求
 
 - Python 3.11+
 - Node 20+
 - Docker Desktop / Docker Engine
-- 本机已安装并登录可用的 `codex` CLI（已配置 Java-debug-mcp）
+- 本机已安装并登录可用的 `codex` CLI（已配置 `Java-debug-mcp` 与 `Node-debug-mcp`）
 - 可选：`nuclei`（POC 阶段自测模板）
 
 ## 启动
@@ -33,9 +33,9 @@
 
 ## 流水线
 
-1. `discover`：Codex 搜索组件相关 Java 漏洞 → `data/jobs/{id}/discover/vulnerabilities.json`
-2. `docker`：每漏洞独立上下文搭建容器 → `env.json`
-3. `poc`：搜索/生成 POC，远程调试复现 → `report.md`、`poc/`、`nuclei/*.yaml`
+1. `discover`：Codex 搜索组件相关 Java / Node.js 漏洞 → `data/jobs/{id}/discover/vulnerabilities.json`
+2. `docker`：每漏洞独立上下文搭建容器（Java 开 JDWP / Node 开 `--inspect`）→ `env.json`
+3. `poc`：搜索/生成 POC，结合对应 debug MCP 动态调试复现 → `report.md`、`poc/`、`nuclei/*.yaml`
 
 ## 环境变量（可选，前缀 `AUTOPOC_`）
 

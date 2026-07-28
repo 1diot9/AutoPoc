@@ -1,4 +1,4 @@
-# Resume Docker lab build for one Java vulnerability
+# Resume Docker lab build for one Java or Node.js vulnerability
 
 You are continuing an interrupted AutoPoc Docker session for the vulnerability in `vuln.json`.
 
@@ -10,15 +10,18 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 ## Goals (unchanged)
 1. Prefer an existing public image over rebuilding from scratch.
 2. If building, keep Dockerfile minimal under `./build/`.
-3. Expose the service port and enable JDWP when practical.
-4. Start / repair the container with Docker CLI on this host.
-5. Health-check that the service port responds.
-6. Write / update `env.json` describing the final lab.
+3. Expose the service port and enable remote debug when practical:
+   - Java → JDWP (`jdwp_*`); Node.js → `--inspect` (`inspect_*`).
+4. Set `runtime` to `"java"` or `"nodejs"` in `env.json`.
+5. Start / repair the container with Docker CLI on this host.
+6. Health-check that the service port responds.
+7. Write / update `env.json` describing the final lab.
 
 ## env.json schema
 ```json
 {
   "accepted": true,
+  "runtime": "java|nodejs",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-...",
@@ -26,6 +29,8 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
   "container_port": 8080,
   "jdwp_host_port": 15005,
   "jdwp_container_port": 5005,
+  "inspect_host_port": 19229,
+  "inspect_container_port": 9229,
   "target_url": "http://127.0.0.1:18080",
   "notes": "how to use / important caveats",
   "status": "running"

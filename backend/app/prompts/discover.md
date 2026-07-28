@@ -1,10 +1,10 @@
-# Discover Java vulnerabilities for a component
+# Discover Java or Node.js vulnerabilities for a component
 
-You are helping AutoPoc discover Java-related vulnerabilities for a software component/library/middleware.
+You are helping AutoPoc discover vulnerabilities for a software component/library/middleware in the **Java (JVM)** or **Node.js** ecosystem.
 
 ## Task
 1. Research publicly known vulnerabilities for the component named in `input.json`.
-2. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass).
+2. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
 3. Write results to `vulnerabilities.json` in this working directory.
 
 ## Output file: vulnerabilities.json
@@ -32,11 +32,11 @@ Every entry **must** set `vuln_type` to exactly one of:
 
 | value | meaning | notes |
 |-------|---------|-------|
-| `rce` | RCE | includes command injection / code injection |
-| `ssti` | SSTI | includes expression injection / template injection (SpEL/OGNL/EL) |
-| `deserialization` | 反序列化 | |
-| `jndi_injection` | JNDI注入 | |
-| `jdbc_attack` | JDBC攻击 | |
+| `rce` | RCE | includes command injection / code injection / `vm` / `child_process` abuse |
+| `ssti` | SSTI | includes expression injection / template injection (SpEL/OGNL/EL / Node template engines) |
+| `deserialization` | 反序列化 | Java gadgets; Node unsafe `unserialize` / similar |
+| `jndi_injection` | JNDI注入 | Java-oriented |
+| `jdbc_attack` | JDBC攻击 | Java-oriented |
 | `file_read` | 任意文件读取 | |
 | `file_upload` | 任意文件上传 | includes ZipSlip |
 | `file_delete` | 任意文件删除 | |
@@ -49,12 +49,12 @@ Every entry **must** set `vuln_type` to exactly one of:
 | `dos` | DoS | |
 | `xss` | XSS | |
 | `info_disclosure` | 信息泄露 | |
-| `other` | 其他 | only if none of the above fit |
+| `other` | 其他 | only if none of the above fit (e.g. prototype pollution without a clearer type — prefer `rce` when it yields code execution) |
 
 Do **not** invent other type strings. Do **not** output `severity` — severity is derived from `vuln_type` by AutoPoc.
 
 ## Rules
-- Only Java ecosystem vulnerabilities (JVM libs, Java middleware).
+- Only **Java** (JVM libs, Java middleware) or **Node.js** (npm/yarn packages, Node middleware/frameworks) ecosystem vulnerabilities.
 - Include 3-10 high-signal entries; skip noisy low-value noise if many exist.
 - Prefer CVE / GHSA identifiers when available.
 - After writing `vulnerabilities.json`, print a short confirmation on stdout.

@@ -20,6 +20,9 @@ class DockerEnvOut(BaseModel):
     container_port: int | None
     jdwp_host_port: int | None
     jdwp_container_port: int | None
+    inspect_host_port: int | None = None
+    inspect_container_port: int | None = None
+    runtime: str | None = None
     target_url: str | None
     memory_limit: str | None
     cpu_limit: float | None

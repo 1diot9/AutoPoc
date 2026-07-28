@@ -354,7 +354,9 @@ function VulnDetailPanel({ vulnId }: Props) {
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
             <span>状态：<b>{env?.status || 'absent'}</b></span>
             <span>地址：<b>{env?.target_url || '—'}</b></span>
+            {env?.runtime && <span>运行时：<b>{env.runtime}</b></span>}
             <span>JDWP：<b>{env?.jdwp_host_port ? `127.0.0.1:${env.jdwp_host_port}` : '—'}</b></span>
+            <span>Inspect：<b>{env?.inspect_host_port ? `127.0.0.1:${env.inspect_host_port}` : '—'}</b></span>
             {env?.image && <span className="text-muted-foreground">{env.image}</span>}
           </div>
           <div className="flex flex-wrap gap-2">

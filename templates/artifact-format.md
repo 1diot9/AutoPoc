@@ -3,7 +3,7 @@
 ## 语言要求
 
 - `report.md`：**全文中文**（CVE/组件名等专有名词可保留英文）。
-- PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（见下节）；`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。不要以 `.sh` / Go / Java 等作为主 PoC 交付物（公开非 Python PoC 需改写为 Python）。
+- PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（见下节）；`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。不要以 `.sh` / Go / Java / Node 等作为主 PoC 交付物（公开非 Python PoC 需改写为 Python）。
 - Nuclei `info` 字段可不强制中文。
 
 ## report.md 结构
@@ -21,6 +21,7 @@
 - 靶场地址：http://127.0.0.1:8161
 - OpenWire：61616
 - JDWP：127.0.0.1:5005
+- （Node 靶场则写 Inspect：127.0.0.1:9229，并注明可用 Node-debug-mcp）
 
 ## 复现步骤
 1. 启动容器
@@ -85,7 +86,7 @@ tcp:
           - "ActiveMQ"
 ```
 
-HTTP 管理台类漏洞使用 `http` 段；JDWP 仅作调试，一般不作为 Nuclei 主检测面。
+HTTP 管理台类漏洞使用 `http` 段；JDWP / Node Inspector 仅作调试，一般不作为 Nuclei 主检测面。
 
 ## exp/ 目录（Enten 格式）
 

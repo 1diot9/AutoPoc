@@ -12,6 +12,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 ```json
 {
   "accepted": true,
+  "runtime": "java|nodejs",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-...",
@@ -19,6 +20,8 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
   "container_port": 8080,
   "jdwp_host_port": 15005,
   "jdwp_container_port": 5005,
+  "inspect_host_port": 19229,
+  "inspect_container_port": 9229,
   "target_url": "http://127.0.0.1:18080",
   "notes": "facts only",
   "status": "running|exited|absent"

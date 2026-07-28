@@ -11,6 +11,9 @@ export type DockerEnv = {
   container_port: number | null
   jdwp_host_port: number | null
   jdwp_container_port: number | null
+  inspect_host_port: number | null
+  inspect_container_port: number | null
+  runtime: string | null
   target_url: string | null
   memory_limit: string | null
   cpu_limit: number | null

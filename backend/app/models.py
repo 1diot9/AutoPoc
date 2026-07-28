@@ -96,6 +96,9 @@ class DockerEnv(Base):
     container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     jdwp_host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     jdwp_container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inspect_host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    inspect_container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    runtime: Mapped[str | None] = mapped_column(String(32), nullable=True)
     target_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     memory_limit: Mapped[str | None] = mapped_column(String(32), nullable=True)
     cpu_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -169,6 +172,7 @@ def init_db() -> None:
     _migrate_component_jobs()
     _migrate_vulnerabilities()
     _migrate_artifacts()
+    _migrate_docker_envs()
     with SessionLocal() as db:
         if db.query(AppSettings).first() is None:
             from .config import settings
@@ -218,6 +222,19 @@ def _migrate_artifacts() -> None:
         names = {row[1] for row in rows}
         if "exp_path" not in names:
             conn.execute(text("ALTER TABLE artifacts ADD COLUMN exp_path VARCHAR(1024)"))
+        conn.commit()
+
+
+def _migrate_docker_envs() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(docker_envs)")).fetchall()
+        names = {row[1] for row in rows}
+        if "inspect_host_port" not in names:
+            conn.execute(text("ALTER TABLE docker_envs ADD COLUMN inspect_host_port INTEGER"))
+        if "inspect_container_port" not in names:
+            conn.execute(text("ALTER TABLE docker_envs ADD COLUMN inspect_container_port INTEGER"))
+        if "runtime" not in names:
+            conn.execute(text("ALTER TABLE docker_envs ADD COLUMN runtime VARCHAR(32)"))
         conn.commit()
 
 

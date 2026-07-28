@@ -8,9 +8,9 @@ You are continuing an interrupted AutoPoc discover session.
 - Inspect the directory first (`ls`, `input.json`, existing `vulnerabilities.json`) and continue unfinished work.
 
 ## Goals (unchanged)
-1. Finish discovering Java vulnerabilities matching `input.json`.
+1. Finish discovering Java or Node.js vulnerabilities matching `input.json`.
 2. Write / update `vulnerabilities.json` with the schema below.
-3. Prefer high-signal entries; only Java ecosystem.
+3. Prefer high-signal entries; only Java (JVM) or Node.js (npm) ecosystem.
 
 ## vulnerabilities.json schema
 ```json

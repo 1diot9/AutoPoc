@@ -1,8 +1,24 @@
-# Reproduce a Java vulnerability and produce artifacts
+# Reproduce a Java or Node.js vulnerability and produce artifacts
 
-You are helping AutoPoc reproduce one Java vulnerability against the local Docker lab described in `env.json` and `vuln.json`.
+You are helping AutoPoc reproduce one vulnerability (Java **or** Node.js ecosystem) against the local Docker lab described in `env.json` and `vuln.json`.
 
-Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful (attach to JDWP port, inspect frames/locals).
+## Remote debugging MCPs (use when helpful)
+Both are configured on this host. Pick by the lab runtime:
+
+| Runtime | MCP | Connect via | Typical port fields in `env.json` |
+|---------|-----|-------------|-----------------------------------|
+| Java / JVM | `Java-debug-mcp` | attach to JDWP | `jdwp_host_port` / `jdwp_container_port` (often 5005) |
+| Node.js | `Node-debug-mcp` | `debug_connect` to `--inspect` / `--inspect-brk` | `inspect_host_port` / `inspect_container_port` (often 9229) |
+
+**Node-debug-mcp workflow (preferred for Node labs):**
+1. Confirm inspect is listening (`env.json` ports; or `docker port` / notes).
+2. `debug_connect` to `127.0.0.1` + `inspect_host_port` (default 9229 if unset).
+3. `debug_list_scripts` / `debug_search_in_scripts` to locate sink / route handlers.
+4. `debug_set_breakpoint` → trigger PoC/request → `debug_wait_for_pause` / `debug_resume`.
+5. Inspect with `debug_get_call_stack`, `debug_get_scope_variables`, `debug_evaluate`; step with `debug_step`.
+6. `debug_disconnect` when done.
+
+Use debugging to confirm sink reachability, payload decoding, and impact — not as a substitute for a generic Python PoC.
 
 ## Goals
 1. Search for a public PoC first (GitHub, advisories, writeups). Prefer adapting a known PoC over inventing one.
@@ -20,7 +36,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 - **Role**: PoC is a **generic verification script** for the vulnerability — not a lab-only / container-specific helper.
 - Use the local Docker lab (`env.json`) **only** to reproduce and self-test. The delivered script must work against **any reachable target** of the same protocol/service.
 - **PoC must be written in Python** (primary entrypoint is a `.py` file, e.g. `exploit.py` / `poc.py`).
-- Do **not** use shell (`.sh`), Go, Java, or other languages as the main PoC. Adapting a public non-Python PoC means **rewriting it into Python**, not wrapping a `.sh`/binary as the deliverable.
+- Do **not** use shell (`.sh`), Go, Java, Node.js, or other languages as the main PoC. Adapting a public non-Python PoC means **rewriting it into Python**, not wrapping a `.sh`/binary/`node` script as the deliverable.
 - Prefer stdlib + minimal deps (`requests` is fine); document any third-party deps in `README.md`.
 - Optional binary/payload files alongside the `.py` are allowed when needed.
 - **Target via CLI args** (e.g. `-u` / `--url` / `--host` / `--port`). Do **not** hardcode `127.0.0.1`, container names, `env.json` paths, docker volume paths, or require `docker exec` / in-container paths to run.
@@ -41,9 +57,9 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
   - optional `../exp/app.go` with `const AppName = "..."`
 - Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName`; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
 - At least: detection (`check`/`detect`) + a real deep-exploit action.
-- **Code-execution vulns** (RCE, deserialization, SSTI, expression injection, JNDI, template/script engine abuse, etc.):
+- **Code-execution vulns** (RCE, deserialization, SSTI, expression injection, prototype pollution → RCE, `vm`/`child_process` abuse, template/script engine abuse, JNDI, etc.):
   - **Must** expose arbitrary code execution by accepting **custom base64-encoded bytecode / class / serialized payload / script body** (attack name e.g. `bytecode` / `exec` / `load`; arg e.g. `bytecode_b64` as `textarea`).
-  - Decode in `Execute` and load/run via the real exploit path (defineClass, gadget chain, SSTI embed, …).
+  - Decode in `Execute` and load/run via the real exploit path (defineClass, gadget chain, SSTI embed, `vm.runInContext`, …).
   - Optional convenience `cmd` is fine, but **must not** replace the base64 bytecode/payload attack.
 - Prefer `enten/pkg/args` (`StringParam`) and `enten/pkg/http` for HTTP; emit via `emitter`; return `*core.ExpResult`.
 - Do **not** write `attack-chain.yml`.

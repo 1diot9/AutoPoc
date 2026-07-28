@@ -1,4 +1,4 @@
-# Resume PoC work for a Java vulnerability
+# Resume PoC work for a Java or Node.js vulnerability
 
 You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
 
@@ -15,11 +15,14 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
    - `../nuclei/*.yaml`
    - `../exp/<module>.go` + `../exp/<module>.yml`（Enten 一对一双文件，平铺在 `exp/`）
 3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
-4. Java remote debugging MCP (`Java-debug-mcp`) remains available if helpful.
+4. Remote debugging MCPs remain available if helpful:
+   - Java / JVM → `Java-debug-mcp` (JDWP via `jdwp_host_port`)
+   - Node.js → `Node-debug-mcp` (`debug_connect` to `--inspect` via `inspect_host_port`)
+   - Prefer the MCP matching `runtime` / populated debug ports in `env.json`.
 
 ## PoC — generic verification script (mandatory)
 - PoC is a **generic verification script** (CLI target args), **not** a container-lab-only script. Lab is only for reproduce/self-test.
-- **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java as the main deliverable — rewrite into Python if prior turn only had non-Python scripts.
+- **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java/Node as the main deliverable — rewrite into Python if prior turn only had non-Python scripts.
 - Prefer stdlib + minimal deps; document deps in `README.md`.
 - Do **not** hardcode lab host/ports, container names, or require `docker exec` / in-container paths. If a prior PoC was lab-bound, refactor to accept `-u`/`--url`/`--host`/`--port` before finishing.
 
@@ -30,7 +33,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 ## Enten exp (deep exploitation)
 - Spec: `templates/enten-format.md`; skeleton: `templates/examples/enten/`.
 - Paired `.go` + `.yml` under `../exp/` (no app subdirectory). Align `info` / `attacks` / `args` with Go.
-- Exp is deeper than PoC — not a Go translation. For code-execution vulns (RCE / deserialization / SSTI / …), include an attack that loads **custom base64 bytecode/payload** for arbitrary code execution; `cmd` alone is insufficient.
+- Exp is deeper than PoC — not a Go translation. For code-execution vulns (RCE / deserialization / SSTI / prototype pollution → RCE / …), include an attack that loads **custom base64 bytecode/payload/script** for arbitrary code execution; `cmd` alone is insufficient.
 - Prefer completing Enten exp once exploit logic is clear; do not write `attack-chain.yml`.
 
 ## result.json schema
