@@ -14,7 +14,6 @@ from ..schemas import (
     PocArgMeta,
     PocRunMetaOut,
     PocRunRequest,
-    PocRunResultOut,
     PocScriptMeta,
     RerunRequest,
     VulnDownloadRequest,
@@ -444,9 +443,9 @@ def get_poc_run_meta(vuln_id: int, db: Session = Depends(get_db)):
     )
 
 
-@router.post("/{vuln_id}/poc/run", response_model=PocRunResultOut)
+@router.post("/{vuln_id}/poc/run")
 def run_poc(vuln_id: int, body: PocRunRequest, db: Session = Depends(get_db)):
-    """在本机执行指定 Python PoC，返回 stdout/stderr/退出码。"""
+    """在本机执行指定 Python PoC，以 SSE 实时推送 stdout/stderr。"""
     row = (
         db.query(Vulnerability)
         .options(joinedload(Vulnerability.artifact))
@@ -456,16 +455,26 @@ def run_poc(vuln_id: int, body: PocRunRequest, db: Session = Depends(get_db)):
     if not row:
         raise HTTPException(404, "vulnerability not found")
     root = _poc_root_or_404(row)
-    try:
-        result = poc_runner.run_poc_script(
-            root,
-            body.script,
-            args=body.args,
-            extra_args=body.extra_args,
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return PocRunResultOut(**result)
+
+    def event_generator():
+        try:
+            for ev in poc_runner.iter_poc_events(
+                root,
+                body.script,
+                args=body.args,
+                extra_args=body.extra_args,
+            ):
+                payload = json.dumps(ev, ensure_ascii=False)
+                yield f"data: {payload}\n\n"
+        except Exception as exc:  # noqa: BLE001
+            payload = json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False)
+            yield f"data: {payload}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/{vuln_id}/artifacts/{kind}", response_model=ArtifactContentOut)

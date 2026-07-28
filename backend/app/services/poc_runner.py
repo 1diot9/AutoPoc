@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -305,6 +306,131 @@ def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+def prepare_poc_command(
+    poc_root: Path,
+    script: str,
+    args: dict[str, Any] | None = None,
+    extra_args: list[str] | None = None,
+) -> tuple[Path, str, list[str]]:
+    """校验脚本并组装命令，返回 (poc_root, script_rel, command)。"""
+    root = poc_root.resolve()
+    target = resolve_poc_script(root, script)
+    rel = str(target.relative_to(root)).replace("\\", "/")
+    _, arg_metas, parse_ok = parse_argparse_script(target)
+    values = dict(args or {})
+    if not parse_ok:
+        arg_metas = []
+    command = build_command(rel, arg_metas, values, extra_args)
+    return root, rel, command
+
+
+def iter_poc_events(
+    poc_root: Path,
+    script: str,
+    args: dict[str, Any] | None = None,
+    extra_args: list[str] | None = None,
+    timeout: int | None = None,
+) -> Iterator[dict[str, Any]]:
+    """执行 PoC 并以事件流产出输出（start / stdout / stderr / done / error）。"""
+    import queue
+    import threading
+
+    try:
+        root, rel, command = prepare_poc_command(poc_root, script, args, extra_args)
+    except ValueError as exc:
+        yield {"type": "error", "message": str(exc)}
+        return
+
+    timeout_s = timeout if timeout is not None else settings.poc_run_timeout
+    started = time.monotonic()
+    max_len = 200_000
+    total_out = 0
+
+    yield {"type": "start", "script": rel, "command": command}
+
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.Popen(
+        command,
+        cwd=str(root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        start_new_session=True,
+        env=env,
+    )
+
+    q: queue.Queue[tuple[str, str | None]] = queue.Queue()
+
+    def _reader(stream: Any, kind: str) -> None:
+        try:
+            while True:
+                line = stream.readline()
+                if line == "":
+                    break
+                q.put((kind, line))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            q.put((kind, None))
+
+    assert proc.stdout is not None and proc.stderr is not None
+    threading.Thread(target=_reader, args=(proc.stdout, "stdout"), daemon=True).start()
+    threading.Thread(target=_reader, args=(proc.stderr, "stderr"), daemon=True).start()
+
+    ended = {"stdout": False, "stderr": False}
+    timed_out = False
+
+    while not (ended["stdout"] and ended["stderr"]):
+        if not timed_out and (time.monotonic() - started) > timeout_s:
+            timed_out = True
+            _kill_process_tree(proc)
+            yield {
+                "type": "stderr",
+                "text": f"[超时] 执行超过 {timeout_s}s，已终止进程\n",
+            }
+
+        try:
+            kind, data = q.get(timeout=0.15)
+        except queue.Empty:
+            if proc.poll() is not None and q.empty():
+                # 进程已退出且队列暂时空，再等一小会儿读线程收尾
+                continue
+            continue
+
+        if data is None:
+            ended[kind] = True
+            continue
+
+        if total_out >= max_len:
+            continue
+        chunk = data
+        if total_out + len(chunk) > max_len:
+            chunk = chunk[: max_len - total_out] + "\n…(output truncated)\n"
+        total_out += len(chunk)
+        yield {"type": kind, "text": chunk}
+
+    exit_code = proc.poll()
+    if exit_code is None:
+        try:
+            exit_code = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc)
+            exit_code = proc.poll()
+
+    duration_ms = int((time.monotonic() - started) * 1000)
+    yield {
+        "type": "done",
+        "script": rel,
+        "command": command,
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "timed_out": timed_out,
+    }
+
+
 def run_poc_script(
     poc_root: Path,
     script: str,
@@ -312,65 +438,39 @@ def run_poc_script(
     extra_args: list[str] | None = None,
     timeout: int | None = None,
 ) -> dict[str, Any]:
-    """在 poc_root 下执行 Python PoC，返回 command/stdout/stderr/exit_code 等。"""
-    root = poc_root.resolve()
-    target = resolve_poc_script(root, script)
-    rel = str(target.relative_to(root)).replace("\\", "/")
-    _, arg_metas, parse_ok = parse_argparse_script(target)
-
-    values = dict(args or {})
-    # 解析失败时把所有非空值当作无法结构化，仅用 extra_args
-    if not parse_ok:
-        arg_metas = []
-
-    command = build_command(rel, arg_metas, values, extra_args)
-    # 可执行文件用绝对路径的 python3 由 PATH 解析
-    timeout_s = timeout if timeout is not None else settings.poc_run_timeout
-    started = time.monotonic()
-    timed_out = False
-    exit_code: int | None = None
-    stdout = ""
-    stderr = ""
-
-    proc = subprocess.Popen(
-        command,
-        cwd=str(root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
-        exit_code = proc.returncode
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_process_tree(proc)
-        try:
-            out, err = proc.communicate(timeout=2)
-            stdout = out or ""
-            stderr = err or ""
-        except Exception:  # noqa: BLE001
-            pass
-        exit_code = proc.returncode
-        if stderr:
-            stderr = stderr.rstrip() + "\n"
-        stderr += f"[超时] 执行超过 {timeout_s}s，已终止进程"
-
-    duration_ms = int((time.monotonic() - started) * 1000)
-    # 限制输出体量，避免撑爆响应
-    max_len = 200_000
-    if len(stdout) > max_len:
-        stdout = stdout[:max_len] + "\n…(stdout truncated)"
-    if len(stderr) > max_len:
-        stderr = stderr[:max_len] + "\n…(stderr truncated)"
-
-    return {
-        "script": rel,
-        "command": command,
-        "stdout": stdout,
-        "stderr": stderr,
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "timed_out": timed_out,
+    """同步执行 PoC（收集流式事件），兼容非流式调用。"""
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    result: dict[str, Any] = {
+        "script": script,
+        "command": [],
+        "stdout": "",
+        "stderr": "",
+        "exit_code": None,
+        "duration_ms": 0,
+        "timed_out": False,
     }
+    for ev in iter_poc_events(poc_root, script, args, extra_args, timeout):
+        kind = ev.get("type")
+        if kind == "start":
+            result["script"] = ev["script"]
+            result["command"] = ev["command"]
+        elif kind == "stdout":
+            stdout_parts.append(ev.get("text") or "")
+        elif kind == "stderr":
+            stderr_parts.append(ev.get("text") or "")
+        elif kind == "done":
+            result.update(
+                {
+                    "script": ev["script"],
+                    "command": ev["command"],
+                    "exit_code": ev["exit_code"],
+                    "duration_ms": ev["duration_ms"],
+                    "timed_out": ev["timed_out"],
+                }
+            )
+        elif kind == "error":
+            raise ValueError(ev.get("message") or "poc run failed")
+    result["stdout"] = "".join(stdout_parts)
+    result["stderr"] = "".join(stderr_parts)
+    return result

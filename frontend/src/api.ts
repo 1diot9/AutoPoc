@@ -17,6 +17,29 @@ export type DockerEnv = {
   compose_or_run_notes: string | null
 }
 
+export type DockerContainer = {
+  id: string
+  short_id: string
+  name: string
+  status: string
+  image: string
+  ports: string[]
+  labels: Record<string, string>
+  vuln_identifier: string | null
+  vulnerability_id: number | null
+  created: string | null
+}
+
+export type DockerStopItem = {
+  id: string
+  status: string
+  error: string | null
+}
+
+export type DockerStopBatch = {
+  results: DockerStopItem[]
+}
+
 export type Artifact = {
   id: number
   vulnerability_id: number
@@ -203,6 +226,20 @@ export type PocRunResult = {
   timed_out: boolean
 }
 
+export type PocRunStreamEvent =
+  | { type: 'start'; script: string; command: string[] }
+  | { type: 'stdout'; text: string }
+  | { type: 'stderr'; text: string }
+  | {
+      type: 'done'
+      script: string
+      command: string[]
+      exit_code: number | null
+      duration_ms: number
+      timed_out: boolean
+    }
+  | { type: 'error'; message: string }
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
@@ -307,20 +344,72 @@ export const api = {
     return res.text()
   },
   getPocRunMeta: (id: number) => request<PocRunMeta>(`/api/vulns/${id}/poc/run/meta`),
-  runPoc: (id: number, body: { script: string; args?: Record<string, unknown>; extra_args?: string[] }) =>
-    request<PocRunResult>(`/api/vulns/${id}/poc/run`, {
+  /** SSE 流式执行 PoC；onEvent 每收到一条事件回调一次 */
+  runPocStream: async (
+    id: number,
+    body: { script: string; args?: Record<string, unknown>; extra_args?: string[] },
+    onEvent: (ev: PocRunStreamEvent) => void,
+    signal?: AbortSignal,
+  ) => {
+    const res = await fetch(`/api/vulns/${id}/poc/run`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify({
         script: body.script,
         args: body.args ?? {},
         extra_args: body.extra_args ?? [],
       }),
-    }),
+      signal,
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(text || res.statusText)
+    }
+    if (!res.body) throw new Error('响应无 body')
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() || ''
+      for (const part of parts) {
+        const line = part
+          .split('\n')
+          .map((l) => l.trimEnd())
+          .find((l) => l.startsWith('data:'))
+        if (!line) continue
+        const raw = line.slice(5).trimStart()
+        if (!raw || raw === '[DONE]') continue
+        try {
+          onEvent(JSON.parse(raw) as PocRunStreamEvent)
+        } catch {
+          // 忽略半包/坏 JSON
+        }
+      }
+    }
+  },
   startDocker: (vulnId: number) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}/start`, { method: 'POST' }),
   stopDocker: (vulnId: number) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}/stop`, { method: 'POST' }),
   getDocker: (vulnId: number) => request<DockerEnv>(`/api/docker/vulns/${vulnId}`),
+  listContainers: (runningOnly = false) =>
+    request<DockerContainer[]>(
+      `/api/docker/containers${runningOnly ? '?running_only=true' : ''}`,
+    ),
+  stopContainer: (containerId: string) =>
+    request<DockerStopItem>(`/api/docker/containers/${encodeURIComponent(containerId)}/stop`, {
+      method: 'POST',
+    }),
+  stopContainers: (ids: string[]) =>
+    request<DockerStopBatch>('/api/docker/containers/stop', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
   stats: () => request<HostStats>('/api/system/stats'),
   getSettings: () => request<AppSettings>('/api/system/settings'),
   updateSettings: (body: Partial<AppSettings>) =>

@@ -15,10 +15,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  VULN_STATUS_FILTER_OPTIONS,
+  vulnStatusGroup,
+  type VulnStatusFilter,
+} from '@/lib/status'
 import { SEVERITY_LABELS } from '@/lib/vuln'
 
 type SeverityFilter = 'all' | keyof typeof SEVERITY_LABELS
-type StatusFilter = 'all' | string
+type StatusFilter = 'all' | VulnStatusFilter
 
 const SEVERITY_FILTER_OPTIONS: { value: SeverityFilter; label: string }[] = [
   { value: 'all', label: '全部严重度' },
@@ -28,22 +33,10 @@ const SEVERITY_FILTER_OPTIONS: { value: SeverityFilter; label: string }[] = [
   })),
 ]
 
-const STATUS_LABELS: Record<string, string> = {
-  discovered: '已发现',
-  queued: '排队中',
-  docker_building: '构建靶场',
-  docker_ready: '靶场就绪',
-  poc_running: '复现中',
-  completed: '已完成',
-  failed: '失败',
-  skipped: '已跳过',
-}
-
-const STATUS_ORDER = Object.keys(STATUS_LABELS)
-
-function statusFilterLabel(status: string): string {
-  return STATUS_LABELS[status] || status
-}
+const STATUS_FILTER_OPTIONS: { value: StatusFilter; label: string }[] = [
+  { value: 'all', label: '全部状态' },
+  ...VULN_STATUS_FILTER_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+]
 
 function listFingerprint(rows: VulnerabilityListItem[]): string {
   return rows.map((v) => `${v.id}:${v.updated_at}:${v.status}:${v.target_url ?? ''}`).join('|')
@@ -140,25 +133,13 @@ export default function VulnsPage() {
     }
   }, [id, vulnRows, selectedId])
 
-  const statusFilterOptions = useMemo(() => {
-    const present = new Set(vulnRows.map((v) => v.status).filter(Boolean))
-    const extra = [...present].filter((s) => !STATUS_LABELS[s]).sort()
-    return [
-      { value: 'all' as const, label: '全部状态' },
-      ...[...STATUS_ORDER, ...extra].map((value) => ({
-        value,
-        label: statusFilterLabel(value),
-      })),
-    ]
-  }, [vulnRows])
-
   const sorted = useMemo(() => {
     let rows = vulnRows
     if (severityFilter !== 'all') {
       rows = rows.filter((v) => (v.severity || '').toLowerCase() === severityFilter)
     }
     if (statusFilter !== 'all') {
-      rows = rows.filter((v) => v.status === statusFilter)
+      rows = rows.filter((v) => vulnStatusGroup(v.status) === statusFilter)
     }
     return [...rows].sort((a, b) => b.id - a.id)
   }, [vulnRows, severityFilter, statusFilter])
@@ -173,7 +154,7 @@ export default function VulnsPage() {
   const severityFilterLabel =
     SEVERITY_FILTER_OPTIONS.find((o) => o.value === severityFilter)?.label ?? '全部严重度'
   const statusFilterDisplay =
-    statusFilterOptions.find((o) => o.value === statusFilter)?.label ?? '全部状态'
+    STATUS_FILTER_OPTIONS.find((o) => o.value === statusFilter)?.label ?? '全部状态'
 
   const toggleChecked = useCallback((vulnId: number, next?: boolean) => {
     setCheckedIds((prev) => {
@@ -264,14 +245,14 @@ export default function VulnsPage() {
               value={statusFilter}
               onValueChange={(value) => {
                 if (value == null) return
-                setStatusFilter(value)
+                setStatusFilter(value as StatusFilter)
               }}
             >
               <SelectTrigger size="sm" className="w-full">
                 <SelectValue placeholder="按状态筛选">{statusFilterDisplay}</SelectValue>
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
-                {statusFilterOptions.map((opt) => (
+                {STATUS_FILTER_OPTIONS.map((opt) => (
                   <SelectItem key={opt.value} value={opt.value}>
                     {opt.label}
                   </SelectItem>

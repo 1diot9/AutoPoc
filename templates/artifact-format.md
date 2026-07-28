@@ -3,7 +3,7 @@
 ## 语言要求
 
 - `report.md`：**全文中文**（CVE/组件名等专有名词可保留英文）。
-- PoC：**必须用 Python（`.py`）编写**；`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。不要以 `.sh` / Go / Java 等作为主 PoC 交付物（公开非 Python PoC 需改写为 Python）。
+- PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（见下节）；`-h` / `--help`、用户可见提示、代码注释、`README.md` **均用中文**；标识符可用英文。不要以 `.sh` / Go / Java 等作为主 PoC 交付物（公开非 Python PoC 需改写为 Python）。
 - Nuclei `info` 字段可不强制中文。
 
 ## report.md 结构
@@ -36,14 +36,27 @@
 
 ## poc/ 目录
 
+**定位：通用验证脚本**（不是容器靶场专用脚本）。
+
+| 产物 | 职责 |
+|------|------|
+| PoC（Python） | 对任意可达目标做漏洞存在性/可利用性验证；通过 CLI 传入目标 |
+| 本地 Docker 靶场 | 仅作 AutoPoc 复现与自测环境；**不得**写进 PoC 逻辑依赖 |
+
 ```
 poc/
-  README.md          # 用法、目标端口、依赖（中文）
+  README.md          # 用法、目标参数、依赖（中文）
   exploit.py         # 主入口必须是 Python（也可用 poc.py 等命名；-help 与注释用中文）
   payload.bin        # 可选载荷文件
 ```
 
-主入口必须是可运行的 `.py`（优先标准库 + 少量依赖如 `requests`）。`README.md` 至少包含：目标 URL/端口、前置条件、一条可执行命令（中文说明，示例形如 `python exploit.py ...`）。
+约束：
+
+- 主入口必须是可运行的 `.py`（优先标准库 + 少量依赖如 `requests`）。
+- **目标由参数指定**（如 `-u` / `--url` / `--host` / `--port`），不得写死 `127.0.0.1`、容器名、`env.json` 路径、docker 卷路径等靶场细节。
+- 不得依赖 `docker exec`、容器内路径、仅本机可解析的主机名等才能跑通。
+- 可用本地靶场地址做联调与 README 示例，但脚本本身须可对任意同协议目标复用。
+- `README.md` 至少包含：参数说明、前置条件、一条可执行示例（中文说明，形如 `python exploit.py -u http://TARGET:PORT ...`）。
 
 ## nuclei/*.yaml
 

@@ -4,14 +4,16 @@ import { Separator } from '@/components/ui/separator'
 const NAV = [
   { to: '/', label: '漏洞列表', end: true },
   { to: '/auto', label: '自动模式', end: false },
+  { to: '/containers', label: '容器监控', end: false },
   { to: '/jobs', label: '任务列表', end: false },
   { to: '/settings', label: '设置', end: false },
 ]
 
 export default function AppLayout() {
   const { pathname } = useLocation()
-  // 漏洞列表页占满宽度，不限制 max-w
+  // 漏洞列表页占满宽度，不限制 max-w；容器监控用较宽布局
   const isVulns = pathname === '/' || pathname.startsWith('/vulns')
+  const isContainers = pathname.startsWith('/containers')
 
   return (
     <div className="flex flex-col min-h-screen bg-background text-foreground">
@@ -49,7 +51,15 @@ export default function AppLayout() {
       </header>
 
       {/* 内容区 */}
-      <div className={`flex-1 min-h-0 ${isVulns ? '' : 'max-w-5xl w-full mx-auto px-4 py-5'}`}>
+      <div
+        className={`flex-1 min-h-0 ${
+          isVulns
+            ? ''
+            : isContainers
+              ? 'w-full px-4 py-5'
+              : 'max-w-5xl w-full mx-auto px-4 py-5'
+        }`}
+      >
         <Outlet />
       </div>
     </div>

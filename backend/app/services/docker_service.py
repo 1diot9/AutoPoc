@@ -47,19 +47,42 @@ class DockerService:
             return "absent"
         return c.status
 
-    def list_autopoc_containers(self) -> list[dict[str, Any]]:
-        containers = self.client.containers.list(all=True, filters={"label": "autopoc=1"})
+    @staticmethod
+    def _format_ports(ports: dict[str, Any] | None) -> list[str]:
+        if not ports:
+            return []
+        mapped: list[str] = []
+        for container_port, bindings in ports.items():
+            # 去掉协议后缀，如 8080/tcp → 8080
+            cport = str(container_port).split("/", 1)[0]
+            if not bindings:
+                mapped.append(cport)
+                continue
+            for binding in bindings:
+                host_port = binding.get("HostPort") or "?"
+                mapped.append(f"{host_port}→{cport}")
+        return mapped
+
+    def list_autopoc_containers(self, *, running_only: bool = False) -> list[dict[str, Any]]:
+        containers = self.client.containers.list(
+            all=not running_only,
+            filters={"label": "autopoc=1"},
+        )
         result = []
         for c in containers:
+            labels = dict(c.labels or {})
             ports = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
             result.append(
                 {
                     "id": c.id,
+                    "short_id": c.short_id,
                     "name": c.name,
                     "status": c.status,
                     "image": c.image.tags[0] if c.image.tags else c.image.short_id,
-                    "ports": ports,
-                    "labels": c.labels,
+                    "ports": self._format_ports(ports),
+                    "labels": labels,
+                    "vuln_identifier": labels.get("autopoc.vuln") or None,
+                    "created": c.attrs.get("Created"),
                 }
             )
         return result
@@ -68,6 +91,13 @@ class DockerService:
         all_c = self.client.containers.list(all=True, filters={"label": "autopoc=1"})
         running = [c for c in all_c if c.status == "running"]
         return len(running), len(all_c)
+
+    def is_autopoc_container(self, container_id: str) -> bool:
+        c = self.get_container(container_id)
+        if c is None:
+            return False
+        labels = c.labels or {}
+        return labels.get("autopoc") == "1"
 
     def start(self, container_id: str) -> str:
         c = self.client.containers.get(container_id)
@@ -82,6 +112,23 @@ class DockerService:
             c.stop(timeout=10)
         c.reload()
         return c.status
+
+    def stop_many(self, container_ids: list[str]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for cid in container_ids:
+            try:
+                if not self.is_autopoc_container(cid):
+                    results.append(
+                        {"id": cid, "status": "skipped", "error": "not an autopoc container"}
+                    )
+                    continue
+                status = self.stop(cid)
+                results.append({"id": cid, "status": status, "error": None})
+            except NotFound:
+                results.append({"id": cid, "status": "absent", "error": "not found"})
+            except Exception as exc:  # noqa: BLE001
+                results.append({"id": cid, "status": "error", "error": str(exc)})
+        return results
 
     def remove(self, container_id: str, force: bool = True) -> None:
         c = self.get_container(container_id)

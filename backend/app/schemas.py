@@ -162,6 +162,33 @@ class HostStatsOut(BaseModel):
     disk_percent: float
 
 
+class DockerContainerOut(BaseModel):
+    id: str
+    short_id: str
+    name: str
+    status: str
+    image: str
+    ports: list[str] = []
+    labels: dict[str, str] = {}
+    vuln_identifier: str | None = None
+    vulnerability_id: int | None = None
+    created: str | None = None
+
+
+class DockerStopRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class DockerStopItemOut(BaseModel):
+    id: str
+    status: str
+    error: str | None = None
+
+
+class DockerStopBatchOut(BaseModel):
+    results: list[DockerStopItemOut]
+
+
 class ArtifactContentOut(BaseModel):
     kind: str
     path: str

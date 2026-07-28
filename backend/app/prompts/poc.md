@@ -10,26 +10,30 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 3. You may `docker exec` / inspect the container to verify impact.
 4. Produce these artifacts under the working directory:
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
-   - `./` (this `poc/` directory) — **Python** PoC (`.py`) + short `README.md` (+ optional payload files)
+   - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files); lab is only for self-test
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue
    - `../exp/*.go` + `../exp/*.yml` — Enten format exploit module (paired files, flat under `exp/`)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
-## PoC language (mandatory)
+## PoC — generic verification script (mandatory)
+- **Role**: PoC is a **generic verification script** for the vulnerability — not a lab-only / container-specific helper.
+- Use the local Docker lab (`env.json`) **only** to reproduce and self-test. The delivered script must work against **any reachable target** of the same protocol/service.
 - **PoC must be written in Python** (primary entrypoint is a `.py` file, e.g. `exploit.py` / `poc.py`).
 - Do **not** use shell (`.sh`), Go, Java, or other languages as the main PoC. Adapting a public non-Python PoC means **rewriting it into Python**, not wrapping a `.sh`/binary as the deliverable.
 - Prefer stdlib + minimal deps (`requests` is fine); document any third-party deps in `README.md`.
 - Optional binary/payload files alongside the `.py` are allowed when needed.
+- **Target via CLI args** (e.g. `-u` / `--url` / `--host` / `--port`). Do **not** hardcode `127.0.0.1`, container names, `env.json` paths, docker volume paths, or require `docker exec` / in-container paths to run.
+- Lab URL may appear in README examples and in your manual test commands; it must not be baked into the script as the only target.
 
 ## Language (mandatory)
 - Write **`../report.md` entirely in Chinese** (摘要、环境、复现步骤、证据、结论等正文均为中文；CVE/组件专有名词可保留英文原文)。
 - PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
-- `poc/README.md` 用中文写清用法、目标端口、依赖与示例命令（示例命令用 `python exploit.py ...`）。
+- `poc/README.md` 用中文写清用法、**目标参数**、依赖与示例命令（示例形如 `python exploit.py -u http://TARGET:PORT ...`；可用靶场地址作示例，但说明其为示例目标）。
 - Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
 
 ## Enten exp — deep exploitation (mandatory when exploitation is understood)
-- **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC proves the bug; exp packages stronger, composable attacks for Enten.
+- **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC is the generic verifier; exp packages stronger, composable attacks for Enten.
 - Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
 - Write **paired** files directly under `../exp/` (no `{app}/` subdirectory):
   - `../exp/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
@@ -65,7 +69,7 @@ Java remote debugging MCP (`Java-debug-mcp`) is configured. Use it when helpful 
 - Prefer matchers that succeed against this lab when the issue is present.
 
 ## Rules
-- Keep PoC minimal and documented: **Python `.py` entrypoint** + Chinese help text / comments as required above.
+- Keep PoC minimal and documented: **generic Python `.py` verifier** (CLI target args) + Chinese help text / comments as required above. Do not ship a container-only script.
 - Pipeline marks the vuln **completed** only when **all** of these hold:
   - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/<module>.go` + `../exp/<module>.yml`
   - `reproduction_result` = `success`

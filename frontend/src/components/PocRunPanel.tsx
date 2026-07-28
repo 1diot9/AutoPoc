@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Play } from 'lucide-react'
 import {
   api,
   type PocArgMeta,
   type PocRunMeta,
-  type PocRunResult,
   type PocScriptMeta,
 } from '@/api'
 import { Button } from '@/components/ui/button'
@@ -23,6 +22,15 @@ import { Separator } from '@/components/ui/separator'
 type Props = {
   vulnId: number
   dockerStatus?: string | null
+}
+
+type LiveResult = {
+  command: string[]
+  output: string
+  exit_code: number | null
+  duration_ms: number | null
+  timed_out: boolean
+  done: boolean
 }
 
 function defaultValueForArg(arg: PocArgMeta, suggested: Record<string, string>): string | boolean {
@@ -62,7 +70,9 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
   const [extraArgs, setExtraArgs] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<PocRunResult | null>(null)
+  const [result, setResult] = useState<LiveResult | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const outputRef = useRef<HTMLPreElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -72,6 +82,8 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
     setExtraArgs('')
     setResult(null)
     setError(null)
+    abortRef.current?.abort()
+    abortRef.current = null
     api
       .getPocRunMeta(vulnId)
       .then((data) => {
@@ -86,8 +98,14 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
       })
     return () => {
       cancelled = true
+      abortRef.current?.abort()
     }
   }, [vulnId])
+
+  useEffect(() => {
+    if (!outputRef.current) return
+    outputRef.current.scrollTop = outputRef.current.scrollHeight
+  }, [result?.output])
 
   const script = useMemo(
     () => meta?.scripts.find((s) => s.path === scriptPath),
@@ -109,9 +127,21 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
 
   const run = async () => {
     if (!scriptPath) return
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+
     setRunning(true)
     setError(null)
-    setResult(null)
+    setResult({
+      command: [],
+      output: '',
+      exit_code: null,
+      duration_ms: null,
+      timed_out: false,
+      done: false,
+    })
+
     try {
       const args: Record<string, unknown> = {}
       for (const [k, v] of Object.entries(values)) {
@@ -125,15 +155,53 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
         .trim()
         .split(/\s+/)
         .filter(Boolean)
-      const data = await api.runPoc(vulnId, {
-        script: scriptPath,
-        args,
-        extra_args: extra,
-      })
-      setResult(data)
+
+      await api.runPocStream(
+        vulnId,
+        { script: scriptPath, args, extra_args: extra },
+        (ev) => {
+          if (ev.type === 'start') {
+            setResult((prev) => ({
+              command: ev.command,
+              output: prev?.output || '',
+              exit_code: null,
+              duration_ms: null,
+              timed_out: false,
+              done: false,
+            }))
+          } else if (ev.type === 'stdout' || ev.type === 'stderr') {
+            setResult((prev) =>
+              prev
+                ? { ...prev, output: prev.output + ev.text }
+                : {
+                    command: [],
+                    output: ev.text,
+                    exit_code: null,
+                    duration_ms: null,
+                    timed_out: false,
+                    done: false,
+                  },
+            )
+          } else if (ev.type === 'done') {
+            setResult((prev) => ({
+              command: ev.command,
+              output: prev?.output || '',
+              exit_code: ev.exit_code,
+              duration_ms: ev.duration_ms,
+              timed_out: ev.timed_out,
+              done: true,
+            }))
+          } else if (ev.type === 'error') {
+            setError(ev.message)
+          }
+        },
+        ac.signal,
+      )
     } catch (e) {
+      if ((e as Error)?.name === 'AbortError') return
       setError(String(e))
     } finally {
+      if (abortRef.current === ac) abortRef.current = null
       setRunning(false)
     }
   }
@@ -249,21 +317,25 @@ export default function PocRunPanel({ vulnId, dockerStatus }: Props) {
                 退出码：
                 <b
                   className={
-                    result.timed_out || (result.exit_code != null && result.exit_code !== 0)
-                      ? 'text-destructive'
-                      : 'text-green-400'
+                    !result.done
+                      ? 'text-muted-foreground'
+                      : result.timed_out || (result.exit_code != null && result.exit_code !== 0)
+                        ? 'text-destructive'
+                        : 'text-green-400'
                   }
                 >
-                  {result.timed_out ? '超时' : result.exit_code}
+                  {!result.done ? '运行中…' : result.timed_out ? '超时' : result.exit_code}
                 </b>
               </span>
-              <span>耗时：{result.duration_ms} ms</span>
+              {result.duration_ms != null && <span>耗时：{result.duration_ms} ms</span>}
             </div>
-            <pre className="max-h-64 overflow-auto rounded-md border bg-[#0d1110] p-2 text-xs font-mono text-[#e8efe9] whitespace-pre-wrap break-all">
-              <span className="text-muted-foreground">$ {result.command.join(' ')}</span>
-              {result.stdout ? `\n${result.stdout}` : ''}
-              {result.stderr ? `\n${result.stderr}` : ''}
-              {!result.stdout && !result.stderr ? '\n(无输出)' : ''}
+            <pre
+              ref={outputRef}
+              className="max-h-64 overflow-auto rounded-md border bg-[#0d1110] p-2 text-xs font-mono text-[#e8efe9] whitespace-pre-wrap break-all"
+            >
+              {result.command.length > 0
+                ? `$ ${result.command.join(' ')}\n${result.output || (running ? '' : '(无输出)')}`
+                : result.output || (running ? '' : '(无输出)')}
             </pre>
           </div>
         </>

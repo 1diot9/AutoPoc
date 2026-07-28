@@ -11,15 +11,17 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).
 2. Produce / update:
    - `../report.md`（**全文中文**）
-   - runnable **Python** PoC (`.py`) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
+   - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
    - `../nuclei/*.yaml`
    - `../exp/<module>.go` + `../exp/<module>.yml`（Enten 一对一双文件，平铺在 `exp/`）
 3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
 4. Java remote debugging MCP (`Java-debug-mcp`) remains available if helpful.
 
-## PoC language (mandatory)
+## PoC — generic verification script (mandatory)
+- PoC is a **generic verification script** (CLI target args), **not** a container-lab-only script. Lab is only for reproduce/self-test.
 - **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java as the main deliverable — rewrite into Python if prior turn only had non-Python scripts.
 - Prefer stdlib + minimal deps; document deps in `README.md`.
+- Do **not** hardcode lab host/ports, container names, or require `docker exec` / in-container paths. If a prior PoC was lab-bound, refactor to accept `-u`/`--url`/`--host`/`--port` before finishing.
 
 ## Language (mandatory)
 - `../report.md` must be Chinese throughout.
@@ -51,7 +53,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - If no User direction is given, continue unfinished work as before.
 - If the lab container is down, bring it back only if needed (do not rebuild from zero unless necessary).
-- Keep PoC minimal and documented (**Python `.py`**); if existing report/help/comments are English, rewrite them to Chinese before finishing. If the only PoC is non-Python, rewrite it to Python before finishing.
+- Keep PoC minimal and documented (**generic Python `.py` verifier** with CLI target args); if existing report/help/comments are English, rewrite them to Chinese before finishing. If the only PoC is non-Python or lab-hardcoded, rewrite/refactor before finishing.
 - **Resume must refresh `result.json`**: after this turn’s work, rewrite `reproduction_result` and `nuclei_result` from **current** evidence (re-run PoC / nuclei self-test if needed). Stale `unknown`/`miss`/`fail` from the interrupted session is not acceptable if you have new success/hit evidence — and inventing `success`/`hit` without evidence is also forbidden.
 - Pipeline **completed** requires full suite (`report` + PoC + nuclei + Enten `.go`+`.yml`) with `reproduction_result=success` and `nuclei_result=hit`. Keep working until that is true unless conclude overrides.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
