@@ -14,7 +14,7 @@ from ..live_log import live_log
 from .util import (
     first_json_from_result,
     format_resume_instruction,
-    load_json_file,
+    load_poc_result_meta,
     poc_incomplete_reason,
     poc_is_completed,
 )
@@ -182,7 +182,6 @@ class PocMixin:
                 load_prompt("poc_conclude.md")
                 + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`; exp dir: `{exp}`.\n"
             )
-            result_file = work / "result.json"
 
             def persist_session(sid: str) -> None:
                 with SessionLocal() as sdb:
@@ -194,7 +193,7 @@ class PocMixin:
             def needs_conclude(r: CodexResult) -> bool:
                 if getattr(r, "loop_aborted", False):
                     return True
-                meta = load_json_file(result_file) or {}
+                meta = load_poc_result_meta(work)
                 if poc_is_completed(work, report, nuclei, exp, meta):
                     return False
                 # 未达 completed 条件时尽量收尾补齐产物
@@ -230,7 +229,8 @@ class PocMixin:
                 db.commit()
                 return False
 
-            result_meta: dict[str, Any] = load_json_file(result_file) or {}
+            # 容错：poc/result.json 或漏洞根目录 result.json
+            result_meta: dict[str, Any] = load_poc_result_meta(work)
             if not result_meta:
                 result_meta = first_json_from_result(result, "reproduction_result")
 
@@ -255,8 +255,8 @@ class PocMixin:
             artifact.notes = result_meta.get("notes")
 
             # completed：全套 report/poc/nuclei/exp(.go+.yml) + 复现 success + nuclei hit
-            # 优先认磁盘 result.json；聊天抽到的字段不能单独算完成
-            disk_meta = load_json_file(result_file) or {}
+            # 优先认磁盘 result.json（路径容错）；聊天抽到的字段不能单独算完成
+            disk_meta = load_poc_result_meta(work)
             complete = poc_is_completed(work, report, nuclei, exp, disk_meta)
             stderr_hint = result.stderr_tail()
 

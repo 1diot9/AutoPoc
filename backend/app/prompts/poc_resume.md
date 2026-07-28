@@ -14,7 +14,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
    - runnable PoC under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
    - `../nuclei/*.yaml`
    - `../exp/<module>.go` + `../exp/<module>.yml`（Enten 一对一双文件，平铺在 `exp/`）
-3. Write `result.json` with the schema below when done.
+3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
 4. Java remote debugging MCP (`Java-debug-mcp`) remains available if helpful.
 
 ## Language (mandatory)
@@ -47,6 +47,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 - If no User direction is given, continue unfinished work as before.
 - If the lab container is down, bring it back only if needed (do not rebuild from zero unless necessary).
 - Keep PoC minimal and documented; if existing report/help/comments are English, rewrite them to Chinese before finishing.
+- **Resume must refresh `result.json`**: after this turn’s work, rewrite `reproduction_result` and `nuclei_result` from **current** evidence (re-run PoC / nuclei self-test if needed). Stale `unknown`/`miss`/`fail` from the interrupted session is not acceptable if you have new success/hit evidence — and inventing `success`/`hit` without evidence is also forbidden.
 - Pipeline **completed** requires full suite (`report` + PoC + nuclei + Enten `.go`+`.yml`) with `reproduction_result=success` and `nuclei_result=hit`. Keep working until that is true unless conclude overrides.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
-- Print confirmation after writing `result.json`.
+- Print confirmation after updating `result.json` (call out the final `reproduction_result` and `nuclei_result` values).

@@ -91,16 +91,18 @@ exp/
 - `info.app` 与 Go `AppName` 一致
 - 至少含检测类攻击（如 `check`）+ 实际利用动作
 
-## result.json（Codex 写入 poc 工作目录）
+## result.json（Codex 写入）
 
 见 `backend/app/prompts/poc.md`。
+
+约定路径优先为 `poc/result.json`（Codex cwd）；pipeline 判定时也会容错识别漏洞根目录的 `result.json`。
 
 ## completed 判定（pipeline）
 
 poc 阶段仅在同时满足以下条件时标为 `completed`，否则为 `failed`：
 
 1. 磁盘全套产物：`report.md`、可运行 PoC、`nuclei/*.yaml`、`exp/<module>.go` + `exp/<module>.yml`
-2. `result.json.reproduction_result` = `success`
+2. `result.json.reproduction_result` = `success`（`poc/result.json` 或漏洞根目录 `result.json`）
 3. `result.json.nuclei_result` = `hit`
 
 半成品（仅有部分脚本、无 report、nuclei miss、复现 fail/unknown 等）一律不算完成。

@@ -71,7 +71,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 
 - 一对一双文件：`exp/<module>.go` + `exp/<module>.yml`（可选 `app.go`）。
 - 格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
-- **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
+- **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json`（`poc/` 或漏洞根目录均可）中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
 
 修改产物约定时：**同步**更新 `templates/*.md` 与 `backend/app/prompts/poc*.md`（含 resume/conclude）。
 
@@ -79,7 +79,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 
 ## 自动模式
 
-- **范围**：全局漏洞列表（非任务级），排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）。
+- **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。

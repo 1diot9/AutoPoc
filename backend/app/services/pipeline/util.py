@@ -60,6 +60,51 @@ def load_json_file(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def iter_poc_result_json_candidates(work: Path) -> list[Path]:
+    """result.json 容错候选：poc/ 工作目录优先，其次漏洞根目录。"""
+    candidates = [work / "result.json"]
+    parent = work.parent / "result.json"
+    if parent.resolve() != candidates[0].resolve():
+        candidates.append(parent)
+    return candidates
+
+
+def find_poc_result_json(work: Path) -> Path | None:
+    """
+    定位可用的 result.json。
+    多份并存时优先：含 success+hit → 含结果字段 → 修改时间更新。
+    """
+    found: list[tuple[Path, dict[str, Any]]] = []
+    for path in iter_poc_result_json_candidates(work):
+        meta = load_json_file(path)
+        if meta is not None:
+            found.append((path, meta))
+    if not found:
+        return None
+
+    def score(item: tuple[Path, dict[str, Any]]) -> tuple[int, int, float]:
+        path, meta = item
+        repro = str(meta.get("reproduction_result") or "").strip().lower()
+        nuclei = str(meta.get("nuclei_result") or "").strip().lower()
+        complete = 1 if repro == "success" and nuclei == "hit" else 0
+        has_keys = 1 if (repro or nuclei) else 0
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (complete, has_keys, mtime)
+
+    return max(found, key=score)[0]
+
+
+def load_poc_result_meta(work: Path) -> dict[str, Any]:
+    """从容错路径加载 result.json；找不到则返回空 dict。"""
+    path = find_poc_result_json(work)
+    if path is None:
+        return {}
+    return load_json_file(path) or {}
+
+
 def first_json_from_result(result: CodexResult, *required_keys: str) -> dict[str, Any]:
     """优先读 -o last_message / agent 正文，再扫 JSONL stdout。"""
     for text in (result.parse_text, result.stdout):
@@ -187,11 +232,13 @@ def poc_incomplete_reason(
     parts: list[str] = []
     if missing:
         parts.append("缺少 " + "/".join(missing))
+    if find_poc_result_json(work) is None and repro == "missing" and nuclei_r == "missing":
+        parts.append("缺少 result.json（poc/ 或漏洞根目录）")
     if repro != "success":
         parts.append(f"reproduction_result={repro}（需要 success）")
     if nuclei_r != "hit":
         parts.append(f"nuclei_result={nuclei_r}（需要 hit）")
-    return "；".join(parts) or "未满足 completed 条件"
+    return "；".join(parts)
 
 
 def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:
@@ -200,7 +247,6 @@ def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:
         return True
     if poc_has_nuclei_templates(nuclei):
         return True
-    result_file = work / "result.json"
-    if result_file.exists() and result_file.stat().st_size > 0:
+    if find_poc_result_json(work) is not None:
         return True
     return poc_has_poc_files(work)

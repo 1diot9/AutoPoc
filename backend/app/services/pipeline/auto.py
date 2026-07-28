@@ -137,8 +137,37 @@ class AutoMixin:
 
         return False, attempts
 
+    def _list_pending_auto_vulns(self, *, exclude_ids: set[int] | None = None) -> list[dict[str, Any]]:
+        """从全局漏洞列表动态取待处理项（非 completed，且未在本轮尝试过）。"""
+        skip = exclude_ids or set()
+        with SessionLocal() as db:
+            vulns = (
+                db.query(Vulnerability)
+                .options(
+                    joinedload(Vulnerability.docker_env),
+                    joinedload(Vulnerability.artifact),
+                )
+                .filter(Vulnerability.status != "completed")
+                .all()
+            )
+            pending = [v for v in vulns if v.id not in skip]
+            pending.sort(key=vuln_auto_sort_key)
+            return [
+                {
+                    "vuln_id": v.id,
+                    "job_id": v.job_id,
+                    "identifier": v.identifier,
+                    "severity": v.severity,
+                    "status": v.status,
+                }
+                for v in pending
+            ]
+
     def _run_auto_pipeline(self) -> None:
-        """全局漏洞列表：按严重度 → CVE 新鲜度排队，逐个 docker + poc。"""
+        """全局漏洞列表：按严重度 → CVE 新鲜度排队，逐个 docker + poc。
+
+        每处理完一条后重新查询列表，运行期间新发现的漏洞也会进入队列。
+        """
         max_resumes = max(0, int(settings.auto_max_resumes))
         live_log.clear_auto_log()
 
@@ -152,27 +181,9 @@ class AutoMixin:
                     "poc": bool(val.get("poc")),
                 }
 
-        with SessionLocal() as db:
-            vulns = (
-                db.query(Vulnerability)
-                .options(
-                    joinedload(Vulnerability.docker_env),
-                    joinedload(Vulnerability.artifact),
-                )
-                .all()
-            )
-            pending = [v for v in vulns if v.status != "completed"]
-            pending.sort(key=vuln_auto_sort_key)
-            queue = [
-                {
-                    "vuln_id": v.id,
-                    "job_id": v.job_id,
-                    "identifier": v.identifier,
-                    "severity": v.severity,
-                    "status": v.status,
-                }
-                for v in pending
-            ]
+        # 本轮已尝试过的 vuln_id，避免 skipped/failed 被反复挑中
+        attempted: set[int] = set()
+        known_ids: set[int] = set()
 
         def mark(identifier: str, *, docker: bool | None = None, poc: bool | None = None) -> None:
             entry = completed.setdefault(identifier, {"docker": False, "poc": False})
@@ -199,27 +210,49 @@ class AutoMixin:
         summary = snapshot(running=True)
         self._persist_auto_summary(summary)
 
+        initial = self._list_pending_auto_vulns()
+        known_ids.update(int(item["vuln_id"]) for item in initial)
         self._auto_log(
-            f"全局自动模式开始：排队 {len(queue)} 条（严重度优先，其次 CVE 新鲜度；"
-            f"失败最多接续 {max_resumes} 次）"
+            f"全局自动模式开始：当前待处理 {len(initial)} 条（严重度优先，其次 CVE 新鲜度；"
+            f"失败最多接续 {max_resumes} 次；运行中新增漏洞会自动纳入）"
         )
-        for i, item in enumerate(queue, start=1):
+        for i, item in enumerate(initial, start=1):
             self._auto_log(
-                f"  [{i}/{len(queue)}] {item['identifier']} "
+                f"  [{i}/{len(initial)}] {item['identifier']} "
                 f"severity={item['severity'] or '?'} status={item['status']} "
                 f"job=#{item['job_id']}"
             )
 
         aborted = False
-        for item in queue:
+        while True:
             if self._auto_stop.is_set():
                 aborted = True
                 self._auto_log("已按请求停止，剩余漏洞未处理")
                 break
 
+            pending = self._list_pending_auto_vulns(exclude_ids=attempted)
+            if not pending:
+                break
+
+            # 运行中新出现的漏洞写入日志
+            new_items = [item for item in pending if int(item["vuln_id"]) not in known_ids]
+            if new_items:
+                self._auto_log(f"发现新增待处理漏洞 {len(new_items)} 条，已纳入队列")
+                for item in new_items:
+                    self._auto_log(
+                        f"  [新增] {item['identifier']} "
+                        f"severity={item['severity'] or '?'} status={item['status']} "
+                        f"job=#{item['job_id']}"
+                    )
+                    known_ids.add(int(item["vuln_id"]))
+
+            item = pending[0]
             vuln_id = int(item["vuln_id"])
             job_id = int(item["job_id"])
             identifier = str(item["identifier"])
+            attempted.add(vuln_id)
+            known_ids.add(vuln_id)
+            remaining = len(pending)
             summary = snapshot(running=True, current=identifier)
             self._persist_auto_summary(summary)
 
@@ -242,7 +275,11 @@ class AutoMixin:
                     continue
                 docker_ok = self._vuln_container_running(vuln) or vuln.status == "docker_ready"
 
-            self._auto_log(f"处理 {identifier}", job_id=job_id, vuln_id=vuln_id)
+            self._auto_log(
+                f"处理 {identifier}（剩余待处理约 {remaining}）",
+                job_id=job_id,
+                vuln_id=vuln_id,
+            )
 
             if not docker_ok:
                 docker_ok, _ = self._run_phase_with_retries(

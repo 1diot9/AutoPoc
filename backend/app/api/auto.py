@@ -21,7 +21,7 @@ def get_auto_status():
 
 @router.post("/start", response_model=AutoStatusOut)
 def start_auto(db: Session = Depends(get_db)):
-    """对全局漏洞列表启动自动模式（严重度优先，其次 CVE 新鲜度）。"""
+    """对全局漏洞列表启动自动模式（严重度优先，其次 CVE 新鲜度；运行中新增漏洞也会纳入）。"""
     if pipeline_manager.is_auto_running():
         raise HTTPException(409, "全局自动模式已在运行")
     pending = (

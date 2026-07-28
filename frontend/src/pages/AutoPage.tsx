@@ -123,8 +123,8 @@ export default function AutoPage() {
         <CardHeader>
           <CardTitle>自动模式</CardTitle>
           <CardDescription>
-            对全局漏洞列表按严重度优先、其次 CVE 新鲜度依次构建 Docker 并编写 PoC；失败最多接续 3
-            次，每个漏洞完成后关闭容器。
+            对全局漏洞列表按严重度优先、其次 CVE 新鲜度依次构建 Docker 并编写 PoC；运行中新增的漏洞会自动纳入；失败最多接续
+            3 次，每个漏洞完成后关闭容器。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
