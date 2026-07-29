@@ -1,6 +1,6 @@
 # AutoPoc v0.1
 
-本机单用户工具：输入 Java / Node.js 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / POC / Nuclei YAML。
+本机单用户工具：输入 Java / Node.js 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / PoC / Nuclei / Enten exp。
 
 ## 要求
 
@@ -33,9 +33,33 @@
 
 ## 流水线
 
-1. `discover`：Codex 搜索组件相关 Java / Node.js 漏洞 → `data/jobs/{id}/discover/vulnerabilities.json`
-2. `docker`：每漏洞独立上下文搭建容器（Java 开 JDWP / Node 开 `--inspect`）→ `env.json`
-3. `poc`：搜索/生成 POC，结合对应 debug MCP 动态调试复现 → `report.md`、`poc/`、`nuclei/*.yaml`
+| 阶段 | 职责 | 主要产物 |
+|------|------|----------|
+| `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
+| `docker` | 为单漏洞搭最小靶场（Java 开 JDWP / Node 开 `--inspect`） | `vulns/{id}/docker/`、`env.json` |
+| `poc` | 复现并写产物（优先用对应 debug MCP 动态调试） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
+
+任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情页手动触发。
+
+**产物约定（摘要）**
+
+- `report.md`：全文中文
+- PoC：通用 Python 验证脚本（CLI 指定目标，中文帮助与注释）
+- Nuclei：`nuclei/*.yaml`
+- Enten exp：`exp/<module>.go` + `exp/<module>.yml`（深度利用；格式见 `templates/enten-format.md`）
+- `poc` 标 `completed` 须齐套上述产物，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
+
+完整规范见 `templates/artifact-format.md`、`templates/enten-format.md`；Agent 侧细节见 `AGENTS.md`。
+
+## 自动模式
+
+前端 **自动模式**（`/auto`）：对全局漏洞列表中未 `completed` 的条目动态排队（严重度 → CVE 新鲜度），按「并发阶段数」并行跑 `docker` → `poc`；运行中新增漏洞也会纳入。
+
+- 启动 / 停止：页面按钮，或 API `/api/auto/start`、`/api/auto/stop`；事件流 `/api/auto/events`
+- 状态：`running` / `stopping`；停止会取消活跃 Codex 进程
+- 失败可按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）接续
+- 摘要与事件：`data/auto/summary.json`、`data/auto/live.events.jsonl`
+- 并发上限与手动 docker/poc **共用**设置中的「并发阶段数」
 
 ## 环境变量（可选，前缀 `AUTOPOC_`）
 
@@ -43,11 +67,14 @@
 | --- | --- | --- |
 | `AUTOPOC_CODEX_MODEL` | 空 | 指定 codex model |
 | `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | 1 | 并发 docker/poc 数（手动阶段与自动模式共用） |
+| `AUTOPOC_AUTO_MAX_RESUMES` | 3 | 自动模式失败后最多接续次数（不含首次） |
 | `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | 1g | 默认容器内存 |
 | `AUTOPOC_MAX_CONTAINERS` | 5 | 最大 autopoc 容器数 |
 | `AUTOPOC_KB_MCP_HOST` | 127.0.0.1 | 漏洞库 MCP HTTP 绑定地址 |
 | `AUTOPOC_KB_MCP_PORT` | 8765 | 漏洞库 MCP HTTP 端口 |
 | `AUTOPOC_KB_TOKEN` | 空 | 漏洞库 MCP 共享密钥（非本机绑定时必填） |
+
+容器 CPU/内存、并发阶段数也可在前端 **设置** 页调整（写入数据库，优先于环境变量默认值）。
 
 ## Agent 漏洞库 MCP（`autopoc-vuln-kb`）
 
@@ -91,5 +118,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
   docker/
   poc/
   nuclei/
+  exp/              # Enten：平铺 .go + .yml
   report.md
+  live.events.jsonl
 ```
