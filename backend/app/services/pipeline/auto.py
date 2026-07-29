@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import joinedload
@@ -16,6 +17,47 @@ from ..live_log import live_log
 from .util import vuln_auto_sort_key
 
 
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_completed_entry(val: Any) -> dict[str, Any]:
+    if not isinstance(val, dict):
+        return {"docker": False, "poc": False, "at": None}
+    at = val.get("at")
+    return {
+        "docker": bool(val.get("docker")),
+        "poc": bool(val.get("poc")),
+        "at": str(at) if at else None,
+    }
+
+
+def _completed_entries_sorted(completed: dict[str, Any]) -> list[dict[str, Any]]:
+    """按完成时间倒序；无 at 的旧记录按插入顺序（后写入视为更新）。"""
+    entries: list[dict[str, Any]] = []
+    for order, (identifier, raw) in enumerate(completed.items()):
+        entry = _normalize_completed_entry(raw)
+        entries.append(
+            {
+                "identifier": str(identifier),
+                "docker": entry["docker"],
+                "poc": entry["poc"],
+                "at": entry["at"],
+                "_order": order,
+            }
+        )
+
+    def sort_key(e: dict[str, Any]) -> tuple:
+        if e["at"]:
+            return (1, str(e["at"]), e["_order"])
+        return (0, "", e["_order"])
+
+    entries.sort(key=sort_key, reverse=True)
+    for e in entries:
+        e.pop("_order", None)
+    return entries
+
+
 class AutoMixin:
     def _persist_auto_summary(self, summary: dict[str, Any]) -> None:
         text = json.dumps(summary, ensure_ascii=False, indent=2)
@@ -23,6 +65,44 @@ class AutoMixin:
             paths.auto_summary_path().write_text(text, encoding="utf-8")
         except OSError:
             pass
+
+    def list_auto_completed(
+        self, *, offset: int = 0, limit: int = 10
+    ) -> dict[str, Any]:
+        """分页返回自动模式完成记录（最新在前）。"""
+        offset = max(0, int(offset))
+        limit = max(1, min(100, int(limit)))
+        summary = self.get_auto_summary() or {}
+        completed_raw = summary.get("completed") or {}
+        if not isinstance(completed_raw, dict):
+            completed_raw = {}
+        entries = _completed_entries_sorted(completed_raw)
+        # 旧记录无 at 时，用漏洞 updated_at 回填展示（不写回文件）
+        missing = [e["identifier"] for e in entries if not e.get("at")]
+        if missing:
+            with SessionLocal() as db:
+                rows = (
+                    db.query(Vulnerability.identifier, Vulnerability.updated_at)
+                    .filter(Vulnerability.identifier.in_(missing))
+                    .all()
+                )
+                by_id = {
+                    ident: (ts.isoformat() if ts is not None else None)
+                    for ident, ts in rows
+                }
+            for e in entries:
+                if not e.get("at"):
+                    e["at"] = by_id.get(e["identifier"])
+        docker_done = sum(1 for e in entries if e.get("docker"))
+        poc_done = sum(1 for e in entries if e.get("poc"))
+        return {
+            "total": len(entries),
+            "offset": offset,
+            "limit": limit,
+            "docker_done": docker_done,
+            "poc_done": poc_done,
+            "items": entries[offset : offset + limit],
+        }
 
     def _auto_log(self, message: str, *, job_id: int | None = None, vuln_id: int | None = None) -> None:
         live_log.append_auto(message, source="pipeline")
@@ -281,13 +361,10 @@ class AutoMixin:
 
         # 保留历史已完成记录，本轮继续追加
         prev = self.get_auto_summary() or {}
-        completed: dict[str, dict[str, bool]] = {}
+        completed: dict[str, dict[str, Any]] = {}
         for key, val in (prev.get("completed") or {}).items():
             if isinstance(val, dict):
-                completed[str(key)] = {
-                    "docker": bool(val.get("docker")),
-                    "poc": bool(val.get("poc")),
-                }
+                completed[str(key)] = _normalize_completed_entry(val)
 
         # 本轮已尝试过的 vuln_id，避免 skipped/failed 被反复挑中
         attempted: set[int] = set()
@@ -297,11 +374,16 @@ class AutoMixin:
 
         def mark(identifier: str, *, docker: bool | None = None, poc: bool | None = None) -> None:
             with state_lock:
-                entry = completed.setdefault(identifier, {"docker": False, "poc": False})
+                entry = completed.setdefault(
+                    identifier, {"docker": False, "poc": False, "at": None}
+                )
                 if docker is not None:
                     entry["docker"] = docker
                 if poc is not None:
                     entry["poc"] = poc
+                entry["at"] = _utc_iso()
+                # 移动到 dict 末尾，保证无 at 时的插入顺序也反映最近更新
+                completed[identifier] = completed.pop(identifier)
 
         def current_label() -> str | None:
             with state_lock:
@@ -318,7 +400,11 @@ class AutoMixin:
         ) -> dict[str, Any]:
             with state_lock:
                 completed_copy = {
-                    k: {"docker": bool(v.get("docker")), "poc": bool(v.get("poc"))}
+                    k: {
+                        "docker": bool(v.get("docker")),
+                        "poc": bool(v.get("poc")),
+                        **({"at": v["at"]} if v.get("at") else {}),
+                    }
                     for k, v in completed.items()
                 }
             return {
@@ -328,7 +414,6 @@ class AutoMixin:
                 "current": current,
                 "completed": completed_copy,
             }
-
         def persist_current() -> None:
             self._persist_auto_summary(snapshot(running=True, current=current_label()))
 

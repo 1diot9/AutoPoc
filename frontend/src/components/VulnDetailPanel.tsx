@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
-import { cn } from '@/lib/utils'
+import { cn, formatDateTime } from '@/lib/utils'
 import ExpandableCode from './ExpandableCode'
 import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
@@ -367,6 +367,18 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
             )}
             <span>任务：<span className="text-foreground">#{vuln.job_id}</span></span>
             {vuln.affected_versions && <span>影响版本：<span className="text-foreground">{vuln.affected_versions}</span></span>}
+            <span>
+              创建：
+              <span className="text-foreground tabular-nums" title={vuln.created_at}>
+                {formatDateTime(vuln.created_at)}
+              </span>
+            </span>
+            <span>
+              最后修改：
+              <span className="text-foreground tabular-nums" title={vuln.updated_at}>
+                {formatDateTime(vuln.updated_at)}
+              </span>
+            </span>
           </div>
           {vuln.summary && <p className="text-sm text-muted-foreground">{vuln.summary}</p>}
           {vuln.source_url && (

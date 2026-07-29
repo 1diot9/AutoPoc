@@ -141,6 +141,22 @@ class AutoStatusOut(BaseModel):
     summary: dict[str, Any] | None = None
 
 
+class AutoCompletedEntryOut(BaseModel):
+    identifier: str
+    docker: bool = False
+    poc: bool = False
+    at: str | None = None
+
+
+class AutoCompletedListOut(BaseModel):
+    total: int
+    offset: int
+    limit: int
+    docker_done: int = 0
+    poc_done: int = 0
+    items: list[AutoCompletedEntryOut] = []
+
+
 class SettingsOut(BaseModel):
     max_concurrent_vuln_phases: int
     default_container_memory: str

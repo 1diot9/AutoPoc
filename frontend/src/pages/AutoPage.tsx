@@ -1,12 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type AutoStatus, type LogEvent, type VulnerabilityListItem } from '../api'
+import {
+  api,
+  type AutoCompletedItem,
+  type AutoStatus,
+  type LogEvent,
+  type VulnerabilityListItem,
+} from '../api'
 import LiveLogPanel from '@/components/LiveLogPanel'
 import { Button } from '@/components/ui/button'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
-import { cn } from '@/lib/utils'
+import { cn, formatDateTime } from '@/lib/utils'
+
+const COMPLETED_PAGE_SIZE = 10
 
 export default function AutoPage() {
   const [auto, setAuto] = useState<AutoStatus | null>(null)
@@ -14,8 +22,24 @@ export default function AutoPage() {
   const [events, setEvents] = useState<LogEvent[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [completedItems, setCompletedItems] = useState<AutoCompletedItem[]>([])
+  const [completedTotal, setCompletedTotal] = useState(0)
+  const [dockerDone, setDockerDone] = useState(0)
+  const [pocDone, setPocDone] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const completedLimitRef = useRef(COMPLETED_PAGE_SIZE)
 
-  const refresh = async () => {
+  const refreshCompleted = useCallback(async (limit?: number) => {
+    const lim = Math.max(COMPLETED_PAGE_SIZE, limit ?? completedLimitRef.current)
+    const page = await api.listAutoCompleted(0, lim)
+    completedLimitRef.current = Math.max(COMPLETED_PAGE_SIZE, page.items.length)
+    setCompletedItems(page.items)
+    setCompletedTotal(page.total)
+    setDockerDone(page.docker_done)
+    setPocDone(page.poc_done)
+  }, [])
+
+  const refresh = useCallback(async () => {
     const [a, v] = await Promise.all([api.getAutoStatus(), api.listVulns()])
     setAuto(a)
     setVulns((prev) => {
@@ -32,13 +56,14 @@ export default function AutoPage() {
       }
       return v
     })
-  }
+    await refreshCompleted()
+  }, [refreshCompleted])
 
   useEffect(() => {
     refresh().catch((e) => setError(String(e)))
     const t = setInterval(() => refresh().catch(() => undefined), 2000)
     return () => clearInterval(t)
-  }, [])
+  }, [refresh])
 
   const running = Boolean(auto?.running)
   const stopping = Boolean(auto?.stopping || auto?.summary?.stopping)
@@ -68,19 +93,7 @@ export default function AutoPage() {
   }, [running, auto?.summary?.current])
 
   const pendingCount = vulns.filter((v) => v.status !== 'completed').length
-  const completedEntries = useMemo(() => {
-    const map = auto?.summary?.completed || {}
-    // summary 按插入顺序存（旧→新），展示时倒序，最新在顶部
-    return Object.entries(map)
-      .map(([identifier, flags]) => ({
-        identifier,
-        docker: Boolean(flags?.docker),
-        poc: Boolean(flags?.poc),
-      }))
-      .reverse()
-  }, [auto?.summary?.completed])
-  const dockerDone = completedEntries.filter((e) => e.docker).length
-  const pocDone = completedEntries.filter((e) => e.poc).length
+  const hasMore = completedItems.length < completedTotal
 
   const statusLabel = stopping
     ? '停止中…'
@@ -97,6 +110,7 @@ export default function AutoPage() {
     setError(null)
     try {
       setEvents([])
+      completedLimitRef.current = COMPLETED_PAGE_SIZE
       setAuto(await api.startAuto())
       await refresh()
     } catch (e) {
@@ -128,6 +142,19 @@ export default function AutoPage() {
       setError(String(e))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const onLoadMore = async () => {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      await refreshCompleted(completedItems.length + COMPLETED_PAGE_SIZE)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setLoadingMore(false)
     }
   }
 
@@ -208,17 +235,22 @@ export default function AutoPage() {
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-base">完成记录</CardTitle>
-            <CardDescription>仅记录漏洞编号及 docker / poc 完成状态</CardDescription>
+            <CardDescription>
+              默认最近 {COMPLETED_PAGE_SIZE} 条；共 {completedTotal} 条
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            {completedEntries.length === 0 ? (
+            {completedItems.length === 0 ? (
               <p className="text-sm text-muted-foreground">暂无完成项</p>
             ) : (
               <ul className="space-y-2 text-sm">
-                {completedEntries.map((e) => {
+                {completedItems.map((e) => {
                   const row = findVuln(e.identifier)
                   return (
-                    <li key={e.identifier} className="flex flex-wrap items-center gap-2">
+                    <li
+                      key={e.identifier}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1"
+                    >
                       {row ? (
                         <Link
                           to={`/vulns/${row.id}`}
@@ -235,10 +267,29 @@ export default function AutoPage() {
                       <span className={e.poc ? 'text-green-400' : 'text-muted-foreground'}>
                         poc {e.poc ? '✓' : '–'}
                       </span>
+                      <span
+                        className="text-xs text-muted-foreground tabular-nums"
+                        title={e.at ?? undefined}
+                      >
+                        {formatDateTime(e.at)}
+                      </span>
                     </li>
                   )
                 })}
               </ul>
+            )}
+            {hasMore && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3 w-full"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+              >
+                {loadingMore
+                  ? '加载中…'
+                  : `加载更多（还有 ${completedTotal - completedItems.length} 条）`}
+              </Button>
             )}
             <Separator className="my-4" />
             <p className="text-xs text-muted-foreground">

@@ -22,6 +22,7 @@ import {
   type VulnStatusFilter,
 } from '@/lib/status'
 import { SEVERITY_LABELS } from '@/lib/vuln'
+import { formatDateTime } from '@/lib/utils'
 
 type SeverityFilter = 'all' | keyof typeof SEVERITY_LABELS
 type StatusFilter = 'all' | VulnStatusFilter
@@ -84,6 +85,12 @@ const VulnRow = memo(function VulnRow({
         {v.target_url && (
           <div className="text-xs text-muted-foreground/70 truncate mt-0.5">{v.target_url}</div>
         )}
+        <div
+          className="text-[11px] text-muted-foreground/60 tabular-nums mt-0.5"
+          title={v.updated_at}
+        >
+          修改 {formatDateTime(v.updated_at)}
+        </div>
       </button>
     </div>
   )

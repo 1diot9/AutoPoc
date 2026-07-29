@@ -109,6 +109,24 @@ export type VulnerabilityListItem = {
 export type AutoCompletedEntry = {
   docker: boolean
   poc: boolean
+  /** ISO 完成时间；旧记录可能缺失 */
+  at?: string | null
+}
+
+export type AutoCompletedItem = {
+  identifier: string
+  docker: boolean
+  poc: boolean
+  at: string | null
+}
+
+export type AutoCompletedList = {
+  total: number
+  offset: number
+  limit: number
+  docker_done: number
+  poc_done: number
+  items: AutoCompletedItem[]
 }
 
 export type AutoSummary = {
@@ -116,8 +134,11 @@ export type AutoSummary = {
   stopped?: boolean
   stopping?: boolean
   current?: string | null
-  /** 漏洞编号 → 是否完成 docker / poc */
+  /** 最近完成记录预览（状态接口仅返回最多 10 条） */
   completed?: Record<string, AutoCompletedEntry>
+  completed_total?: number
+  docker_done?: number
+  poc_done?: number
 }
 
 export type AutoStatus = {
@@ -298,6 +319,8 @@ export const api = {
   stopAuto: () => request<AutoStatus>('/api/auto/stop', { method: 'POST' }),
   getAutoEvents: (offset = 0) =>
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
+  listAutoCompleted: (offset = 0, limit = 10) =>
+    request<AutoCompletedList>(`/api/auto/completed?offset=${offset}&limit=${limit}`),
   listVulns: () => request<VulnerabilityListItem[]>('/api/vulns'),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
   deleteVuln: (id: number) =>

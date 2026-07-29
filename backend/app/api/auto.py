@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..models import Vulnerability, get_db
-from ..schemas import AutoStatusOut
+from ..schemas import AutoCompletedListOut, AutoStatusOut
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
@@ -15,9 +15,35 @@ def get_auto_status():
     running = pipeline_manager.is_auto_running()
     stopping = pipeline_manager.is_auto_stopping()
     if summary is not None:
-        summary = {**summary, "running": running, "stopping": stopping}
+        # 状态接口只带最近 10 条完成记录，完整列表走 /completed 分页
+        page = pipeline_manager.list_auto_completed(offset=0, limit=10)
+        completed_preview = {
+            item["identifier"]: {
+                "docker": item["docker"],
+                "poc": item["poc"],
+                **({"at": item["at"]} if item.get("at") else {}),
+            }
+            for item in page["items"]
+        }
+        summary = {
+            **summary,
+            "running": running,
+            "stopping": stopping,
+            "completed": completed_preview,
+            "completed_total": page["total"],
+            "docker_done": page["docker_done"],
+            "poc_done": page["poc_done"],
+        }
     return AutoStatusOut(running=running, stopping=stopping, summary=summary)
 
+
+@router.get("/completed", response_model=AutoCompletedListOut)
+def list_auto_completed(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(10, ge=1, le=100),
+):
+    """分页加载自动模式完成记录（按完成时间倒序）。"""
+    return AutoCompletedListOut(**pipeline_manager.list_auto_completed(offset=offset, limit=limit))
 
 @router.post("/start", response_model=AutoStatusOut)
 def start_auto(db: Session = Depends(get_db)):
