@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AppLayout from './components/AppLayout'
 import AutoPage from './pages/AutoPage'
 import ContainersPage from './pages/ContainersPage'
+import ExploitPage from './pages/ExploitPage'
 import JobDetailPage from './pages/JobDetailPage'
 import JobsPage from './pages/JobsPage'
 import VulnsPage from './pages/VulnsPage'
@@ -18,6 +19,7 @@ export default function App() {
           <Route path="/containers" element={<ContainersPage />} />
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/jobs/:id" element={<JobDetailPage />} />
+          <Route path="/exploit" element={<ExploitPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
