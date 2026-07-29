@@ -20,6 +20,7 @@ from ..schemas import (
 from ..services.docker_service import docker_service
 from ..services.kb_mcp_manager import kb_mcp_manager
 from ..services.pipeline import pipeline_manager
+from .migration import backup_scheduler
 from ..services.proxy_pool import parse_proxy_lines, validate_proxy_url
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -82,6 +83,15 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # 同步定时备份调度器
+    _backup_keys = {"backup_enabled", "backup_interval_hours", "backup_keep", "backup_dir"}
+    if data.keys() & _backup_keys:
+        backup_scheduler.configure(
+            enabled=bool(row.backup_enabled),
+            interval_hours=int(row.backup_interval_hours),
+            keep=int(row.backup_keep),
+            backup_dir=str(row.backup_dir or ""),
+        )
     return SettingsOut.model_validate(row)
 
 

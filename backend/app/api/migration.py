@@ -2,13 +2,16 @@
 
 导出：打包 data/app.db + data/jobs/ → tar.gz 流式下载
 导入：上传 tar.gz → 解压合并（DB 用 SQLite ATTACH 合并，文件直接覆盖）→ 重置运行态
+定时备份：后台 asyncio 任务，按设定间隔将导出包写入本地目录并保留最近 N 份。
 """
 
+import asyncio
 import io
 import shutil
 import sqlite3
 import tarfile
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Generator
 
@@ -16,6 +19,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
 from ..config import DATA_DIR, DB_PATH, JOBS_DIR
+from ..schemas import BackupFileOut, BackupStatusOut
 
 router = APIRouter(prefix="/api/migration", tags=["migration"])
 
@@ -23,7 +27,20 @@ router = APIRouter(prefix="/api/migration", tags=["migration"])
 _EXPORT_INCLUDE = ["app.db", "jobs", "auto"]
 
 
-# ── 导出 ──────────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# 内部：打包核心（可复用）
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _build_tar_bytes() -> bytes:
+    """将 data/ 关键目录打成 tar.gz 返回 bytes。"""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for rel in _EXPORT_INCLUDE:
+            path = DATA_DIR / rel
+            if path.exists():
+                tar.add(str(path), arcname=rel)
+    return buf.getvalue()
+
 
 def _iter_tar(buf: io.BytesIO) -> Generator[bytes, None, None]:
     chunk = 65536
@@ -35,17 +52,15 @@ def _iter_tar(buf: io.BytesIO) -> Generator[bytes, None, None]:
         yield data
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# 导出 API
+# ══════════════════════════════════════════════════════════════════════════════
+
 @router.get("/export")
 def export_data():
     """将 data/app.db + data/jobs/ + data/auto/ 打包为 tar.gz 下载。"""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for rel in _EXPORT_INCLUDE:
-            path = DATA_DIR / rel
-            if path.exists():
-                tar.add(str(path), arcname=rel)
-    buf.seek(0)
-
+    raw = _build_tar_bytes()
+    buf = io.BytesIO(raw)
     return StreamingResponse(
         _iter_tar(buf),
         media_type="application/gzip",
@@ -53,14 +68,15 @@ def export_data():
     )
 
 
-# ── 导入 ──────────────────────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════════════════════
+# 导入 API
+# ══════════════════════════════════════════════════════════════════════════════
 
 _RUNNING_JOB_STATUSES = {"discovering", "processing", "pending"}
 _RUNNING_VULN_STATUSES = {"queued", "docker_building", "poc_running"}
 
 
 def _reset_running_states(db_path: Path) -> None:
-    """将导入数据库中的"运行中"状态重置为 failed，避免幽灵任务。"""
     conn = sqlite3.connect(str(db_path))
     try:
         cur = conn.cursor()
@@ -86,18 +102,13 @@ def _reset_running_states(db_path: Path) -> None:
 
 
 def _merge_sqlite(src: Path, dst: Path) -> None:
-    """将 src 数据库中的数据合并（upsert）到 dst。
-    策略：对每张表按主键 INSERT OR REPLACE。
-    """
     if not dst.exists():
         shutil.copy2(str(src), str(dst))
         return
-
     conn = sqlite3.connect(str(dst))
     try:
         conn.execute(f"ATTACH DATABASE '{src}' AS src")
         cur = conn.cursor()
-        # 获取所有用户表
         tables = [
             r[0]
             for r in cur.execute(
@@ -108,7 +119,6 @@ def _merge_sqlite(src: Path, dst: Path) -> None:
             try:
                 cur.execute(f"INSERT OR REPLACE INTO main.{table} SELECT * FROM src.{table}")
             except sqlite3.OperationalError:
-                # 目标表可能还没有该表（旧版本），跳过
                 pass
         conn.commit()
     finally:
@@ -117,15 +127,11 @@ def _merge_sqlite(src: Path, dst: Path) -> None:
 
 
 def _do_import(upload_bytes: bytes, merge: bool) -> dict:
-    """解压 tar.gz，合并 DB，覆盖文件，返回统计。"""
     with tempfile.TemporaryDirectory(prefix="autopoc_import_") as tmp_str:
         tmp = Path(tmp_str)
-
-        # 解压到临时目录
         buf = io.BytesIO(upload_bytes)
         try:
             with tarfile.open(fileobj=buf, mode="r:gz") as tar:
-                # 安全过滤：禁止绝对路径 / 路径穿越
                 members = []
                 for m in tar.getmembers():
                     if m.name.startswith("/") or ".." in m.name:
@@ -137,7 +143,6 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
 
         stats = {"db_merged": False, "jobs_copied": 0, "auto_copied": False}
 
-        # 合并 / 替换数据库
         src_db = tmp / "app.db"
         if src_db.exists():
             _reset_running_states(src_db)
@@ -147,7 +152,6 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
                 shutil.copy2(str(src_db), str(DB_PATH))
             stats["db_merged"] = True
 
-        # 复制 jobs/
         src_jobs = tmp / "jobs"
         if src_jobs.exists():
             JOBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -158,7 +162,6 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
                 if not dst_job.exists():
                     shutil.copytree(str(job_dir), str(dst_job))
                 else:
-                    # merge 模式：逐文件覆盖
                     for src_file in job_dir.rglob("*"):
                         rel = src_file.relative_to(job_dir)
                         dst_file = dst_job / rel
@@ -169,7 +172,6 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
                             shutil.copy2(str(src_file), str(dst_file))
                 stats["jobs_copied"] += 1
 
-        # 复制 auto/
         src_auto = tmp / "auto"
         if src_auto.exists():
             dst_auto = DATA_DIR / "auto"
@@ -182,25 +184,19 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
 
 
 @router.post("/import")
-async def import_data(
-    file: UploadFile,
-    merge: bool = True,
-):
+async def import_data(file: UploadFile, merge: bool = True):
     """上传 tar.gz 并导入。merge=true（默认）合并数据；merge=false 覆盖替换。"""
     if not file.filename or not file.filename.endswith((".tar.gz", ".tgz")):
         raise HTTPException(400, "请上传 .tar.gz 格式的导出文件")
-
     content = await file.read()
     if len(content) == 0:
         raise HTTPException(400, "文件为空")
-
     try:
         stats = _do_import(content, merge=merge)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"导入失败：{e}") from e
-
     return {
         "ok": True,
         "merge_mode": merge,
@@ -209,3 +205,196 @@ async def import_data(
         "auto_copied": stats["auto_copied"],
         "message": "导入成功，请刷新页面",
     }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 定时备份调度器
+# ══════════════════════════════════════════════════════════════════════════════
+
+class _BackupScheduler:
+    """后台 asyncio 任务：按 interval_hours 周期写 tar.gz 到 backup_dir。"""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._enabled = False
+        self._interval_hours = 24
+        self._keep = 7
+        self._backup_dir = Path("")
+        self._next_run_at: datetime | None = None
+        self._last_backup_at: datetime | None = None
+        self._last_backup_file: str | None = None
+        self._last_error: str | None = None
+
+    # ── 外部控制 ─────────────────────────────────────────────────────────────
+
+    def configure(
+        self,
+        enabled: bool,
+        interval_hours: int,
+        keep: int,
+        backup_dir: str,
+    ) -> None:
+        """更新配置，并按需重启后台任务。"""
+        self._enabled = enabled
+        self._interval_hours = max(1, interval_hours)
+        self._keep = max(1, keep)
+        self._backup_dir = Path(backup_dir) if backup_dir else DATA_DIR / "backups"
+
+        self._stop_task()
+        if self._enabled:
+            self._start_task()
+
+    def stop(self) -> None:
+        self._stop_task()
+
+    # ── 状态查询 ─────────────────────────────────────────────────────────────
+
+    def status(self) -> BackupStatusOut:
+        files = self._list_files()
+        return BackupStatusOut(
+            enabled=self._enabled,
+            interval_hours=self._interval_hours,
+            keep=self._keep,
+            backup_dir=str(self._backup_dir),
+            next_run_at=self._next_run_at.isoformat() if self._next_run_at else None,
+            last_backup_at=self._last_backup_at.isoformat() if self._last_backup_at else None,
+            last_backup_file=self._last_backup_file,
+            last_error=self._last_error,
+            files=files,
+        )
+
+    def _list_files(self) -> list[BackupFileOut]:
+        d = self._backup_dir
+        if not d.exists():
+            return []
+        result = []
+        for f in sorted(d.glob("autopoc-backup-*.tar.gz"), reverse=True):
+            stat = f.stat()
+            result.append(
+                BackupFileOut(
+                    filename=f.name,
+                    size_mb=round(stat.st_size / (1024 * 1024), 2),
+                    created_at=datetime.fromtimestamp(
+                        stat.st_mtime, tz=timezone.utc
+                    ).isoformat(),
+                )
+            )
+        return result
+
+    # ── 备份执行 ─────────────────────────────────────────────────────────────
+
+    def run_now(self) -> str:
+        """立即执行一次备份（同步，供 API 手动触发调用）。"""
+        return self._do_backup()
+
+    def _do_backup(self) -> str:
+        """打包并写文件，清理旧备份，返回新文件名。"""
+        self._backup_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        filename = f"autopoc-backup-{ts}.tar.gz"
+        dest = self._backup_dir / filename
+        raw = _build_tar_bytes()
+        dest.write_bytes(raw)
+        self._last_backup_at = datetime.now(timezone.utc)
+        self._last_backup_file = filename
+        self._last_error = None
+        # 清理超出保留数量的旧备份
+        all_files = sorted(
+            self._backup_dir.glob("autopoc-backup-*.tar.gz"),
+            key=lambda f: f.stat().st_mtime,
+        )
+        while len(all_files) > self._keep:
+            all_files.pop(0).unlink(missing_ok=True)
+        return filename
+
+    # ── asyncio 任务 ─────────────────────────────────────────────────────────
+
+    def _start_task(self) -> None:
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            return
+        if loop.is_running():
+            self._task = loop.create_task(self._loop())
+
+    def _stop_task(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self._task = None
+        self._next_run_at = None
+
+    async def _loop(self) -> None:
+        interval = self._interval_hours * 3600
+        while True:
+            self._next_run_at = datetime.fromtimestamp(
+                asyncio.get_event_loop().time() + interval + __import__("time").time()
+                - asyncio.get_event_loop().time(),
+                tz=timezone.utc,
+            )
+            await asyncio.sleep(interval)
+            try:
+                await asyncio.to_thread(self._do_backup)
+            except Exception as e:  # noqa: BLE001
+                self._last_error = str(e)
+
+
+backup_scheduler = _BackupScheduler()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 备份 API
+# ══════════════════════════════════════════════════════════════════════════════
+
+@router.get("/backup/status", response_model=BackupStatusOut)
+def backup_status():
+    """查询定时备份状态和本地备份文件列表。"""
+    return backup_scheduler.status()
+
+
+@router.post("/backup/run", response_model=dict)
+def backup_run_now():
+    """立即执行一次备份（不受调度器开关影响）。"""
+    backup_dir = backup_scheduler._backup_dir
+    if not str(backup_dir):
+        backup_scheduler._backup_dir = DATA_DIR / "backups"
+    try:
+        filename = backup_scheduler.run_now()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"备份失败：{e}") from e
+    return {"ok": True, "filename": filename, "message": f"备份已写入 {filename}"}
+
+
+@router.get("/backup/download/{filename}")
+def backup_download(filename: str):
+    """下载指定备份文件（安全：只允许 autopoc-backup-*.tar.gz 格式）。"""
+    if not filename.startswith("autopoc-backup-") or not filename.endswith(".tar.gz"):
+        raise HTTPException(400, "非法文件名")
+    path = backup_scheduler._backup_dir / filename
+    if not path.exists():
+        raise HTTPException(404, "备份文件不存在")
+
+    def _iter():
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+
+    return StreamingResponse(
+        _iter(),
+        media_type="application/gzip",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.delete("/backup/{filename}")
+def backup_delete(filename: str):
+    """删除指定备份文件。"""
+    if not filename.startswith("autopoc-backup-") or not filename.endswith(".tar.gz"):
+        raise HTTPException(400, "非法文件名")
+    path = backup_scheduler._backup_dir / filename
+    if not path.exists():
+        raise HTTPException(404, "备份文件不存在")
+    path.unlink()
+    return {"ok": True}

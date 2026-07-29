@@ -29,12 +29,14 @@ def on_startup() -> None:
     init_db()
     _reset_stale_states()
     _sync_kb_mcp_config()
+    _sync_backup_scheduler()
     from .services.log_cleaner import start_background_cleaner
     start_background_cleaner()
 
 
 @app.on_event("shutdown")
 def on_shutdown() -> None:
+    from .api.migration import backup_scheduler
     from .services.kb_mcp_manager import kb_mcp_manager
     from .services.log_cleaner import stop_background_cleaner
 
@@ -42,7 +44,28 @@ def on_shutdown() -> None:
         kb_mcp_manager.stop()
     except Exception:  # noqa: BLE001
         pass
+    try:
+        backup_scheduler.stop()
+    except Exception:  # noqa: BLE001
+        pass
     stop_background_cleaner()
+
+
+def _sync_backup_scheduler() -> None:
+    """把 DB 中的定时备份配置同步到调度器。"""
+    from .api.migration import backup_scheduler
+    from .models import AppSettings
+
+    with SessionLocal() as db:
+        row = db.query(AppSettings).first()
+        if not row:
+            return
+        backup_scheduler.configure(
+            enabled=bool(getattr(row, "backup_enabled", False)),
+            interval_hours=int(getattr(row, "backup_interval_hours", 24)),
+            keep=int(getattr(row, "backup_keep", 7)),
+            backup_dir=str(getattr(row, "backup_dir", "") or ""),
+        )
 
 
 def _sync_kb_mcp_config() -> None:

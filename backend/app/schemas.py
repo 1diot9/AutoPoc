@@ -168,6 +168,10 @@ class SettingsOut(BaseModel):
     kb_mcp_token: str = ""
     poc_proxy_enabled: bool = False
     log_retention_days: int = 0
+    backup_enabled: bool = False
+    backup_interval_hours: int = 24
+    backup_keep: int = 7
+    backup_dir: str = ""
 
     model_config = {"from_attributes": True}
 
@@ -182,6 +186,10 @@ class SettingsUpdate(BaseModel):
     kb_mcp_token: str | None = None
     poc_proxy_enabled: bool | None = None
     log_retention_days: int | None = None
+    backup_enabled: bool | None = None
+    backup_interval_hours: int | None = None
+    backup_keep: int | None = None
+    backup_dir: str | None = None
 
 
 class PocProxyOut(BaseModel):
@@ -349,3 +357,21 @@ class PocRunResultOut(BaseModel):
     exit_code: int | None
     duration_ms: int
     timed_out: bool
+
+
+class BackupFileOut(BaseModel):
+    filename: str
+    size_mb: float
+    created_at: str  # ISO 格式
+
+
+class BackupStatusOut(BaseModel):
+    enabled: bool
+    interval_hours: int
+    keep: int
+    backup_dir: str
+    next_run_at: str | None = None   # ISO，调度器下次执行时间
+    last_backup_at: str | None = None
+    last_backup_file: str | None = None
+    last_error: str | None = None
+    files: list[BackupFileOut] = []

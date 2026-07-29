@@ -194,6 +194,28 @@ export type AppSettings = {
   kb_mcp_token: string
   poc_proxy_enabled: boolean
   log_retention_days: number
+  backup_enabled: boolean
+  backup_interval_hours: number
+  backup_keep: number
+  backup_dir: string
+}
+
+export type BackupFile = {
+  filename: string
+  size_mb: number
+  created_at: string
+}
+
+export type BackupStatus = {
+  enabled: boolean
+  interval_hours: number
+  keep: number
+  backup_dir: string
+  next_run_at: string | null
+  last_backup_at: string | null
+  last_backup_file: string | null
+  last_error: string | null
+  files: BackupFile[]
 }
 
 export type LogCleanResult = {
@@ -535,7 +557,7 @@ export const api = {
     return request<LogCleanResult>(`/api/system/log/clean${qs}`, { method: 'POST' })
   },
 
-  // ── 跨机器迁移 ──────────────────────────────────────────────────────────
+  // ── 跨机器迁移 & 定时备份 ────────────────────────────────────────────────
   exportData: () =>
     fetch('/api/migration/export').then((r) => {
       if (!r.ok) throw new Error('导出失败')
@@ -561,6 +583,15 @@ export const api = {
       message: string
     }>
   },
+  getBackupStatus: () => request<BackupStatus>('/api/migration/backup/status'),
+  runBackupNow: () => request<{ ok: boolean; filename: string; message: string }>('/api/migration/backup/run', { method: 'POST' }),
+  downloadBackup: (filename: string) =>
+    fetch(`/api/migration/backup/download/${encodeURIComponent(filename)}`).then((r) => {
+      if (!r.ok) throw new Error('下载失败')
+      return r.blob()
+    }),
+  deleteBackup: (filename: string) =>
+    request<{ ok: boolean }>(`/api/migration/backup/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
 }
 
 export function modeLabel(mode: string | null | undefined): string {

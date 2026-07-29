@@ -171,6 +171,11 @@ class AppSettings(Base):
     poc_proxy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # 日志保留天数（0 = 不自动清理）
     log_retention_days: Mapped[int] = mapped_column(Integer, default=0)
+    # 定时备份
+    backup_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    backup_interval_hours: Mapped[int] = mapped_column(Integer, default=24)
+    backup_keep: Mapped[int] = mapped_column(Integer, default=7)
+    backup_dir: Mapped[str] = mapped_column(String(1024), default="")
 
 
 class PocProxy(Base):
@@ -308,6 +313,22 @@ def _migrate_app_settings() -> None:
         if "log_retention_days" not in names:
             conn.execute(
                 text("ALTER TABLE app_settings ADD COLUMN log_retention_days INTEGER DEFAULT 0")
+            )
+        if "backup_enabled" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN backup_enabled BOOLEAN DEFAULT 0")
+            )
+        if "backup_interval_hours" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN backup_interval_hours INTEGER DEFAULT 24")
+            )
+        if "backup_keep" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN backup_keep INTEGER DEFAULT 7")
+            )
+        if "backup_dir" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN backup_dir VARCHAR(1024) DEFAULT ''")
             )
         conn.commit()
 

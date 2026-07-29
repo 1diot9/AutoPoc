@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -725,15 +725,15 @@ function MigrationCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>跨机器迁移</CardTitle>
+        <CardTitle>跨机器迁移 / 备份</CardTitle>
         <CardDescription>
-          将本机所有漏洞数据、产物文件、数据库导出为 tar.gz，再在目标机器上导入还原。
+          将本机所有漏洞数据、产物文件、数据库导出为 tar.gz，再在目标机器上导入还原；也可开启定时自动备份到本地目录。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         {/* 导出 */}
         <div className="space-y-2">
-          <p className="text-sm font-medium">导出数据</p>
+          <p className="text-sm font-medium">手动导出</p>
           <p className="text-xs text-muted-foreground">
             打包 data/app.db + data/jobs/ + data/auto/ 为单一压缩包下载。
           </p>
@@ -780,7 +780,221 @@ function MigrationCard() {
 
         {msg && <p className="text-sm text-green-500">{msg}</p>}
         {err && <p className="text-sm text-destructive">{err}</p>}
+
+        <Separator />
+
+        {/* 定时备份 */}
+        <ScheduledBackupSection />
       </CardContent>
     </Card>
+  )
+}
+
+function ScheduledBackupSection() {
+  const [status, setStatus] = useState<BackupStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+
+  // 本地编辑态（从 settings 读取后同步，保存时写回 settings）
+  const [enabled, setEnabled] = useState(false)
+  const [intervalHours, setIntervalHours] = useState(24)
+  const [keep, setKeep] = useState(7)
+  const [backupDir, setBackupDir] = useState('')
+
+  const refresh = useCallback(async () => {
+    try {
+      const s = await api.getBackupStatus()
+      setStatus(s)
+      setEnabled(s.enabled)
+      setIntervalHours(s.interval_hours)
+      setKeep(s.keep)
+      setBackupDir(s.backup_dir)
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  const handleSave = async () => {
+    setSaving(true)
+    setErr(null)
+    setMsg(null)
+    try {
+      await api.updateSettings({
+        backup_enabled: enabled,
+        backup_interval_hours: intervalHours,
+        backup_keep: keep,
+        backup_dir: backupDir,
+      })
+      await refresh()
+      setMsg('保存成功')
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleRunNow = async () => {
+    setRunning(true)
+    setErr(null)
+    setMsg(null)
+    try {
+      const r = await api.runBackupNow()
+      setMsg(r.message)
+      await refresh()
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const handleDownload = async (filename: string) => {
+    try {
+      const blob = await api.downloadBackup(filename)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setErr(String(e))
+    }
+  }
+
+  const handleDelete = async (filename: string) => {
+    try {
+      await api.deleteBackup(filename)
+      await refresh()
+    } catch (e) {
+      setErr(String(e))
+    }
+  }
+
+  if (loading) return <p className="text-sm text-muted-foreground">加载备份状态…</p>
+
+  const files: BackupFile[] = status?.files ?? []
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm font-medium">定时自动备份</p>
+
+      {/* 开关 & 配置 */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2 flex items-center gap-2">
+          <Checkbox
+            id="backup-enabled"
+            checked={enabled}
+            onCheckedChange={(v) => setEnabled(!!v)}
+          />
+          <Label htmlFor="backup-enabled" className="text-sm cursor-pointer">
+            启用定时备份
+          </Label>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-interval">备份间隔（小时）</Label>
+          <Input
+            id="backup-interval"
+            type="number"
+            min={1}
+            value={intervalHours}
+            onChange={(e) => setIntervalHours(Number(e.target.value))}
+          />
+          <p className="text-xs text-muted-foreground">最小 1 小时，默认 24 小时</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="backup-keep">保留份数</Label>
+          <Input
+            id="backup-keep"
+            type="number"
+            min={1}
+            value={keep}
+            onChange={(e) => setKeep(Number(e.target.value))}
+          />
+          <p className="text-xs text-muted-foreground">超出后自动删除最旧的备份</p>
+        </div>
+
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="backup-dir">备份目录（绝对路径，留空用 data/backups/）</Label>
+          <Input
+            id="backup-dir"
+            placeholder="/path/to/backups"
+            value={backupDir}
+            onChange={(e) => setBackupDir(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {/* 调度状态 */}
+      {status && (
+        <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs space-y-1 text-muted-foreground">
+          <div>状态：{status.enabled ? <span className="text-green-400">运行中</span> : '已停止'}</div>
+          {status.next_run_at && (
+            <div>下次备份：{new Date(status.next_run_at).toLocaleString('zh-CN')}</div>
+          )}
+          {status.last_backup_at && (
+            <div>上次备份：{new Date(status.last_backup_at).toLocaleString('zh-CN')} — {status.last_backup_file}</div>
+          )}
+          {status.last_error && (
+            <div className="text-destructive">上次错误：{status.last_error}</div>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => void handleSave()} disabled={saving}>
+          {saving ? '保存中…' : '保存配置'}
+        </Button>
+        <Button variant="outline" onClick={() => void handleRunNow()} disabled={running}>
+          {running ? '备份中…' : '立即备份一次'}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => void refresh()}>刷新</Button>
+      </div>
+
+      {msg && <p className="text-sm text-green-500">{msg}</p>}
+      {err && <p className="text-sm text-destructive">{err}</p>}
+
+      {/* 备份文件列表 */}
+      {files.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">本地备份文件（{files.length} 份）</p>
+          <div className="rounded-md border border-border divide-y divide-border">
+            {files.map((f) => (
+              <div key={f.filename} className="flex items-center justify-between px-3 py-2 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-mono truncate">{f.filename}</p>
+                  <p className="text-muted-foreground">
+                    {f.size_mb} MB · {new Date(f.created_at).toLocaleString('zh-CN')}
+                  </p>
+                </div>
+                <div className="flex gap-1 ml-3 shrink-0">
+                  <Button size="sm" variant="outline" onClick={() => void handleDownload(f.filename)}>
+                    下载
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => void handleDelete(f.filename)}
+                  >
+                    删除
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
