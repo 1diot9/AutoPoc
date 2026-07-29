@@ -167,6 +167,7 @@ class SettingsOut(BaseModel):
     kb_mcp_port: int = 8765
     kb_mcp_token: str = ""
     poc_proxy_enabled: bool = False
+    log_retention_days: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -180,6 +181,7 @@ class SettingsUpdate(BaseModel):
     kb_mcp_port: int | None = None
     kb_mcp_token: str | None = None
     poc_proxy_enabled: bool | None = None
+    log_retention_days: int | None = None
 
 
 class PocProxyOut(BaseModel):
@@ -236,6 +238,16 @@ class KbMcpStartRequest(BaseModel):
     host: str | None = None
     port: int | None = None
     token: str | None = None
+
+
+class LogCleanResult(BaseModel):
+    deleted_count: int = 0
+    freed_bytes: int = 0
+    freed_mb: float = 0.0
+    retention_days: int = 0
+    cutoff: str | None = None
+    skipped: bool = False
+    reason: str | None = None
 
 
 class HostStatsOut(BaseModel):

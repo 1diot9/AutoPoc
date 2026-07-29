@@ -169,6 +169,8 @@ class AppSettings(Base):
     kb_mcp_token: Mapped[str] = mapped_column(String(256), default="")
     # PoC 代理池总开关
     poc_proxy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 日志保留天数（0 = 不自动清理）
+    log_retention_days: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class PocProxy(Base):
@@ -302,6 +304,10 @@ def _migrate_app_settings() -> None:
         if "poc_proxy_enabled" not in names:
             conn.execute(
                 text("ALTER TABLE app_settings ADD COLUMN poc_proxy_enabled BOOLEAN DEFAULT 0")
+            )
+        if "log_retention_days" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN log_retention_days INTEGER DEFAULT 0")
             )
         conn.commit()
 

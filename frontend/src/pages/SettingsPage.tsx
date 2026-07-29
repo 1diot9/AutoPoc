@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type KbMcpStatus, type PocProxy } from '../api'
+import { api, type AppSettings, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -478,11 +478,132 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
+      {/* ── 日志清理 ──────────────────────────────────────────────── */}
+      {settings && (
+        <LogCleanCard
+          retentionDays={settings.log_retention_days ?? 0}
+          onRetentionChange={(v) => setSettings({ ...settings, log_retention_days: v })}
+          onSave={save}
+          saveBusy={busy}
+          saved={saved}
+          saveError={error}
+        />
+      )}
+
       {/* ── 跨机器迁移 ────────────────────────────────────────────── */}
       <MigrationCard />
     </div>
   )
 }
+
+function LogCleanCard({
+  retentionDays,
+  onRetentionChange,
+  onSave,
+  saveBusy,
+  saved,
+  saveError,
+}: {
+  retentionDays: number
+  onRetentionChange: (v: number) => void
+  onSave: () => Promise<void>
+  saveBusy: boolean
+  saved: boolean
+  saveError: string | null
+}) {
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanResult, setCleanResult] = useState<LogCleanResult | null>(null)
+  const [cleanError, setCleanError] = useState<string | null>(null)
+
+  const handleClean = async () => {
+    setCleaning(true)
+    setCleanResult(null)
+    setCleanError(null)
+    try {
+      const result = await api.cleanLogs(retentionDays > 0 ? retentionDays : undefined)
+      setCleanResult(result)
+    } catch (e) {
+      setCleanError(String(e))
+    } finally {
+      setCleaning(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">日志清理</CardTitle>
+        <CardDescription>
+          定期删除已结束任务（completed / failed）的实时日志文件，释放磁盘空间。
+          保留天数设为 0 表示不自动清理；也可随时点「立即清理」手动执行。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="space-y-1.5 max-w-xs">
+          <Label htmlFor="log-retention">自动清理保留天数</Label>
+          <Input
+            id="log-retention"
+            type="number"
+            min={0}
+            value={retentionDays}
+            onChange={(e) => onRetentionChange(Number(e.target.value))}
+          />
+          <p className="text-xs text-muted-foreground">
+            0 = 不自动清理；设置后每 6 小时检查一次，删除修改时间超出保留期的终态任务日志。
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={() => void onSave()} disabled={saveBusy} size="sm">
+            {saveBusy ? '保存中…' : '保存设置'}
+          </Button>
+          {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+          {saveError && <span className="text-sm text-destructive">{saveError}</span>}
+        </div>
+
+        <Separator />
+
+        <div className="space-y-3">
+          <p className="text-sm font-medium">手动清理</p>
+          <p className="text-xs text-muted-foreground">
+            立即清理所有已结束任务的日志文件（以上方保留天数为基准；保留天数为 0 时视为清理全部终态日志）。
+          </p>
+          <Button
+            variant="outline"
+            onClick={() => void handleClean()}
+            disabled={cleaning}
+          >
+            {cleaning ? '清理中…' : '立即清理'}
+          </Button>
+
+          {cleanResult && !cleanResult.skipped && (
+            <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm space-y-1">
+              <p className="font-medium text-green-400">清理完成</p>
+              <p className="text-xs text-muted-foreground">
+                删除文件：{cleanResult.deleted_count} 个 &nbsp;·&nbsp;
+                释放空间：{cleanResult.freed_mb} MB
+              </p>
+              {cleanResult.cutoff && (
+                <p className="text-xs text-muted-foreground">
+                  截止时间：{new Date(cleanResult.cutoff).toLocaleString('zh-CN')}
+                </p>
+              )}
+            </div>
+          )}
+
+          {cleanResult?.skipped && (
+            <p className="text-sm text-muted-foreground">
+              已跳过：{cleanResult.reason}
+            </p>
+          )}
+
+          {cleanError && <p className="text-sm text-destructive">{cleanError}</p>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 
 function MigrationCard() {
   const [exporting, setExporting] = useState(false)

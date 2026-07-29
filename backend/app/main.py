@@ -29,16 +29,20 @@ def on_startup() -> None:
     init_db()
     _reset_stale_states()
     _sync_kb_mcp_config()
+    from .services.log_cleaner import start_background_cleaner
+    start_background_cleaner()
 
 
 @app.on_event("shutdown")
 def on_shutdown() -> None:
     from .services.kb_mcp_manager import kb_mcp_manager
+    from .services.log_cleaner import stop_background_cleaner
 
     try:
         kb_mcp_manager.stop()
     except Exception:  # noqa: BLE001
         pass
+    stop_background_cleaner()
 
 
 def _sync_kb_mcp_config() -> None:

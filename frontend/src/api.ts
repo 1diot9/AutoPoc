@@ -193,6 +193,17 @@ export type AppSettings = {
   kb_mcp_port: number
   kb_mcp_token: string
   poc_proxy_enabled: boolean
+  log_retention_days: number
+}
+
+export type LogCleanResult = {
+  deleted_count: number
+  freed_bytes: number
+  freed_mb: number
+  retention_days: number
+  cutoff: string | null
+  skipped: boolean
+  reason: string | null
 }
 
 export type PocProxy = {
@@ -517,6 +528,12 @@ export const api = {
     request<KbMcpStatus>('/api/system/kb-mcp/stop', {
       method: 'POST',
     }),
+
+  // ── 日志清理 ─────────────────────────────────────────────────────────────
+  cleanLogs: (retentionDays?: number) => {
+    const qs = retentionDays != null ? `?retention_days=${retentionDays}` : ''
+    return request<LogCleanResult>(`/api/system/log/clean${qs}`, { method: 'POST' })
+  },
 
   // ── 跨机器迁移 ──────────────────────────────────────────────────────────
   exportData: () =>

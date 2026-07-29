@@ -7,6 +7,7 @@ from ..schemas import (
     HostStatsOut,
     KbMcpStartRequest,
     KbMcpStatusOut,
+    LogCleanResult,
     PocProxyBatchCreate,
     PocProxyBatchError,
     PocProxyBatchOut,
@@ -201,3 +202,22 @@ def kb_mcp_start(body: KbMcpStartRequest | None = None, db: Session = Depends(ge
 def kb_mcp_stop():
     st = kb_mcp_manager.stop()
     return KbMcpStatusOut.model_validate(st.as_dict())
+
+
+@router.post("/log/clean", response_model=LogCleanResult)
+def clean_logs(retention_days: int | None = None, db: Session = Depends(get_db)):
+    """手动触发日志清理。
+
+    - retention_days：保留天数（Query 参数）；省略则读取系统设置中的值。
+      设置值为 0 时跳过自动清理，但手动接口仍可通过显式传 retention_days 执行。
+    """
+    from ..services.log_cleaner import run_cleanup
+
+    if retention_days is None:
+        row = db.query(AppSettings).first()
+        days = int(getattr(row, "log_retention_days", 0) or 0)
+    else:
+        days = retention_days
+
+    result = run_cleanup(days)
+    return LogCleanResult(**result)
