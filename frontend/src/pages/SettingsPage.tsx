@@ -8,6 +8,45 @@ import { Separator } from '@/components/ui/separator'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
+import { cn } from '@/lib/utils'
+
+const NAV_ITEMS = [
+  { id: 'container', label: '容器资源' },
+  { id: 'proxy', label: 'PoC 代理池' },
+  { id: 'mcp', label: '漏洞库 MCP' },
+  { id: 'log', label: '日志清理' },
+  { id: 'migration', label: '跨机器迁移' },
+] as const
+
+function SettingsNav({ active }: { active: string }) {
+  const scrollTo = (id: string) => {
+    const el = document.getElementById(`section-${id}`)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  return (
+    <nav className="fixed left-0 top-[57px] bottom-0 w-40 border-r border-border bg-background/95 backdrop-blur flex flex-col pt-6 px-3 z-30">
+      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-2 mb-2">设置</p>
+      <ul className="space-y-0.5">
+        {NAV_ITEMS.map((item) => (
+          <li key={item.id}>
+            <button
+              onClick={() => scrollTo(item.id)}
+              className={cn(
+                'w-full text-left text-sm px-3 py-1.5 rounded-md transition-colors',
+                active === item.id
+                  ? 'bg-muted text-foreground font-medium'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-muted/50',
+              )}
+            >
+              {item.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
 
 function proxySummary(url: string): string {
   try {
@@ -185,8 +224,34 @@ export default function SettingsPage() {
 
   const running = Boolean(mcp?.running)
 
+  // 监听滚动，高亮当前可见的章节
+  const [activeSection, setActiveSection] = useState('container')
+  useEffect(() => {
+    const ids = NAV_ITEMS.map((n) => n.id)
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const id = entry.target.id.replace('section-', '')
+            setActiveSection(id)
+            break
+          }
+        }
+      },
+      { rootMargin: '-20% 0px -70% 0px' },
+    )
+    ids.forEach((id) => {
+      const el = document.getElementById(`section-${id}`)
+      if (el) observer.observe(el)
+    })
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="pl-44">
+      <SettingsNav active={activeSection} />
+
+      <div className="max-w-2xl space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">设置</h1>
         <p className="text-sm text-muted-foreground mt-1">
@@ -196,7 +261,7 @@ export default function SettingsPage() {
 
       <Separator />
 
-      <Card>
+      <Card id="section-container">
         <CardHeader>
           <CardTitle className="text-base">容器资源</CardTitle>
           <CardDescription>
@@ -275,7 +340,7 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="section-proxy">
         <CardHeader>
           <CardTitle className="text-base">PoC 代理池</CardTitle>
           <CardDescription>
@@ -377,7 +442,7 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="section-mcp">
         <CardHeader>
           <div className="flex items-center justify-between gap-3">
             <CardTitle className="text-base">漏洞库 MCP</CardTitle>
@@ -479,19 +544,24 @@ export default function SettingsPage() {
       </Card>
 
       {/* ── 日志清理 ──────────────────────────────────────────────── */}
-      {settings && (
-        <LogCleanCard
-          retentionDays={settings.log_retention_days ?? 0}
-          onRetentionChange={(v) => setSettings({ ...settings, log_retention_days: v })}
-          onSave={save}
-          saveBusy={busy}
-          saved={saved}
-          saveError={error}
-        />
-      )}
+      <div id="section-log">
+        {settings && (
+          <LogCleanCard
+            retentionDays={settings.log_retention_days ?? 0}
+            onRetentionChange={(v) => setSettings({ ...settings, log_retention_days: v })}
+            onSave={save}
+            saveBusy={busy}
+            saved={saved}
+            saveError={error}
+          />
+        )}
+      </div>
 
       {/* ── 跨机器迁移 ────────────────────────────────────────────── */}
-      <MigrationCard />
+      <div id="section-migration">
+        <MigrationCard />
+      </div>
+      </div>
     </div>
   )
 }
