@@ -165,6 +165,7 @@ class SettingsOut(BaseModel):
     kb_mcp_host: str = "127.0.0.1"
     kb_mcp_port: int = 8765
     kb_mcp_token: str = ""
+    poc_proxy_enabled: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -177,6 +178,46 @@ class SettingsUpdate(BaseModel):
     kb_mcp_host: str | None = None
     kb_mcp_port: int | None = None
     kb_mcp_token: str | None = None
+    poc_proxy_enabled: bool | None = None
+
+
+class PocProxyOut(BaseModel):
+    id: int
+    name: str
+    url: str
+    enabled: bool
+    created_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class PocProxyCreate(BaseModel):
+    name: str
+    url: str
+    enabled: bool = True
+
+
+class PocProxyUpdate(BaseModel):
+    name: str | None = None
+    url: str | None = None
+    enabled: bool | None = None
+
+
+class PocProxyBatchCreate(BaseModel):
+    """批量添加：text 每行一条代理 URL，可选 `名称|url`。"""
+
+    text: str = Field(min_length=1, max_length=200_000)
+    enabled: bool = True
+
+
+class PocProxyBatchError(BaseModel):
+    line: int
+    message: str
+
+
+class PocProxyBatchOut(BaseModel):
+    created: list[PocProxyOut]
+    errors: list[PocProxyBatchError] = []
 
 
 class KbMcpStatusOut(BaseModel):

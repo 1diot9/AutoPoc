@@ -1,20 +1,37 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type AppSettings, type KbMcpStatus } from '../api'
+import { api, type AppSettings, type KbMcpStatus, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
+
+function proxySummary(url: string): string {
+  try {
+    const u = new URL(url)
+    const port = u.port ? `:${u.port}` : ''
+    return `${u.protocol}//${u.hostname}${port}`
+  } catch {
+    return url
+  }
+}
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [mcp, setMcp] = useState<KbMcpStatus | null>(null)
+  const [proxies, setProxies] = useState<PocProxy[]>([])
   const [busy, setBusy] = useState(false)
   const [mcpBusy, setMcpBusy] = useState(false)
+  const [proxyBusy, setProxyBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [mcpError, setMcpError] = useState<string | null>(null)
+  const [proxyError, setProxyError] = useState<string | null>(null)
+  const [proxyMsg, setProxyMsg] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  const [batchText, setBatchText] = useState('')
 
   const refreshMcp = useCallback(async () => {
     try {
@@ -26,10 +43,21 @@ export default function SettingsPage() {
     }
   }, [])
 
+  const refreshProxies = useCallback(async () => {
+    try {
+      const list = await api.listProxies()
+      setProxies(list)
+      setProxyError(null)
+    } catch (e) {
+      setProxyError(String(e))
+    }
+  }, [])
+
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => setError(String(e)))
     void refreshMcp()
-  }, [refreshMcp])
+    void refreshProxies()
+  }, [refreshMcp, refreshProxies])
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -95,13 +123,75 @@ export default function SettingsPage() {
     }
   }
 
+  const addProxiesBatch = async () => {
+    const text = batchText.trim()
+    if (!text) {
+      setProxyError('请粘贴代理列表（每行一条）')
+      setProxyMsg(null)
+      return
+    }
+    setProxyBusy(true)
+    setProxyError(null)
+    setProxyMsg(null)
+    try {
+      const result = await api.createProxiesBatch({ text, enabled: true })
+      const n = result.created.length
+      if (n > 0) {
+        setBatchText('')
+        setProxyMsg(`已添加 ${n} 条`)
+      }
+      if (result.errors.length > 0) {
+        const preview = result.errors
+          .slice(0, 5)
+          .map((e) => `第${e.line}行: ${e.message}`)
+          .join('；')
+        const more =
+          result.errors.length > 5 ? ` 等共 ${result.errors.length} 处错误` : ''
+        setProxyError(preview + more)
+      }
+      await refreshProxies()
+    } catch (err) {
+      setProxyError(String(err))
+    } finally {
+      setProxyBusy(false)
+    }
+  }
+
+  const toggleProxyEnabled = async (p: PocProxy, enabled: boolean) => {
+    setProxyBusy(true)
+    setProxyError(null)
+    try {
+      await api.updateProxy(p.id, { enabled })
+      await refreshProxies()
+    } catch (err) {
+      setProxyError(String(err))
+    } finally {
+      setProxyBusy(false)
+    }
+  }
+
+  const removeProxy = async (id: number) => {
+    setProxyBusy(true)
+    setProxyError(null)
+    try {
+      await api.deleteProxy(id)
+      await refreshProxies()
+    } catch (err) {
+      setProxyError(String(err))
+    } finally {
+      setProxyBusy(false)
+    }
+  }
+
   const running = Boolean(mcp?.running)
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">设置</h1>
-        <p className="text-sm text-muted-foreground mt-1">配置运行时资源限制与 Agent 漏洞库 MCP</p>
+        <p className="text-sm text-muted-foreground mt-1">
+          配置运行时资源限制、PoC 代理池与 Agent 漏洞库 MCP
+        </p>
       </div>
 
       <Separator />
@@ -181,6 +271,108 @@ export default function SettingsPage() {
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">PoC 代理池</CardTitle>
+          <CardDescription>
+            开启后，网页一键复现与 MCP <code className="text-xs">run_poc</code> 将通过代理出口。
+            支持 HTTP/HTTPS 与 SOCKS5；本机地址（localhost / 127.0.0.1）默认不走代理。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.poc_proxy_enabled)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, poc_proxy_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 PoC 代理</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    在启用条目间轮询；修改后需点下方「保存设置」生效
+                  </p>
+                </span>
+              </label>
+
+              <div className="flex items-center gap-3">
+                <Button onClick={save} disabled={busy} size="sm">
+                  {busy ? '保存中…' : '保存设置'}
+                </Button>
+                {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+              </div>
+
+              <Separator />
+
+              <div className="space-y-3">
+                <p className="text-sm font-medium">代理列表</p>
+                {proxies.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">暂无代理，请添加</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {proxies.map((p) => (
+                      <li
+                        key={p.id}
+                        className="flex items-center gap-3 rounded-md border border-border px-3 py-2"
+                      >
+                        <Checkbox
+                          checked={p.enabled}
+                          disabled={proxyBusy}
+                          onCheckedChange={(next) => void toggleProxyEnabled(p, next === true)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium truncate">{p.name}</div>
+                          <div className="text-xs font-mono text-muted-foreground truncate">
+                            {proxySummary(p.url)}
+                          </div>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={proxyBusy}
+                          onClick={() => void removeProxy(p.id)}
+                        >
+                          删除
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="proxy-batch">批量添加（每行一条）</Label>
+                <Textarea
+                  id="proxy-batch"
+                  rows={6}
+                  className="font-mono text-xs"
+                  placeholder={
+                    'http://user:pass@host:8080\nhttps://user:pass@host:8443\nsocks5h://127.0.0.1:1080\n名称|http://user:pass@host:8080'
+                  }
+                  value={batchText}
+                  onChange={(e) => setBatchText(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  每行一个代理 URL；也可用「名称|URL」。空行与 # 注释会忽略。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button onClick={() => void addProxiesBatch()} disabled={proxyBusy}>
+                  {proxyBusy ? '处理中…' : '批量添加'}
+                </Button>
+                {proxyMsg && <span className="text-sm text-green-400">{proxyMsg}</span>}
+                {proxyError && <span className="text-sm text-destructive">{proxyError}</span>}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">加载中…</p>
           )}
         </CardContent>
       </Card>

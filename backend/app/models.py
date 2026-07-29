@@ -167,6 +167,18 @@ class AppSettings(Base):
     kb_mcp_host: Mapped[str] = mapped_column(String(128), default="127.0.0.1")
     kb_mcp_port: Mapped[int] = mapped_column(Integer, default=8765)
     kb_mcp_token: Mapped[str] = mapped_column(String(256), default="")
+    # PoC 代理池总开关
+    poc_proxy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PocProxy(Base):
+    __tablename__ = "poc_proxies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
@@ -287,6 +299,10 @@ def _migrate_app_settings() -> None:
             conn.execute(text("ALTER TABLE app_settings ADD COLUMN kb_mcp_port INTEGER DEFAULT 8765"))
         if "kb_mcp_token" not in names:
             conn.execute(text("ALTER TABLE app_settings ADD COLUMN kb_mcp_token VARCHAR(256) DEFAULT ''"))
+        if "poc_proxy_enabled" not in names:
+            conn.execute(
+                text("ALTER TABLE app_settings ADD COLUMN poc_proxy_enabled BOOLEAN DEFAULT 0")
+            )
         conn.commit()
 
 

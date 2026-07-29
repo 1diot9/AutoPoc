@@ -191,6 +191,20 @@ export type AppSettings = {
   kb_mcp_host: string
   kb_mcp_port: number
   kb_mcp_token: string
+  poc_proxy_enabled: boolean
+}
+
+export type PocProxy = {
+  id: number
+  name: string
+  url: string
+  enabled: boolean
+  created_at: string | null
+}
+
+export type PocProxyBatchResult = {
+  created: PocProxy[]
+  errors: { line: number; message: string }[]
 }
 
 export type KbMcpStatus = {
@@ -460,6 +474,29 @@ export const api = {
     request<AppSettings>('/api/system/settings', {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+  listProxies: () => request<PocProxy[]>('/api/system/proxies'),
+  createProxy: (body: { name: string; url: string; enabled?: boolean }) =>
+    request<PocProxy>('/api/system/proxies', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createProxiesBatch: (body: { text: string; enabled?: boolean }) =>
+    request<PocProxyBatchResult>('/api/system/proxies/batch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateProxy: (
+    id: number,
+    body: Partial<{ name: string; url: string; enabled: boolean }>,
+  ) =>
+    request<PocProxy>(`/api/system/proxies/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteProxy: (id: number) =>
+    request<{ ok: boolean }>(`/api/system/proxies/${id}`, {
+      method: 'DELETE',
     }),
   getKbMcpStatus: () => request<KbMcpStatus>('/api/system/kb-mcp'),
   startKbMcp: (body?: { host?: string; port?: number; token?: string }) =>

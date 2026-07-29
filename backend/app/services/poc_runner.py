@@ -331,9 +331,24 @@ def iter_poc_events(
     extra_args: list[str] | None = None,
     timeout: int | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """执行 PoC 并以事件流产出输出（start / stdout / stderr / done / error）。"""
+    """执行 PoC 并以事件流产出输出（start / stdout / stderr / done / error）。
+
+    启用代理池时：若判定为代理网络不可达，最多再重试 MAX_PROXY_RETRIES 次并换代理；
+    仍失败则明确返回「代理网络不可达」。
+    """
     import queue
     import threading
+
+    from ..models import SessionLocal
+    from .proxy_pool import (
+        MAX_PROXY_RETRIES,
+        is_proxy_unreachable_failure,
+        pick_proxy,
+        poc_proxy_active,
+        proxy_env_for,
+        proxy_unreachable_message,
+        redact_proxy_url,
+    )
 
     try:
         root, rel, command = prepare_poc_command(poc_root, script, args, extra_args)
@@ -342,92 +357,233 @@ def iter_poc_events(
         return
 
     timeout_s = timeout if timeout is not None else settings.poc_run_timeout
-    started = time.monotonic()
+    overall_started = time.monotonic()
     max_len = 200_000
     total_out = 0
 
-    yield {"type": "start", "script": rel, "command": command}
+    tried_proxies: set[str] = set()
+    proxy_enabled = False
+    try:
+        with SessionLocal() as db:
+            proxy_enabled = poc_proxy_active(db)
+    except Exception:  # noqa: BLE001
+        proxy_enabled = False
 
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-    proc = subprocess.Popen(
-        command,
-        cwd=str(root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        start_new_session=True,
-        env=env,
-    )
+    max_attempts = (1 + MAX_PROXY_RETRIES) if proxy_enabled else 1
+    last_proxy_label: str | None = None
+    last_exit: int | None = None
+    last_timed_out = False
+    attempt_stdout = ""
+    attempt_stderr = ""
 
-    q: queue.Queue[tuple[str, str | None]] = queue.Queue()
+    for attempt in range(1, max_attempts + 1):
+        proxy_url: str | None = None
+        proxy_label: str | None = None
+        if proxy_enabled:
+            try:
+                with SessionLocal() as db:
+                    proxy_url = pick_proxy(db, exclude=tried_proxies)
+                if proxy_url:
+                    tried_proxies.add(proxy_url)
+                    proxy_label = redact_proxy_url(proxy_url)
+                    last_proxy_label = proxy_label
+            except Exception:  # noqa: BLE001
+                proxy_url = None
+                proxy_label = None
 
-    def _reader(stream: Any, kind: str) -> None:
-        try:
-            while True:
-                line = stream.readline()
-                if line == "":
-                    break
-                q.put((kind, line))
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            q.put((kind, None))
+        start_ev: dict[str, Any] = {
+            "type": "start",
+            "script": rel,
+            "command": command,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+        }
+        if proxy_label:
+            start_ev["proxy"] = proxy_label
+        yield start_ev
 
-    assert proc.stdout is not None and proc.stderr is not None
-    threading.Thread(target=_reader, args=(proc.stdout, "stdout"), daemon=True).start()
-    threading.Thread(target=_reader, args=(proc.stderr, "stderr"), daemon=True).start()
-
-    ended = {"stdout": False, "stderr": False}
-    timed_out = False
-
-    while not (ended["stdout"] and ended["stderr"]):
-        if not timed_out and (time.monotonic() - started) > timeout_s:
-            timed_out = True
-            _kill_process_tree(proc)
+        if attempt > 1 and proxy_label:
             yield {
                 "type": "stderr",
-                "text": f"[超时] 执行超过 {timeout_s}s，已终止进程\n",
+                "text": (
+                    f"[代理] 切换代理重试 ({attempt - 1}/{MAX_PROXY_RETRIES})："
+                    f"{proxy_label}\n"
+                ),
             }
 
-        try:
-            kind, data = q.get(timeout=0.15)
-        except queue.Empty:
-            if proc.poll() is not None and q.empty():
-                # 进程已退出且队列暂时空，再等一小会儿读线程收尾
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        if proxy_url:
+            env.update(proxy_env_for(proxy_url, env))
+
+        attempt_started = time.monotonic()
+        attempt_stdout_parts: list[str] = []
+        attempt_stderr_parts: list[str] = []
+
+        proc = subprocess.Popen(
+            command,
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            start_new_session=True,
+            env=env,
+        )
+
+        q: queue.Queue[tuple[str, str | None]] = queue.Queue()
+
+        def _reader(stream: Any, kind: str) -> None:
+            try:
+                while True:
+                    line = stream.readline()
+                    if line == "":
+                        break
+                    q.put((kind, line))
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                q.put((kind, None))
+
+        assert proc.stdout is not None and proc.stderr is not None
+        threading.Thread(target=_reader, args=(proc.stdout, "stdout"), daemon=True).start()
+        threading.Thread(target=_reader, args=(proc.stderr, "stderr"), daemon=True).start()
+
+        ended = {"stdout": False, "stderr": False}
+        timed_out = False
+
+        while not (ended["stdout"] and ended["stderr"]):
+            if not timed_out and (time.monotonic() - attempt_started) > timeout_s:
+                timed_out = True
+                _kill_process_tree(proc)
+                msg = f"[超时] 执行超过 {timeout_s}s，已终止进程\n"
+                attempt_stderr_parts.append(msg)
+                if total_out < max_len:
+                    yield {"type": "stderr", "text": msg}
+                    total_out += len(msg)
+
+            try:
+                kind, data = q.get(timeout=0.15)
+            except queue.Empty:
+                if proc.poll() is not None and q.empty():
+                    continue
                 continue
+
+            if data is None:
+                ended[kind] = True
+                continue
+
+            if kind == "stdout":
+                attempt_stdout_parts.append(data)
+            else:
+                attempt_stderr_parts.append(data)
+
+            if total_out >= max_len:
+                continue
+            chunk = data
+            if total_out + len(chunk) > max_len:
+                chunk = chunk[: max_len - total_out] + "\n…(output truncated)\n"
+            total_out += len(chunk)
+            yield {"type": kind, "text": chunk}
+
+        exit_code = proc.poll()
+        if exit_code is None:
+            try:
+                exit_code = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                _kill_process_tree(proc)
+                exit_code = proc.poll()
+
+        attempt_stdout = "".join(attempt_stdout_parts)
+        attempt_stderr = "".join(attempt_stderr_parts)
+        last_exit = exit_code
+        last_timed_out = timed_out
+
+        success = exit_code == 0 and not timed_out
+        if success:
+            duration_ms = int((time.monotonic() - overall_started) * 1000)
+            yield {
+                "type": "done",
+                "script": rel,
+                "command": command,
+                "exit_code": exit_code,
+                "duration_ms": duration_ms,
+                "timed_out": False,
+                "proxy": proxy_label,
+                "proxy_unreachable": False,
+                "attempt": attempt,
+            }
+            return
+
+        should_retry = (
+            proxy_enabled
+            and attempt < max_attempts
+            and is_proxy_unreachable_failure(
+                attempt_stdout,
+                attempt_stderr,
+                timed_out=timed_out,
+                exit_code=exit_code,
+                used_proxy=bool(proxy_url),
+            )
+        )
+        if should_retry:
+            yield {
+                "type": "stderr",
+                "text": (
+                    f"[代理] {proxy_label or '当前代理'} 疑似不可达"
+                    f"（exit={exit_code}{'，超时' if timed_out else ''}），"
+                    f"准备重试…\n"
+                ),
+            }
             continue
 
-        if data is None:
-            ended[kind] = True
-            continue
+        # 非代理问题，或已用尽重试
+        proxy_unreachable = False
+        if proxy_enabled and is_proxy_unreachable_failure(
+            attempt_stdout,
+            attempt_stderr,
+            timed_out=timed_out,
+            exit_code=exit_code,
+            used_proxy=bool(proxy_url) or bool(tried_proxies),
+        ):
+            proxy_unreachable = True
+            msg = proxy_unreachable_message(
+                attempts=attempt,
+                last_proxy_label=last_proxy_label,
+            )
+            yield {"type": "stderr", "text": msg}
 
-        if total_out >= max_len:
-            continue
-        chunk = data
-        if total_out + len(chunk) > max_len:
-            chunk = chunk[: max_len - total_out] + "\n…(output truncated)\n"
-        total_out += len(chunk)
-        yield {"type": kind, "text": chunk}
+        duration_ms = int((time.monotonic() - overall_started) * 1000)
+        yield {
+            "type": "done",
+            "script": rel,
+            "command": command,
+            "exit_code": exit_code if exit_code is not None else 1,
+            "duration_ms": duration_ms,
+            "timed_out": timed_out,
+            "proxy": proxy_label,
+            "proxy_unreachable": proxy_unreachable,
+            "attempt": attempt,
+        }
+        return
 
-    exit_code = proc.poll()
-    if exit_code is None:
-        try:
-            exit_code = proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            _kill_process_tree(proc)
-            exit_code = proc.poll()
-
-    duration_ms = int((time.monotonic() - started) * 1000)
+    # 理论上不会走到这里；兜底
+    msg = proxy_unreachable_message(
+        attempts=max_attempts,
+        last_proxy_label=last_proxy_label,
+    )
+    yield {"type": "stderr", "text": msg}
     yield {
         "type": "done",
         "script": rel,
         "command": command,
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "timed_out": timed_out,
+        "exit_code": last_exit if last_exit is not None else 1,
+        "duration_ms": int((time.monotonic() - overall_started) * 1000),
+        "timed_out": last_timed_out,
+        "proxy": last_proxy_label,
+        "proxy_unreachable": True,
+        "attempt": max_attempts,
     }
 
 
@@ -449,12 +605,19 @@ def run_poc_script(
         "exit_code": None,
         "duration_ms": 0,
         "timed_out": False,
+        "proxy": None,
+        "proxy_unreachable": False,
+        "attempt": 1,
     }
     for ev in iter_poc_events(poc_root, script, args, extra_args, timeout):
         kind = ev.get("type")
         if kind == "start":
             result["script"] = ev["script"]
             result["command"] = ev["command"]
+            if ev.get("proxy"):
+                result["proxy"] = ev["proxy"]
+            if ev.get("attempt") is not None:
+                result["attempt"] = ev["attempt"]
         elif kind == "stdout":
             stdout_parts.append(ev.get("text") or "")
         elif kind == "stderr":
@@ -467,6 +630,9 @@ def run_poc_script(
                     "exit_code": ev["exit_code"],
                     "duration_ms": ev["duration_ms"],
                     "timed_out": ev["timed_out"],
+                    "proxy": ev.get("proxy"),
+                    "proxy_unreachable": bool(ev.get("proxy_unreachable")),
+                    "attempt": ev.get("attempt") or result["attempt"],
                 }
             )
         elif kind == "error":

@@ -2,17 +2,24 @@ import psutil
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ..models import AppSettings, get_db
+from ..models import AppSettings, PocProxy, get_db
 from ..schemas import (
     HostStatsOut,
     KbMcpStartRequest,
     KbMcpStatusOut,
+    PocProxyBatchCreate,
+    PocProxyBatchError,
+    PocProxyBatchOut,
+    PocProxyCreate,
+    PocProxyOut,
+    PocProxyUpdate,
     SettingsOut,
     SettingsUpdate,
 )
 from ..services.docker_service import docker_service
 from ..services.kb_mcp_manager import kb_mcp_manager
 from ..services.pipeline import pipeline_manager
+from ..services.proxy_pool import parse_proxy_lines, validate_proxy_url
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -75,6 +82,86 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return SettingsOut.model_validate(row)
+
+
+@router.get("/proxies", response_model=list[PocProxyOut])
+def list_proxies(db: Session = Depends(get_db)):
+    rows = db.query(PocProxy).order_by(PocProxy.id.asc()).all()
+    return [PocProxyOut.model_validate(r) for r in rows]
+
+
+@router.post("/proxies", response_model=PocProxyOut)
+def create_proxy(body: PocProxyCreate, db: Session = Depends(get_db)):
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(400, "名称不能为空")
+    try:
+        url = validate_proxy_url(body.url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    row = PocProxy(name=name, url=url, enabled=bool(body.enabled))
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return PocProxyOut.model_validate(row)
+
+
+@router.post("/proxies/batch", response_model=PocProxyBatchOut)
+def create_proxies_batch(body: PocProxyBatchCreate, db: Session = Depends(get_db)):
+    parsed, parse_errors = parse_proxy_lines(body.text)
+    if not parsed and not parse_errors:
+        raise HTTPException(400, "没有可添加的代理（空行已忽略）")
+    if not parsed and parse_errors:
+        return PocProxyBatchOut(
+            created=[],
+            errors=[PocProxyBatchError(line=ln, message=msg) for ln, msg in parse_errors],
+        )
+
+    created_rows: list[PocProxy] = []
+    for name, url in parsed:
+        row = PocProxy(name=name, url=url, enabled=bool(body.enabled))
+        db.add(row)
+        created_rows.append(row)
+    db.commit()
+    for row in created_rows:
+        db.refresh(row)
+    return PocProxyBatchOut(
+        created=[PocProxyOut.model_validate(r) for r in created_rows],
+        errors=[PocProxyBatchError(line=ln, message=msg) for ln, msg in parse_errors],
+    )
+
+
+@router.put("/proxies/{proxy_id}", response_model=PocProxyOut)
+def update_proxy(proxy_id: int, body: PocProxyUpdate, db: Session = Depends(get_db)):
+    row = db.query(PocProxy).filter(PocProxy.id == proxy_id).first()
+    if row is None:
+        raise HTTPException(404, "代理不存在")
+    data = body.model_dump(exclude_unset=True)
+    if "name" in data:
+        name = (data["name"] or "").strip()
+        if not name:
+            raise HTTPException(400, "名称不能为空")
+        data["name"] = name
+    if "url" in data:
+        try:
+            data["url"] = validate_proxy_url(data["url"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    for k, v in data.items():
+        setattr(row, k, v)
+    db.commit()
+    db.refresh(row)
+    return PocProxyOut.model_validate(row)
+
+
+@router.delete("/proxies/{proxy_id}")
+def delete_proxy(proxy_id: int, db: Session = Depends(get_db)):
+    row = db.query(PocProxy).filter(PocProxy.id == proxy_id).first()
+    if row is None:
+        raise HTTPException(404, "代理不存在")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/kb-mcp", response_model=KbMcpStatusOut)
