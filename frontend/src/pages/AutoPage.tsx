@@ -70,11 +70,14 @@ export default function AutoPage() {
   const pendingCount = vulns.filter((v) => v.status !== 'completed').length
   const completedEntries = useMemo(() => {
     const map = auto?.summary?.completed || {}
-    return Object.entries(map).map(([identifier, flags]) => ({
-      identifier,
-      docker: Boolean(flags?.docker),
-      poc: Boolean(flags?.poc),
-    }))
+    // summary 按插入顺序存（旧→新），展示时倒序，最新在顶部
+    return Object.entries(map)
+      .map(([identifier, flags]) => ({
+        identifier,
+        docker: Boolean(flags?.docker),
+        poc: Boolean(flags?.poc),
+      }))
+      .reverse()
   }, [auto?.summary?.completed])
   const dockerDone = completedEntries.filter((e) => e.docker).length
   const pocDone = completedEntries.filter((e) => e.poc).length
