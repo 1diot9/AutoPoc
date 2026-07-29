@@ -36,7 +36,9 @@ class DiscoverMixin:
             job.error = None
             db.commit()
             mode_label = "爬虫" if job.mode == "crawler" else "自然语言"
-            live_log.append(job_id, f"进入 discover 阶段（{mode_label}）", source="pipeline")
+            live_log.append(
+                job_id, f"进入 discover 阶段（{mode_label}）", source="pipeline", level="INFO"
+            )
 
         ok = self._phase_discover(job_id, resume=resume, instruction=instruction)
         if not ok:
@@ -56,6 +58,7 @@ class DiscoverMixin:
                 f"discover 完成，已建档 {vuln_count} 条漏洞"
                 "（可在漏洞目录启动全局自动模式，或手动触发 docker / poc）",
                 source="pipeline",
+                level="INFO",
             )
 
     def _phase_discover(
@@ -148,6 +151,7 @@ class DiscoverMixin:
                 job.id,
                 f"保留已入库 {len(known)} 条漏洞，爬虫仅追加新 CVE",
                 source="pipeline",
+                level="INFO",
             )
         log = paths.phase_log_path(work, "discover", 0)
         run = self._create_phase_run(
@@ -168,7 +172,7 @@ class DiscoverMixin:
         except Exception as exc:  # noqa: BLE001
             job.status = "failed"
             job.error = f"crawler failed: {exc}"
-            live_log.append(job.id, job.error, source="crawler")
+            live_log.append(job.id, job.error, source="crawler", level="ERROR")
             self._finish_phase_run(
                 db,
                 run,
@@ -201,6 +205,7 @@ class DiscoverMixin:
                 job.id,
                 "请求接续但无可用 Codex session，改为全新检索",
                 source="pipeline",
+                level="WARNING",
             )
             use_resume = False
 
@@ -212,6 +217,7 @@ class DiscoverMixin:
             f"开始 discover 阶段（{mode_label}）"
             + (f" session={session_id}" if session_id else ""),
             source="pipeline",
+            level="INFO",
         )
 
         work = paths.discover_dir(job.id)
@@ -222,6 +228,7 @@ class DiscoverMixin:
                 f"已写入 known_vulnerabilities.json（本任务 {len(known)} 条；"
                 "全库已知 CVE 见 known_cves），重跑仅追加新 CVE",
                 source="pipeline",
+                level="INFO",
             )
 
         log = paths.phase_log_path(work, "discover", 0)
@@ -267,7 +274,7 @@ class DiscoverMixin:
             msg = f"接续 Codex discover session={session_id}"
             if (instruction or "").strip():
                 msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
-            live_log.append(job.id, msg, source="codex")
+            live_log.append(job.id, msg, source="codex", level="INFO")
         else:
             prompt = (
                 load_prompt("discover_nl.md")
@@ -275,7 +282,9 @@ class DiscoverMixin:
                 "(JSON already on disk; do not expect it inline).\n"
                 + known_hint
             )
-            live_log.append(job.id, "启动 Codex 自然语言漏洞检索…", source="codex")
+            live_log.append(
+                job.id, "启动 Codex 自然语言漏洞检索…", source="codex", level="INFO"
+            )
 
         conclude_prompt = (
             load_prompt("discover_conclude.md")
@@ -356,6 +365,7 @@ class DiscoverMixin:
                 job.id,
                 "未发现新漏洞；已入库记录保持不变",
                 source="pipeline",
+                level="INFO",
             )
             self._finish_phase_run(
                 db,
@@ -440,6 +450,7 @@ class DiscoverMixin:
             + (f"，按 CVE 跳过 {skipped} 条" if skipped else "")
             + f"（本任务合计 {job_total} 条）",
             source="pipeline",
+            level="INFO",
         )
         self._finish_phase_run(
             db,

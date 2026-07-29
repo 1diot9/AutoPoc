@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 import threading
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -23,6 +25,33 @@ def _ts() -> str:
     return datetime.now(_CST).strftime("%H:%M:%S")
 
 
+def _level_to_int(level: str) -> int:
+    """把 DEBUG/INFO/WARNING/ERROR 等级名字转成 logging 级别数值。"""
+    try:
+        return int(getattr(logging, level.upper()))
+    except (AttributeError, ValueError, TypeError):
+        return logging.INFO
+
+
+class _RawMessageFormatter(logging.Formatter):
+    """只输出日志消息本身；结构化 JSON 由调用方构造。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return record.getMessage()
+
+
+def _setup_live_logger() -> logging.Logger:
+    """初始化一条独立的结构化 logger，输出到 stderr，避免与 uvicorn 日志互相污染。"""
+    logger = logging.getLogger("autopoc.live_log")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(_RawMessageFormatter())
+        logger.addHandler(handler)
+    return logger
+
+
 class LiveLogService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -33,8 +62,19 @@ class LiveLogService:
             with path.open("a", encoding="utf-8") as f:
                 f.write(line)
 
-    def _write_event(self, path: Path, ev: dict[str, Any]) -> dict[str, Any]:
-        payload = {"ts": _ts(), **ev}
+    def _write_event(
+        self,
+        path: Path,
+        ev: dict[str, Any],
+        level: str = "INFO",
+        job_id: int | None = None,
+        vuln_id: int | None = None,
+    ) -> dict[str, Any]:
+        payload = {"ts": _ts(), "level": level, **ev}
+        if job_id is not None:
+            payload.setdefault("job_id", job_id)
+        if vuln_id is not None:
+            payload.setdefault("vuln_id", vuln_id)
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         self._write_line(path, line)
         return payload
@@ -67,38 +107,74 @@ class LiveLogService:
                 events.append(obj)
         return events, new_offset
 
-    def append(self, job_id: int, message: str, source: str = "system") -> None:
+    def append(
+        self, job_id: int, message: str, source: str = "system", level: str = "INFO"
+    ) -> None:
         text = message.rstrip()
         line = f"[{_ts()}] [{source}] {text}\n"
         self._write_line(job_live_log_path(job_id), line)
         self._write_event(
             job_live_events_path(job_id),
             {"kind": "system", "text": text, "source": source},
+            level=level,
+            job_id=job_id,
         )
+        self._structured_log(level, source, text, job_id=job_id)
 
-    def append_event(self, job_id: int, ev: dict[str, Any]) -> None:
-        self._write_event(job_live_events_path(job_id), ev)
+    def append_event(
+        self, job_id: int, ev: dict[str, Any], level: str = "INFO"
+    ) -> None:
+        self._write_event(job_live_events_path(job_id), ev, level=level, job_id=job_id)
+        self._structured_log_event(level, ev, job_id=job_id)
 
     def read_from(self, job_id: int, offset: int) -> tuple[str, int]:
         return self._read_from(job_live_log_path(job_id), offset)
 
-    def read_events_from(self, job_id: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    def read_events_from(
+        self, job_id: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
         return self._read_events(job_live_events_path(job_id), offset)
 
     def tail(self, job_id: int, max_bytes: int = 65536) -> str:
         return self._tail(job_live_log_path(job_id), max_bytes)
 
-    def append_vuln(self, job_id: int, vuln_id: int, message: str, source: str = "system") -> None:
+    def append_vuln(
+        self,
+        job_id: int,
+        vuln_id: int,
+        message: str,
+        source: str = "system",
+        level: str = "INFO",
+    ) -> None:
         text = message.rstrip()
         line = f"[{_ts()}] [{source}] {text}\n"
         self._write_line(vuln_live_log_path(job_id, vuln_id), line)
         self._write_event(
             vuln_live_events_path(job_id, vuln_id),
             {"kind": "system", "text": text, "source": source},
+            level=level,
+            job_id=job_id,
+            vuln_id=vuln_id,
         )
+        self._structured_log(level, source, text, job_id=job_id, vuln_id=vuln_id)
 
-    def append_vuln_event(self, job_id: int, vuln_id: int, ev: dict[str, Any]) -> None:
-        self._write_event(vuln_live_events_path(job_id, vuln_id), ev)
+    def append_vuln_event(
+        self,
+        job_id: int,
+        vuln_id: int,
+        ev: dict[str, Any],
+        level: str | None = None,
+    ) -> None:
+        if level is None:
+            level = "ERROR" if ev.get("kind") == "error" else "INFO"
+        self._write_event(
+            vuln_live_events_path(job_id, vuln_id),
+            ev,
+            level=level,
+            job_id=job_id,
+            vuln_id=vuln_id,
+        )
+        self._structured_log_event(level, ev, job_id=job_id, vuln_id=vuln_id)
 
     def read_vuln_from(self, job_id: int, vuln_id: int, offset: int) -> tuple[str, int]:
         return self._read_from(vuln_live_log_path(job_id, vuln_id), offset)
@@ -111,7 +187,9 @@ class LiveLogService:
     def tail_vuln(self, job_id: int, vuln_id: int, max_bytes: int = 65536) -> str:
         return self._tail(vuln_live_log_path(job_id, vuln_id), max_bytes)
 
-    def append_auto(self, message: str, source: str = "system") -> None:
+    def append_auto(
+        self, message: str, source: str = "system", level: str = "INFO"
+    ) -> None:
         """全局自动模式日志（跨任务）。"""
         text = message.rstrip()
         line = f"[{_ts()}] [{source}] {text}\n"
@@ -119,6 +197,59 @@ class LiveLogService:
         self._write_event(
             auto_live_events_path(),
             {"kind": "system", "text": text, "source": source},
+            level=level,
+        )
+        self._structured_log(level, source, text)
+
+    def _structured_log(
+        self,
+        level: str,
+        source: str,
+        message: str,
+        job_id: int | None = None,
+        vuln_id: int | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """通过 Python logging 输出一条结构化日志，包含 level 与相关性字段。"""
+        payload: dict[str, Any] = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "level": level,
+            "source": source,
+            "message": message,
+        }
+        if job_id is not None:
+            payload["job_id"] = job_id
+        if vuln_id is not None:
+            payload["vuln_id"] = vuln_id
+        if extra:
+            payload.update(extra)
+        try:
+            _logger.log(_level_to_int(level), json.dumps(payload, ensure_ascii=False))
+        except Exception:
+            # 结构化日志不应阻塞主事件流
+            pass
+
+    def _structured_log_event(
+        self,
+        level: str,
+        ev: dict[str, Any],
+        job_id: int | None = None,
+        vuln_id: int | None = None,
+    ) -> None:
+        """把事件字典转成结构化日志，避免在 stderr 输出里混入大段 command output。"""
+        message = ev.get("text") or ev.get("command") or ev.get("kind") or ""
+        extra = {
+            k: v
+            for k, v in ev.items()
+            if k not in ("text", "source") and v is not None
+        }
+        self._structured_log(
+            level,
+            ev.get("source", "pipeline"),
+            message,
+            job_id=job_id,
+            vuln_id=vuln_id,
+            extra=extra,
         )
 
     def read_auto_from(self, offset: int) -> tuple[str, int]:
@@ -233,4 +364,5 @@ def simplify_codex_event(raw: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+_logger = _setup_live_logger()
 live_log = LiveLogService()

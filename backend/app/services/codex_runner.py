@@ -376,12 +376,16 @@ class CodexRunner:
         if vuln_id is not None and job_id is not None:
 
             def on_event(ev: dict[str, Any]) -> None:
-                live_log.append_vuln_event(job_id, vuln_id, {**ev, "phase_label": stream_label})
+                level = "ERROR" if ev.get("kind") == "error" else "DEBUG"
+                live_log.append_vuln_event(
+                    job_id, vuln_id, {**ev, "phase_label": stream_label}, level=level
+                )
 
         elif job_id is not None:
 
             def on_event(ev: dict[str, Any]) -> None:
-                live_log.append_event(job_id, {**ev, "phase_label": stream_label})
+                level = "ERROR" if ev.get("kind") == "error" else "DEBUG"
+                live_log.append_event(job_id, {**ev, "phase_label": stream_label}, level=level)
 
         result = self._execute(
             prompt,

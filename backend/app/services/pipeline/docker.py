@@ -56,6 +56,7 @@ class DockerMixin:
                     vuln.id,
                     "请求接续但无可用 Codex session，改为全新构建",
                     source="pipeline",
+                    level="WARNING",
                 )
                 use_resume = False
 
@@ -71,6 +72,7 @@ class DockerMixin:
                 f"开始 docker 阶段（{mode_label}）"
                 + (f" session={session_id}" if session_id else ""),
                 source="pipeline",
+                level="INFO",
             )
 
             work = paths.docker_dir(vuln.job_id, vuln.id)
@@ -133,6 +135,7 @@ class DockerMixin:
                     vuln.id,
                     msg,
                     source="codex",
+                    level="INFO",
                 )
             else:
                 prompt = (
@@ -141,7 +144,11 @@ class DockerMixin:
                     "(JSON already on disk; do not expect them inline).\n"
                 )
                 live_log.append_vuln(
-                    vuln.job_id, vuln.id, "启动 Codex 构建 Docker", source="codex"
+                    vuln.job_id,
+                    vuln.id,
+                    "启动 Codex 构建 Docker",
+                    source="codex",
+                    level="INFO",
                 )
 
             conclude_prompt = load_prompt("docker_conclude.md") + "\n"

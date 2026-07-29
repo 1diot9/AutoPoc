@@ -104,12 +104,19 @@ class AutoMixin:
             "items": entries[offset : offset + limit],
         }
 
-    def _auto_log(self, message: str, *, job_id: int | None = None, vuln_id: int | None = None) -> None:
-        live_log.append_auto(message, source="pipeline")
+    def _auto_log(
+        self,
+        message: str,
+        *,
+        job_id: int | None = None,
+        vuln_id: int | None = None,
+        level: str = "INFO",
+    ) -> None:
+        live_log.append_auto(message, source="pipeline", level=level)
         if job_id is not None and vuln_id is not None:
-            live_log.append_vuln(job_id, vuln_id, message, source="pipeline")
+            live_log.append_vuln(job_id, vuln_id, message, source="pipeline", level=level)
         elif job_id is not None:
-            live_log.append(job_id, message, source="pipeline")
+            live_log.append(job_id, message, source="pipeline", level=level)
 
     def _vuln_container_running(self, vuln: Vulnerability) -> bool:
         env = vuln.docker_env
@@ -156,6 +163,7 @@ class AutoMixin:
                     f"停止容器失败 {ident}: {exc}",
                     job_id=job_id,
                     vuln_id=vuln_id,
+                    level="ERROR",
                 )
                 return {
                     "vuln_id": vuln_id,
@@ -215,6 +223,7 @@ class AutoMixin:
                 f"{identifier} {phase} 失败，准备接续 ({resume_idx + 1}/{max_resumes})",
                 job_id=job_id,
                 vuln_id=vuln_id,
+                level="WARNING",
             )
 
         return False, attempts
@@ -278,7 +287,9 @@ class AutoMixin:
             if vuln.status == "completed":
                 mark(identifier, docker=True, poc=True)
                 persist_current()
-                self._auto_log(f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id)
+                self._auto_log(
+                    f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id, level="DEBUG"
+                )
                 return True
             docker_ok = self._vuln_container_running(vuln) or vuln.status == "docker_ready"
 
@@ -454,7 +465,7 @@ class AutoMixin:
                     try:
                         ok = fut.result()
                     except Exception as exc:  # noqa: BLE001
-                        self._auto_log(f"并行任务异常：{exc}")
+                        self._auto_log(f"并行任务异常：{exc}", level="ERROR")
                         ok = True
                     if not ok:
                         aborted = True
@@ -468,11 +479,13 @@ class AutoMixin:
                     aborted = True
                     if futures:
                         if not stop_wind_down_logged:
-                            self._auto_log("已按请求停止，等待在途任务收尾…")
+                            self._auto_log(
+                                "已按请求停止，等待在途任务收尾…", level="WARNING"
+                            )
                             stop_wind_down_logged = True
                         wait(futures, return_when=FIRST_COMPLETED)
                         continue
-                    self._auto_log("已按请求停止，剩余漏洞未处理")
+                    self._auto_log("已按请求停止，剩余漏洞未处理", level="WARNING")
                     break
 
                 concurrency = self._auto_concurrency()
@@ -551,6 +564,7 @@ class AutoMixin:
             f"收到停止请求，正在中止当前任务"
             + (f"（已终止 {killed} 个 Codex 进程）" if killed else ""),
             source="system",
+            level="WARNING",
         )
         return True
 
