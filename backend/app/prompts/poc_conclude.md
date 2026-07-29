@@ -8,7 +8,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 3. Do **not** launch new exploitation attempts, rebuild the lab, or start open-ended research.
 4. You may make minimal one-shot edits so that `result.json` / report paths are consistent with files on disk.
 5. Language check (minimal edits only): if `../report.md` or PoC `-h`/`--help`/comments are still English, convert them to Chinese before writing `result.json`.
-6. PoC language check: the deliverable PoC must be a **generic Python (`.py`) verification script** (CLI target args; not container-lab-only). If only a non-Python or lab-hardcoded script exists but exploit steps are already clear, do a minimal rewrite from confirmed facts (no new research); otherwise leave as-is and reflect honesty in `result.json` / notes.
+6. PoC language check: the deliverable PoC must be a **generic Python (`.py`) verification script** (CLI target args; not container-lab-only). If only a non-Python or lab-hardcoded script exists but exploit steps are already clear, do a minimal rewrite from confirmed facts (no new research); otherwise leave as-is and reflect honesty in `result.json` / notes. Also check filename: rename to `cve_{year}_{number}.py` (CVE known) or `{component}_{description}.py` (no CVE) if current name is a generic `exploit.py` / `poc.py` / etc.
 7. If exploit logic is already clear in PoC/report but `../exp/` lacks a paired `.go`+`.yml` under `{app}/`, add a best-effort Enten module from confirmed facts only (no new research). Spec: `templates/enten-format.md`. For code-execution vulns, include a base64 bytecode/payload attack when the confirmed path supports it; do not invent unsupported loaders.
 
 ## result.json schema

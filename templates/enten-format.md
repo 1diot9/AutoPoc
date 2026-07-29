@@ -31,11 +31,17 @@ Exp **不是** PoC 的 Go 翻译。应在已确认利用链上做更深一层的
 
 ```
 exp/
-└── {组件名}/          # 如 activemq、ecology9
-    ├── app.go         # 可选，定义 const AppName
-    ├── xxx.go         # 执行逻辑（Info / Attacks / Execute + init）
-    └── xxx.yml        # 前端渲染配置（与 Go 镜像）
+└── {组件名}/              # 如 activemq、ecology9、n8n
+    ├── app.go             # 可选，定义 const AppName
+    ├── {模块名}.go        # 执行逻辑（Info / Attacks / Execute + init）
+    └── {模块名}.yml       # 前端渲染配置（与 Go 镜像，文件名完全一致）
 ```
+
+**模块文件命名规则（`.go` 与 `.yml` 文件名完全相同）：**
+- 有 CVE 编号：`cve_{年}_{编号}.go`，全小写下划线（如 `cve_2023_46604.go`）
+- 无 CVE 编号：`{漏洞功能描述}.go`（如 `python_sandbox_escape.go`、`form_ssti_rce.go`）
+- 与 PoC 主入口文件名主干对齐（`cve_2023_46604.py` ↔ `cve_2023_46604.go`）
+- **禁止**平铺于 `exp/` 根目录，必须有组件子目录
 
 打包下载时 zip 内同样为 `{组件名}/xxx.go` + `xxx.yml`，可直接落到 Enten 的 `modules/exps/`。兼容旧平铺文件（`exp/*.go`）；下载时仍会包进 `{组件名}/`。
 

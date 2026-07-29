@@ -46,10 +46,17 @@
 
 ```
 poc/
-  README.md          # 用法、目标参数、依赖（中文）
-  exploit.py         # 主入口必须是 Python（也可用 poc.py 等命名；-help 与注释用中文）
-  payload.bin        # 可选载荷文件
+  README.md              # 用法、目标参数、依赖（中文）
+  {cve_id}.py            # 有 CVE 时：cve_{年}_{编号}.py，如 cve_2023_46604.py
+  {组件名}_{描述}.py     # 无 CVE 时：如 activemq_jolokia_rce.py
+  payload.bin            # 可选载荷文件
 ```
+
+**PoC 主入口命名规则：**
+- 有 CVE 编号：`cve_{年}_{编号}.py`，全小写下划线（如 `cve_2023_46604.py`）
+- 无 CVE 编号：`{组件名}_{漏洞功能描述}.py`（如 `activemq_jolokia_rce.py`、`ghostcat.py`）
+- **禁止** 通用无区分名：不得用 `exploit.py` / `poc.py` / `xxe_poc.py` / `poc_cve_xxx.py` / `cve_xxx_poc.py` 等
+- 一个漏洞只有一个主入口 `.py`；辅助文件（payload、helper）可自由命名
 
 约束：
 
@@ -60,6 +67,12 @@ poc/
 - `README.md` 至少包含：参数说明、前置条件、一条可执行示例（中文说明，形如 `python exploit.py -u http://TARGET:PORT ...`）。
 
 ## nuclei/*.yaml
+
+**Nuclei 文件命名规则：**
+- 有 CVE 编号：`{组件名}-{cve-id}.yaml`，全小写连字符（如 `activemq-cve-2023-46604.yaml`）
+- 无 CVE 编号：`{组件名}-{漏洞描述}.yaml`（如 `n8n-python-sandbox-escape.yaml`）
+- 一个漏洞多个 yaml 时加语义后缀：`activemq-cve-2023-46604-detect.yaml`、`activemq-cve-2023-46604-rce.yaml`
+- **禁止** 全大写 CVE 号（`CVE-2023-46604.yaml` ❌）或无组件前缀（`ghostcat.yaml` ❌）
 
 非 HTTP 服务优先 `tcp` 或官方支持的协议段，示例（检测 OpenWire 端口开放 + 产品指纹，非完整利用）：
 
@@ -94,11 +107,17 @@ HTTP 管理台类漏洞使用 `http` 段；JDWP / Node Inspector 仅作调试，
 
 ```
 exp/
-  {组件名}/          # 与 info.app / AppName / 漏洞 component 对齐
-    app.go           # 可选，const AppName
-    cve_xxxx.go      # Info / Attacks / Execute + init
-    cve_xxxx.yml     # 与 Go 字段对齐的前端表单
+  {组件名}/              # 与 info.app / AppName / 漏洞 component 对齐
+    app.go               # 可选，const AppName
+    {模块名}.go          # Info / Attacks / Execute + init
+    {模块名}.yml         # 与 Go 字段对齐的前端表单
 ```
+
+**Enten exp 模块文件命名规则（`.go` 与 `.yml` 文件名完全相同，只差扩展名）：**
+- 有 CVE 编号：`{cve_id}.go`，全小写下划线（如 `cve_2023_46604.go`）
+- 无 CVE 编号：`{漏洞功能描述}.go`（如 `python_sandbox_escape.go`、`form_ssti_rce.go`）
+- 模块名应与 PoC 主入口名对齐（`cve_2023_46604.py` ↔ `cve_2023_46604.go`）
+- **必须有组件子目录**，禁止平铺于 `exp/` 根目录
 
 打包下载 zip 内路径为 `{组件名}/xxx.go` + `xxx.yml`（无多余 `exp/` 前缀），便于直接并入 Enten。
 

@@ -48,7 +48,7 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
 ## PoC — generic verification script (mandatory)
 - **Role**: PoC is a **generic verification script** for the vulnerability — not a lab-only / container-specific helper.
 - Use the local Docker lab (`env.json`) **only** to reproduce and self-test. The delivered script must work against **any reachable target** of the same protocol/service.
-- **PoC must be written in Python** (primary entrypoint is a `.py` file, e.g. `exploit.py` / `poc.py`).
+- **PoC must be written in Python** (primary entrypoint is a `.py` file). **Naming rule**: use `cve_{year}_{number}.py` when a CVE ID is known (e.g. `cve_2023_46604.py`); use `{component}_{description}.py` otherwise (e.g. `activemq_jolokia_rce.py`). Do **not** use generic names like `exploit.py` / `poc.py` / `xxe_poc.py`.
 - Do **not** use shell (`.sh`), Go, Java, Node.js, or other languages as the main PoC. Adapting a public non-Python PoC means **rewriting it into Python**, not wrapping a `.sh`/binary/`node` script as the deliverable.
 - Prefer stdlib + minimal deps (`requests` is fine); document any third-party deps in `README.md`.
 - Optional binary/payload files alongside the `.py` are allowed when needed.
@@ -58,15 +58,15 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
 ## Language (mandatory)
 - Write **`../report.md` entirely in Chinese** (摘要、环境、复现步骤、证据、结论等正文均为中文；CVE/组件专有名词可保留英文原文)。
 - PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
-- `poc/README.md` 用中文写清用法、**目标参数**、依赖与示例命令（示例形如 `python exploit.py -u http://TARGET:PORT ...`；可用靶场地址作示例，但说明其为示例目标）。
+- `poc/README.md` 用中文写清用法、**目标参数**、依赖与示例命令（示例形如 `python cve_2023_46604.py -u http://TARGET:PORT ...`，文件名与实际主入口一致；可用靶场地址作示例，但说明其为示例目标）。
 - Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
 
 ## Enten exp — deep exploitation (mandatory when exploitation is understood)
 - **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC is the generic verifier; exp packages stronger, composable attacks for Enten.
 - Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
 - Write **paired** files under `../exp/{app}/` where `{app}` matches `vuln.json` `component` / `info.app` / `AppName` (Enten `modules/exps/{app}/` layout):
-  - `../exp/{app}/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
-  - `../exp/{app}/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI
+   - `../exp/{app}/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`; `<module>` naming: `cve_{year}_{number}` when CVE exists (e.g. `cve_2023_46604`), else `{description}` (e.g. `python_sandbox_escape`); align with PoC filename stem
+  - `../exp/{app}/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI; same `<module>` name as the `.go` file
   - optional `../exp/{app}/app.go` with `const AppName = "..."`
 - Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName` ↔ directory name; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
 - At least: detection (`check`/`detect`) + a real deep-exploit action.
@@ -94,6 +94,7 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
 
 ## Nuclei rules
 - Valid YAML with `id` and `info`.
+- **File naming**: `{component}-{cve-id}.yaml` (all lowercase hyphen, e.g. `activemq-cve-2023-46604.yaml`); no CVE → `{component}-{description}.yaml` (e.g. `n8n-python-sandbox-escape.yaml`); multiple yamls → add suffix (`-detect`, `-rce`). Do **not** use uppercase CVE (`CVE-2023.yaml`) or component-less names.
 - Use `http`, `tcp`, `javascript`, or other matching protocol sections — do not force HTTP for non-HTTP services.
 - Prefer matchers that succeed against this lab when the issue is present.
 

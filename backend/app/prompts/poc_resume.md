@@ -11,9 +11,9 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).
 2. Produce / update:
    - `../report.md`（**全文中文**）
-   - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
-   - `../nuclei/*.yaml`
-   - `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`（Enten 一对一双文件，`{app}` = component / info.app）
+   - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）；文件名规则：有 CVE 用 `cve_{年}_{编号}.py`（如 `cve_2023_46604.py`），无 CVE 用 `{组件名}_{描述}.py`，**禁用** `exploit.py` / `poc.py` 等通用名
+   - `../nuclei/*.yaml`；命名：`{组件名}-{cve-id}.yaml`（全小写连字符，如 `activemq-cve-2023-46604.yaml`）；无 CVE 用 `{组件名}-{描述}.yaml`
+   - `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`（Enten 一对一双文件，`{app}` = component / info.app；`<module>` 命名与 PoC 文件名主干一致）
 3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
 4. Remote debugging MCPs remain available if helpful:
    - Java / JVM → `Java-debug-mcp` (JDWP via `jdwp_host_port`)
@@ -23,7 +23,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 
 ## PoC — generic verification script (mandatory)
 - PoC is a **generic verification script** (CLI target args), **not** a container-lab-only script. Lab is only for reproduce/self-test.
-- **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java/Node as the main deliverable — rewrite into Python if prior turn only had non-Python scripts.
+- **PoC must be Python** (primary entrypoint `.py`). Do not leave shell/Go/Java/Node as the main deliverable — rewrite into Python if prior turn only had non-Python scripts. Check filename: rename to `cve_{year}_{number}.py` (CVE known) or `{component}_{description}.py` (no CVE) if prior turn used a generic name like `exploit.py` / `poc.py`.
 - Prefer stdlib + minimal deps; document deps in `README.md`.
 - Do **not** hardcode lab host/ports, container names, or require `docker exec` / in-container paths. If a prior PoC was lab-bound, refactor to accept `-u`/`--url`/`--host`/`--port` before finishing.
 
