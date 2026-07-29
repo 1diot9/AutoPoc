@@ -59,7 +59,7 @@ AutoPoc/
 
 - `env.json` 应写明 `runtime`: `java` | `nodejs`，并按运行时填充对应调试端口。
 - PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；交付物仍是通用 Python PoC。
-- **漏洞库 MCP**（`autopoc-vuln-kb`）：查询 completed 产物作参考，并可执行库中 Python PoC；`search_vulns` → `get_vuln` / `list_artifact_files` → `get_artifact`（分页拉全文）；执行：`get_poc_meta` → `run_poc`（仅授权目标）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」或 `./scripts/vuln-kb-mcp.sh`（HTTP：`--transport http`，见 README）。
+- **漏洞库 MCP**（`autopoc-vuln-kb`）：查询 completed 产物作参考，并可执行库中 Python PoC；`search_vulns` → `get_vuln` / `list_artifact_files` → `get_artifact`（分页拉全文）；执行：`get_poc_meta` → `run_poc`（仅授权目标）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
 
 ### 漏洞目录布局
 

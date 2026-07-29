@@ -6,6 +6,7 @@ import ast
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -14,6 +15,7 @@ from urllib.parse import urlparse
 
 from ..config import settings
 
+_IS_WIN = sys.platform == "win32"
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
 
 _HOST_ARG_NAMES = frozenset({"host", "ip"})
@@ -277,10 +279,37 @@ def build_command(
     return cmd
 
 
+def _subprocess_group_kwargs() -> dict[str, Any]:
+    if _IS_WIN:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is not None:
         return
     pid = proc.pid
+    if _IS_WIN:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError:
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        return
     try:
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError, OSError):
@@ -428,8 +457,8 @@ def iter_poc_events(
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            start_new_session=True,
             env=env,
+            **_subprocess_group_kwargs(),
         )
 
         q: queue.Queue[tuple[str, str | None]] = queue.Queue()

@@ -82,17 +82,39 @@
 
 **本机 stdio（Cursor / Codex）**
 
+Linux / macOS：
+
 ```bash
 ./scripts/vuln-kb-mcp.sh
 # 或：cd backend && .venv/bin/python -m app.mcp.vuln_kb_server
 ```
 
+Windows（cmd / PowerShell）：
+
+```bat
+scripts\vuln-kb-mcp.cmd
+REM 或 PowerShell：
+.\scripts\vuln-kb-mcp.ps1
+REM 或：cd backend && .venv\Scripts\python.exe -m app.mcp.vuln_kb_server
+```
+
 Codex `~/.codex/config.toml` 示例：
 
 ```toml
+# Linux / macOS
 [mcp_servers.autopoc-vuln-kb]
 command = "/absolute/path/to/AutoPoc/scripts/vuln-kb-mcp.sh"
 args = []
+
+# Windows（推荐用 cmd 包装，避免 PowerShell 执行策略问题）
+# [mcp_servers.autopoc-vuln-kb]
+# command = "C:\\absolute\\path\\to\\AutoPoc\\scripts\\vuln-kb-mcp.cmd"
+# args = []
+#
+# 也可直接调 venv Python：
+# command = "C:\\absolute\\path\\to\\AutoPoc\\backend\\.venv\\Scripts\\python.exe"
+# args = ["-m", "app.mcp.vuln_kb_server"]
+# cwd = "C:\\absolute\\path\\to\\AutoPoc\\backend"
 ```
 
 Cursor MCP（stdio）同理配置 command/args。
@@ -102,8 +124,13 @@ Cursor MCP（stdio）同理配置 command/args。
 可在前端 **设置 → 漏洞库 MCP** 填写端口后点击启动；也可命令行：
 
 ```bash
+# Linux / macOS
 AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
   --transport http --host 0.0.0.0 --port 8765
+
+# Windows cmd
+set AUTOPOC_KB_TOKEN=your-secret
+scripts\vuln-kb-mcp.cmd --transport http --host 0.0.0.0 --port 8765
 ```
 
 客户端配置 URL：`http://<host>:8765/mcp`，Header：`Authorization: Bearer your-secret`（也支持 `?token=`）。  

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Agent 漏洞库 MCP：stdio（默认）或 HTTP
+# Agent 漏洞库 MCP：stdio（默认）或 HTTP（Linux / macOS）
+# Windows 请用 scripts/vuln-kb-mcp.cmd 或 scripts/vuln-kb-mcp.ps1
 # 示例：
 #   ./scripts/vuln-kb-mcp.sh
 #   ./scripts/vuln-kb-mcp.sh --transport http --port 8765

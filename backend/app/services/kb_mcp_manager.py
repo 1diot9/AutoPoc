@@ -13,6 +13,7 @@ from typing import Any
 
 from ..config import ROOT_DIR, settings
 
+_IS_WIN = sys.platform == "win32"
 _BACKEND_DIR = ROOT_DIR / "backend"
 
 
@@ -157,7 +158,11 @@ class KbMcpManager:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     text=True,
-                    start_new_session=True,
+                    **(
+                        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                        if _IS_WIN
+                        else {"start_new_session": True}
+                    ),
                 )
             except OSError as exc:
                 self._error = str(exc)
@@ -190,9 +195,24 @@ class KbMcpManager:
                 return self._status_unlocked()
 
             proc = self._proc
+            self._terminate_proc(proc)
+            self._proc = None
+            self._started_at = None
+            self._error = None
+            return self._status_unlocked()
+
+    def _terminate_proc(self, proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is not None:
+            return
+        if _IS_WIN:
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError, OSError):
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except OSError:
                 try:
                     proc.terminate()
                 except Exception:  # noqa: BLE001
@@ -201,21 +221,32 @@ class KbMcpManager:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    try:
-                        proc.kill()
-                    except Exception:  # noqa: BLE001
-                        pass
-                try:
-                    proc.wait(timeout=2)
+                    proc.kill()
                 except Exception:  # noqa: BLE001
                     pass
+            return
 
-            self._proc = None
-            self._started_at = None
-            self._error = None
-            return self._status_unlocked()
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 kb_mcp_manager = KbMcpManager()
