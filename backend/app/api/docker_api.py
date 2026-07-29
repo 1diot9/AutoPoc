@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import DockerEnv, Vulnerability, get_db
@@ -152,10 +153,55 @@ def start_container(vuln_id: int, db: Session = Depends(get_db)):
     env = _env_for_vuln(db, vuln_id)
     if not env.container_id:
         raise HTTPException(400, "no container_id")
+
+    # 若容器已停止，检测所有预计占用的端口是否被其他进程占用
+    current_status = docker_service.container_status(env.container_id)
+    if current_status != "running":
+        ports_to_check: list[tuple[str, int]] = []
+        if env.host_port:
+            ports_to_check.append(("靶场", env.host_port))
+        if env.jdwp_host_port:
+            ports_to_check.append(("JDWP", env.jdwp_host_port))
+        if env.inspect_host_port:
+            ports_to_check.append(("Inspect", env.inspect_host_port))
+
+        conflicts: list[str] = []
+        for label, port in ports_to_check:
+            if docker_service.is_port_in_use(port):
+                conflicts.append(f"{label}端口 {port}")
+
+        if conflicts:
+            raise HTTPException(
+                409,
+                f"端口冲突：{', '.join(conflicts)} 已被占用，请先释放该端口或在靶场设置中更换端口后再启动。",
+            )
+
     try:
         env.status = docker_service.start(env.container_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(500, str(exc)) from exc
+    db.commit()
+    db.refresh(env)
+    return DockerEnvOut.model_validate(env)
+
+
+class DockerEnvPatch(BaseModel):
+    host_port: int | None = None
+    jdwp_host_port: int | None = None
+    inspect_host_port: int | None = None
+
+
+@router.patch("/vulns/{vuln_id}", response_model=DockerEnvOut)
+def patch_docker_env(vuln_id: int, body: DockerEnvPatch, db: Session = Depends(get_db)):
+    """手动修改靶场端口配置。"""
+    env = _env_for_vuln(db, vuln_id)
+    if body.host_port is not None:
+        env.host_port = body.host_port
+        env.target_url = build_target_url(body.host_port)
+    if body.jdwp_host_port is not None:
+        env.jdwp_host_port = body.jdwp_host_port
+    if body.inspect_host_port is not None:
+        env.inspect_host_port = body.inspect_host_port
     db.commit()
     db.refresh(env)
     return DockerEnvOut.model_validate(env)

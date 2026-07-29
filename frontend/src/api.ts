@@ -335,6 +335,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const text = await res.text()
+    // 尝试解析 FastAPI 的 {"detail": "..."} 格式
+    try {
+      const json = JSON.parse(text)
+      if (json?.detail) throw new Error(String(json.detail))
+    } catch (e) {
+      if (e instanceof Error && e.message !== text) throw e
+    }
     throw new Error(text || res.statusText)
   }
   if (res.status === 204) return undefined as T
@@ -497,6 +504,8 @@ export const api = {
   stopDocker: (vulnId: number) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}/stop`, { method: 'POST' }),
   getDocker: (vulnId: number) => request<DockerEnv>(`/api/docker/vulns/${vulnId}`),
+  patchDocker: (vulnId: number, data: { host_port?: number | null; jdwp_host_port?: number | null; inspect_host_port?: number | null }) =>
+    request<DockerEnv>(`/api/docker/vulns/${vulnId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   listContainers: (runningOnly = false) =>
     request<DockerContainer[]>(
       `/api/docker/containers${runningOnly ? '?running_only=true' : ''}`,

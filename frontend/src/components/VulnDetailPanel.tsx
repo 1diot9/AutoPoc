@@ -42,6 +42,60 @@ function vulnPollKey(v: Vulnerability): string {
   ].join('|')
 }
 
+function PortField({
+  label, display, port, editing, portInput, busy,
+  onEdit, onSave, onCancel, onPortInputChange, showEdit,
+}: {
+  label: string
+  display: string | null
+  port: number | null
+  editing: boolean
+  portInput: string
+  busy: boolean
+  onEdit: () => void
+  onSave: () => void
+  onCancel: () => void
+  onPortInputChange: (v: string) => void
+  showEdit: boolean
+}) {
+  void port
+  return (
+    <span className="flex items-center gap-1">
+      <span className="text-muted-foreground">{label}：</span>
+      {editing ? (
+        <>
+          <span className="text-muted-foreground text-xs">127.0.0.1:</span>
+          <input
+            type="number"
+            className="w-20 rounded border border-input bg-background px-1 py-0 text-sm"
+            value={portInput}
+            min={1}
+            max={65535}
+            onChange={(e) => onPortInputChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') onSave(); if (e.key === 'Escape') onCancel() }}
+            autoFocus
+          />
+          <button className="text-xs text-primary hover:underline" onClick={onSave} disabled={busy}>保存</button>
+          <button className="text-xs text-muted-foreground hover:underline" onClick={onCancel}>取消</button>
+        </>
+      ) : (
+        <>
+          <b>{display || '—'}</b>
+          {showEdit && (
+            <button
+              className="text-xs text-muted-foreground hover:text-primary hover:underline ml-1"
+              onClick={onEdit}
+              title={`修改 ${label} 端口`}
+            >
+              [改]
+            </button>
+          )}
+        </>
+      )}
+    </span>
+  )
+}
+
 function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [vuln, setVuln] = useState<Vulnerability | null>(null)
   const [tab, setTab] = useState<Tab>('report')
@@ -51,6 +105,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [busy, setBusy] = useState(false)
   const [resumeInstruction, setResumeInstruction] = useState('')
   const [streamKey, setStreamKey] = useState(0)
+  const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | null>(null)
+  const [portInput, setPortInput] = useState('')
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
   const tabRef = useRef<Tab>(tab)
@@ -266,6 +322,29 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     }
   }
 
+  const savePort = async () => {
+    const port = parseInt(portInput, 10)
+    if (isNaN(port) || port < 1 || port > 65535) {
+      setError('端口号无效，请输入 1-65535 之间的整数')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const payload =
+        editingField === 'jdwp' ? { jdwp_host_port: port }
+        : editingField === 'inspect' ? { inspect_host_port: port }
+        : { host_port: port }
+      await api.patchDocker(vulnId, payload)
+      setEditingField(null)
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const rerun = async (phase: string, resume?: boolean | null) => {
     setBusy(true)
     setError(null)
@@ -398,10 +477,49 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
             <span>状态：<b>{env?.status || 'absent'}</b></span>
-            <span>地址：<b>{env?.target_url || '—'}</b></span>
+            {/* 靶场地址（主端口） */}
+            <PortField
+              label="地址"
+              display={env?.target_url || null}
+              port={env?.host_port ?? null}
+              editing={editingField === 'host'}
+              portInput={portInput}
+              busy={busy}
+              onEdit={() => { setPortInput(String(env?.host_port ?? '')); setEditingField('host') }}
+              onSave={savePort}
+              onCancel={() => setEditingField(null)}
+              onPortInputChange={setPortInput}
+              showEdit={!!env}
+            />
             {env?.runtime && <span>运行时：<b>{env.runtime}</b></span>}
-            <span>JDWP：<b>{env?.jdwp_host_port ? `127.0.0.1:${env.jdwp_host_port}` : '—'}</b></span>
-            <span>Inspect：<b>{env?.inspect_host_port ? `127.0.0.1:${env.inspect_host_port}` : '—'}</b></span>
+            {/* JDWP 端口 */}
+            <PortField
+              label="JDWP"
+              display={env?.jdwp_host_port ? `127.0.0.1:${env.jdwp_host_port}` : null}
+              port={env?.jdwp_host_port ?? null}
+              editing={editingField === 'jdwp'}
+              portInput={portInput}
+              busy={busy}
+              onEdit={() => { setPortInput(String(env?.jdwp_host_port ?? '')); setEditingField('jdwp') }}
+              onSave={savePort}
+              onCancel={() => setEditingField(null)}
+              onPortInputChange={setPortInput}
+              showEdit={!!env}
+            />
+            {/* Inspect 端口 */}
+            <PortField
+              label="Inspect"
+              display={env?.inspect_host_port ? `127.0.0.1:${env.inspect_host_port}` : null}
+              port={env?.inspect_host_port ?? null}
+              editing={editingField === 'inspect'}
+              portInput={portInput}
+              busy={busy}
+              onEdit={() => { setPortInput(String(env?.inspect_host_port ?? '')); setEditingField('inspect') }}
+              onSave={savePort}
+              onCancel={() => setEditingField(null)}
+              onPortInputChange={setPortInput}
+              showEdit={!!env}
+            />
             {env?.image && <span className="text-muted-foreground">{env.image}</span>}
           </div>
           <div className="flex flex-wrap gap-2">

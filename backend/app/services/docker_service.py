@@ -33,6 +33,35 @@ class DockerService:
             sock.bind(("127.0.0.1", 0))
             return int(sock.getsockname()[1])
 
+    def is_port_in_use(self, port: int, host: str = "127.0.0.1") -> bool:
+        """检测宿主机端口是否已被占用。"""
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.5)
+            try:
+                sock.connect((host, port))
+                return True
+            except (ConnectionRefusedError, TimeoutError, OSError):
+                return False
+
+    def get_container_ports(self, container_id: str) -> list[int]:
+        """获取容器当前绑定的宿主机端口列表（不含调试端口，仅供参考）。"""
+        c = self.get_container(container_id)
+        if c is None:
+            return []
+        ports_info = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
+        result: list[int] = []
+        for bindings in ports_info.values():
+            if not bindings:
+                continue
+            for b in bindings:
+                hp = b.get("HostPort")
+                if hp:
+                    try:
+                        result.append(int(hp))
+                    except ValueError:
+                        pass
+        return result
+
     def get_container(self, container_id: str) -> Container | None:
         try:
             return self.client.containers.get(container_id)
