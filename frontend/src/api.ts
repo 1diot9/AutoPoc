@@ -517,6 +517,33 @@ export const api = {
     request<KbMcpStatus>('/api/system/kb-mcp/stop', {
       method: 'POST',
     }),
+
+  // ── 跨机器迁移 ──────────────────────────────────────────────────────────
+  exportData: () =>
+    fetch('/api/migration/export').then((r) => {
+      if (!r.ok) throw new Error('导出失败')
+      return r.blob()
+    }),
+  importData: async (file: File, merge = true) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch(`/api/migration/import?merge=${merge}`, {
+      method: 'POST',
+      body: fd,
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(text || res.statusText)
+    }
+    return res.json() as Promise<{
+      ok: boolean
+      merge_mode: boolean
+      db_merged: boolean
+      jobs_copied: number
+      auto_copied: boolean
+      message: string
+    }>
+  },
 }
 
 export function modeLabel(mode: string | null | undefined): string {

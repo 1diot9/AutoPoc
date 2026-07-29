@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type AppSettings, type KbMcpStatus, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -477,6 +477,119 @@ export default function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* ── 跨机器迁移 ────────────────────────────────────────────── */}
+      <MigrationCard />
     </div>
+  )
+}
+
+function MigrationCard() {
+  const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [merge, setMerge] = useState(true)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const handleExport = async () => {
+    setExporting(true)
+    setMsg(null)
+    setErr(null)
+    try {
+      const blob = await api.exportData()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `autopoc-export-${new Date().toISOString().slice(0, 10)}.tar.gz`
+      a.click()
+      URL.revokeObjectURL(url)
+      setMsg('导出成功，文件已下载')
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setImporting(true)
+    setMsg(null)
+    setErr(null)
+    try {
+      const result = await api.importData(file, merge)
+      setMsg(
+        `${result.message}（任务目录：${result.jobs_copied} 个，数据库：${result.db_merged ? '已合并' : '未处理'}）`,
+      )
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setImporting(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>跨机器迁移</CardTitle>
+        <CardDescription>
+          将本机所有漏洞数据、产物文件、数据库导出为 tar.gz，再在目标机器上导入还原。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {/* 导出 */}
+        <div className="space-y-2">
+          <p className="text-sm font-medium">导出数据</p>
+          <p className="text-xs text-muted-foreground">
+            打包 data/app.db + data/jobs/ + data/auto/ 为单一压缩包下载。
+          </p>
+          <Button onClick={() => void handleExport()} disabled={exporting}>
+            {exporting ? '打包中…' : '导出 tar.gz'}
+          </Button>
+        </div>
+
+        <Separator />
+
+        {/* 导入 */}
+        <div className="space-y-3">
+          <p className="text-sm font-medium">导入数据</p>
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="merge-mode"
+              checked={merge}
+              onCheckedChange={(v) => setMerge(!!v)}
+            />
+            <Label htmlFor="merge-mode" className="text-sm cursor-pointer">
+              合并模式（推荐）：保留本机已有数据，追加导入数据；取消则覆盖替换
+            </Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            ⚠️ 导入后页面将需要手动刷新。运行中的任务请先停止再导入。
+          </p>
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              onClick={() => fileRef.current?.click()}
+              disabled={importing}
+            >
+              {importing ? '导入中…' : '选择 tar.gz 文件并导入'}
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".tar.gz,.tgz"
+              className="hidden"
+              onChange={(e) => void handleImport(e)}
+            />
+          </div>
+        </div>
+
+        {msg && <p className="text-sm text-green-500">{msg}</p>}
+        {err && <p className="text-sm text-destructive">{err}</p>}
+      </CardContent>
+    </Card>
   )
 }
