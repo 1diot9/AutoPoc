@@ -27,3 +27,17 @@ export function VulnTypeBadge({ vulnType }: { vulnType: string | null | undefine
     </Badge>
   )
 }
+
+/** 受影响组件标签（discover 标注） */
+export function ComponentBadge({ component }: { component: string | null | undefined }) {
+  if (!component?.trim()) return null
+  return (
+    <Badge
+      variant="outline"
+      className="font-mono text-xs shrink-0 bg-sky-950/40 text-sky-300 border-sky-700/50"
+      title={`组件：${component.trim()}`}
+    >
+      {component.trim()}
+    </Badge>
+  )
+}

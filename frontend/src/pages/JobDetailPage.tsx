@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
-import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
+import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
 import LiveLogPanel from '@/components/LiveLogPanel'
 
@@ -145,7 +145,7 @@ export default function JobDetailPage() {
               </Button>
             )}
             <span className="text-sm text-muted-foreground">
-              漏洞数：{job.vulnerabilities.length}（批量处理请前往{' '}
+              漏洞数：{job.vulnerabilities.length}（重跑 discover 只追加新洞，已建档需在漏洞详情手动删除；批量处理请前往{' '}
               <Link to="/auto" className="text-primary hover:underline">
                 自动模式
               </Link>
@@ -244,10 +244,35 @@ export default function JobDetailPage() {
                 <Link to={`/vulns/${v.id}`} className="text-primary hover:underline font-mono">
                   {v.identifier}
                 </Link>
+                <ComponentBadge component={v.component} />
                 <VulnTypeBadge vulnType={v.vuln_type} />
                 <SeverityBadge severity={v.severity} />
                 <StatusBadge status={v.status} />
-                <span className="text-muted-foreground">{v.title}</span>
+                <span className="text-muted-foreground flex-1 min-w-0 truncate">{v.title}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                  disabled={busy || isJobActive(job.status)}
+                  onClick={async () => {
+                    const ok = window.confirm(
+                      `确认删除 ${v.identifier}？将移除建档与产物，重跑 discover 不会自动删除。`,
+                    )
+                    if (!ok) return
+                    setBusy(true)
+                    setError(null)
+                    try {
+                      await api.deleteVuln(v.id)
+                      await refresh()
+                    } catch (e) {
+                      setError(String(e))
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  删除
+                </Button>
               </li>
             ))}
             {job.vulnerabilities.length === 0 && (

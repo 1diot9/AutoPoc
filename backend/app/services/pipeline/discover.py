@@ -11,7 +11,13 @@ from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..crawler_service import crawl_vulnerabilities, write_vulnerabilities_json
 from ..live_log import live_log
-from .util import first_json_from_result, format_resume_instruction, load_json_file
+from ...component_label import normalize_component_label
+from .util import (
+    extract_cve_id,
+    first_json_from_result,
+    format_resume_instruction,
+    load_json_file,
+)
 
 
 class DiscoverMixin:
@@ -61,7 +67,10 @@ class DiscoverMixin:
         with SessionLocal() as db:
             job = (
                 db.query(ComponentJob)
-                .options(joinedload(ComponentJob.phase_runs))
+                .options(
+                    joinedload(ComponentJob.phase_runs),
+                    joinedload(ComponentJob.vulnerabilities),
+                )
                 .filter(ComponentJob.id == job_id)
                 .first()
             )
@@ -73,9 +82,73 @@ class DiscoverMixin:
                 db, job, resume=resume, instruction=instruction
             )
 
+    def _known_vuln_records(self, job: ComponentJob) -> list[dict[str, Any]]:
+        rows = list(job.vulnerabilities or [])
+        rows.sort(key=lambda v: v.id)
+        out: list[dict[str, Any]] = []
+        for v in rows:
+            out.append(
+                {
+                    "identifier": v.identifier,
+                    "title": v.title,
+                    "summary": v.summary,
+                    "component": v.component,
+                    "vuln_type": v.vuln_type,
+                    "source_url": v.source_url,
+                    "affected_versions": v.affected_versions,
+                    "status": v.status,
+                }
+            )
+        return out
+
+    def _global_known_cves(self, db: Session) -> list[str]:
+        """全库已建档 CVE（去重排序），用于 discover 上下文与入库跳过。"""
+        rows = db.query(Vulnerability.identifier).all()
+        cves: set[str] = set()
+        for (ident,) in rows:
+            cve = extract_cve_id(ident)
+            if cve:
+                cves.add(cve)
+        return sorted(cves)
+
+    def _write_known_vulnerabilities(
+        self, db: Session, job: ComponentJob, work
+    ) -> list[dict[str, Any]]:
+        """将本任务已入库漏洞 + 全库 CVE 列表写成上下文。不会被删除。"""
+        known = self._known_vuln_records(job)
+        known_cves = self._global_known_cves(db)
+        path = work / "known_vulnerabilities.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "component": job.component,
+                    "count": len(known),
+                    "known_cves": known_cves,
+                    "note": (
+                        "Job-local entries are already catalogued. "
+                        "known_cves lists every CVE already in AutoPoc (any job). "
+                        "Discover NEW identifiers only; skip any CVE in known_cves. "
+                        "Do not delete catalogued vulns."
+                    ),
+                    "vulnerabilities": known,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return known
+
     def _phase_discover_crawler(self, db: Session, job: ComponentJob) -> bool:
         self._close_stale_discover_runs(db, job, None)
         work = paths.discover_dir(job.id)
+        known = self._write_known_vulnerabilities(db, job, work)
+        if known:
+            live_log.append(
+                job.id,
+                f"保留已入库 {len(known)} 条漏洞，爬虫仅追加新 CVE",
+                source="pipeline",
+            )
         log = paths.phase_log_path(work, "discover", 0)
         run = self._create_phase_run(
             db, phase="discover", job_id=job.id, vulnerability_id=None, log_path=log
@@ -106,7 +179,9 @@ class DiscoverMixin:
             )
             return False
 
-        return self._persist_discover_vulns(db, job, run, vulns_data, exit_code=0, session_id=None)
+        return self._persist_discover_vulns(
+            db, job, run, vulns_data, exit_code=0, session_id=None, default_component=job.component
+        )
 
     def _phase_discover_natural_language(
         self,
@@ -140,6 +215,15 @@ class DiscoverMixin:
         )
 
         work = paths.discover_dir(job.id)
+        known = self._write_known_vulnerabilities(db, job, work)
+        if known:
+            live_log.append(
+                job.id,
+                f"已写入 known_vulnerabilities.json（本任务 {len(known)} 条；"
+                "全库已知 CVE 见 known_cves），重跑仅追加新 CVE",
+                source="pipeline",
+            )
+
         log = paths.phase_log_path(work, "discover", 0)
         run = self._create_phase_run(
             db, phase="discover", job_id=job.id, vulnerability_id=None, log_path=log
@@ -165,10 +249,18 @@ class DiscoverMixin:
             encoding="utf-8",
         )
 
+        known_hint = (
+            "\nAlso read `known_vulnerabilities.json` — job-local entries are already "
+            "catalogued; `known_cves` lists every CVE already in AutoPoc (any job). "
+            "Discover **new** identifiers only; skip any CVE in `known_cves`. "
+            "Never ask to delete existing catalogued vulns.\n"
+        )
+
         if use_resume and session_id:
             prompt = (
                 load_prompt("discover_resume.md")
                 + f"\n\n## Input\nRead `{input_path.name}` if needed."
+                + known_hint
                 + "\nContinue writing `vulnerabilities.json`.\n"
                 + format_resume_instruction(instruction)
             )
@@ -181,12 +273,14 @@ class DiscoverMixin:
                 load_prompt("discover_nl.md")
                 + f"\n\n## Input\nRead `{input_path.name}` "
                 "(JSON already on disk; do not expect it inline).\n"
+                + known_hint
             )
             live_log.append(job.id, "启动 Codex 自然语言漏洞检索…", source="codex")
 
         conclude_prompt = (
             load_prompt("discover_conclude.md")
             + f"\n\n## Input\nSee `{input_path.name}` on disk if needed.\n"
+            + known_hint
         )
 
         def persist_session(sid: str) -> None:
@@ -224,11 +318,18 @@ class DiscoverMixin:
 
         vulns_data: list[dict[str, Any]] = []
         payload = load_json_file(out_file)
+        default_component = job.component
         if payload:
             vulns_data = payload.get("vulnerabilities") or []
+            top_comp = payload.get("component")
+            if isinstance(top_comp, str) and top_comp.strip():
+                default_component = normalize_component_label(top_comp.strip()) or top_comp.strip()
         if not vulns_data:
             obj = first_json_from_result(result, "vulnerabilities")
             vulns_data = obj.get("vulnerabilities") or []
+            top_comp = obj.get("component")
+            if isinstance(top_comp, str) and top_comp.strip():
+                default_component = normalize_component_label(top_comp.strip()) or top_comp.strip()
 
         if result.returncode != 0 and not vulns_data:
             hint = result.stderr_tail()
@@ -249,6 +350,22 @@ class DiscoverMixin:
             )
             return False
 
+        if not vulns_data and known:
+            # 重跑未发现新洞：仍算成功，保留旧建档
+            live_log.append(
+                job.id,
+                "未发现新漏洞；已入库记录保持不变",
+                source="pipeline",
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="succeeded",
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+            )
+            return True
+
         return self._persist_discover_vulns(
             db,
             job,
@@ -256,6 +373,7 @@ class DiscoverMixin:
             vulns_data,
             exit_code=result.returncode,
             session_id=result.session_id or session_id,
+            default_component=default_component,
         )
 
     def _persist_discover_vulns(
@@ -267,22 +385,43 @@ class DiscoverMixin:
         *,
         exit_code: int,
         session_id: str | None,
+        default_component: str | None = None,
     ) -> bool:
-        existing = db.query(Vulnerability).filter(Vulnerability.job_id == job.id).all()
-        for v in existing:
-            db.delete(v)
-        db.commit()
+        """按 CVE 去重追加：全库已有同 CVE 则跳过。已入库漏洞只能由用户手动删除。"""
+        known_cves = {
+            cve
+            for (ident,) in db.query(Vulnerability.identifier).all()
+            if (cve := extract_cve_id(ident))
+        }
 
         from ...vuln_types import resolve_vuln_type_and_severity
 
+        fallback_comp = normalize_component_label(default_component or job.component or "")
+
+        added = 0
+        skipped = 0
         for item in vulns_data:
-            vtype, severity = resolve_vuln_type_and_severity(item if isinstance(item, dict) else {})
+            if not isinstance(item, dict):
+                continue
+            raw_ident = str(item.get("identifier") or "UNKNOWN").strip() or "UNKNOWN"
+            cve = extract_cve_id(raw_ident)
+            if cve and cve in known_cves:
+                skipped += 1
+                continue
+            if cve:
+                known_cves.add(cve)
+            vtype, severity = resolve_vuln_type_and_severity(item)
+            raw_comp = item.get("component")
+            component = normalize_component_label(
+                raw_comp if isinstance(raw_comp, str) else None
+            ) or fallback_comp
             db.add(
                 Vulnerability(
                     job_id=job.id,
-                    identifier=str(item.get("identifier") or "UNKNOWN"),
+                    identifier=raw_ident,
                     title=str(item.get("title") or item.get("identifier") or "untitled"),
                     summary=item.get("summary"),
+                    component=component,
                     vuln_type=vtype,
                     severity=severity,
                     source_url=item.get("source_url"),
@@ -290,8 +429,18 @@ class DiscoverMixin:
                     status="discovered",
                 )
             )
+            added += 1
         db.commit()
-        live_log.append(job.id, f"已建档 {len(vulns_data)} 条漏洞", source="pipeline")
+        job_total = (
+            db.query(Vulnerability).filter(Vulnerability.job_id == job.id).count()
+        )
+        live_log.append(
+            job.id,
+            f"discover 入库：新增 {added} 条"
+            + (f"，按 CVE 跳过 {skipped} 条" if skipped else "")
+            + f"（本任务合计 {job_total} 条）",
+            source="pipeline",
+        )
         self._finish_phase_run(
             db,
             run,

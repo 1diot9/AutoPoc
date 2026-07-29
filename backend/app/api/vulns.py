@@ -209,6 +209,7 @@ def list_vulns(db: Session = Depends(get_db)):
             job_id=r.job_id,
             identifier=r.identifier,
             title=r.title,
+            component=r.component,
             vuln_type=r.vuln_type,
             severity=r.severity,
             status=r.status,
@@ -280,6 +281,42 @@ def get_vuln(vuln_id: int, db: Session = Depends(get_db)):
     if not row:
         raise HTTPException(404, "vulnerability not found")
     return _vuln_out(row)
+
+
+@router.delete("/{vuln_id}", status_code=204)
+def delete_vuln(vuln_id: int, db: Session = Depends(get_db)):
+    """手动删除漏洞建档（含 docker/artifact 记录与磁盘目录）。discover 重跑不会自动删除。"""
+    import shutil
+
+    from ..config import JOBS_DIR
+    from ..services.docker_service import docker_service
+
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.docker_env))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+
+    job_id = row.job_id
+    ident = row.identifier
+    env = row.docker_env
+    if env and env.container_id:
+        try:
+            if docker_service.ping() and docker_service.is_autopoc_container(env.container_id):
+                docker_service.remove(env.container_id, force=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    disk = JOBS_DIR / str(job_id) / "vulns" / str(vuln_id)
+    db.delete(row)
+    db.commit()
+    if disk.exists():
+        shutil.rmtree(disk, ignore_errors=True)
+    live_log.append(job_id, f"用户删除漏洞 {ident} (id={vuln_id})", source="system")
+    return Response(status_code=204)
 
 
 @router.get("/{vuln_id}/log")

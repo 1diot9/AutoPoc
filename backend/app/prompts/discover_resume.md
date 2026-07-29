@@ -4,24 +4,26 @@ You are continuing an interrupted AutoPoc discover session.
 
 ## Context
 - A previous turn already researched and/or partially wrote `vulnerabilities.json`.
+- `known_vulnerabilities.json` (if present) lists job-local catalogued vulns; `known_cves` is every CVE already in AutoPoc — skip those CVEs.
 - Do **not** restart from scratch. Reuse prior findings and the working directory.
-- Inspect the directory first (`ls`, `input.json`, existing `vulnerabilities.json`) and continue unfinished work.
+- Inspect the directory first (`ls`, `input.json`, `known_vulnerabilities.json`, existing `vulnerabilities.json`) and continue unfinished work.
 
 ## Goals (unchanged)
-1. Finish discovering Java or Node.js vulnerabilities matching `input.json`.
-2. Write / update `vulnerabilities.json` with the schema below.
+1. Finish discovering Java or Node.js vulnerabilities matching `input.json`, focusing on **new** CVEs not in `known_cves`.
+2. Write / update `vulnerabilities.json` with the schema below (prefer newly found entries; pipeline dedupes by CVE).
 3. Prefer high-signal entries; only Java (JVM) or Node.js (npm) ecosystem.
 
 ## vulnerabilities.json schema
 ```json
 {
   "accepted": true,
-  "component": "<best label>",
+  "component": "<default / best-effort label>",
   "vulnerabilities": [
     {
       "identifier": "CVE-YYYY-NNNNN",
       "title": "short title",
       "summary": "1-3 sentences",
+      "component": "activemq",
       "vuln_type": "rce",
       "source_url": "https://...",
       "affected_versions": "e.g. <=5.17.3"
@@ -29,6 +31,9 @@ You are continuing an interrupted AutoPoc discover session.
   ]
 }
 ```
+
+## component (required per entry)
+`component` = short product slug only (e.g. `n8n`, `activemq`). No user task sentences or Chinese filler. Top-level `component` is fallback only.
 
 ## vuln_type (required)
 Every entry **must** set `vuln_type` to exactly one of:
@@ -43,6 +48,7 @@ Notes:
 - Prefer continuing the prior approach unless it is clearly wrong.
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - If no User direction is given, continue unfinished work as before.
-- Merge / refine the existing list rather than discarding good entries.
+- Merge / refine research notes rather than discarding good findings; **do not** ask to delete catalogued vulns (user deletes manually in UI).
+- Prefer outputting newly found identifiers; re-listing known ones is optional.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working / continue-exploring rule immediately.
 - After writing `vulnerabilities.json`, print a short confirmation.

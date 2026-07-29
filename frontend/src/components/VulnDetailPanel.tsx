@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
-import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
+import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
 import ExpandableCode from './ExpandableCode'
@@ -21,6 +21,8 @@ type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell'
 
 type Props = {
   vulnId: number
+  /** 用户手动删除成功后回调（父组件刷新列表 / 清空选中） */
+  onDeleted?: (vulnId: number) => void
 }
 
 function vulnPollKey(v: Vulnerability): string {
@@ -40,7 +42,7 @@ function vulnPollKey(v: Vulnerability): string {
   ].join('|')
 }
 
-function VulnDetailPanel({ vulnId }: Props) {
+function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [vuln, setVuln] = useState<Vulnerability | null>(null)
   const [tab, setTab] = useState<Tab>('report')
   const [content, setContent] = useState('')
@@ -306,6 +308,7 @@ function VulnDetailPanel({ vulnId }: Props) {
               <p className="text-sm text-muted-foreground">{vuln.title}</p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <ComponentBadge component={vuln.component} />
               <VulnTypeBadge vulnType={vuln.vuln_type} />
               <SeverityBadge severity={vuln.severity} />
               <StatusBadge status={vuln.status} />
@@ -329,9 +332,39 @@ function VulnDetailPanel({ vulnId }: Props) {
                 <Download className="size-3.5" />
                 打包下载
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+                title="仅手动删除；重跑 discover 不会移除已建档漏洞"
+                onClick={async () => {
+                  const ok = window.confirm(
+                    `确认删除 ${vuln.identifier}？\n将移除建档、靶场记录、产物索引，并尝试清理容器与磁盘目录。此操作不可恢复。`,
+                  )
+                  if (!ok) return
+                  setBusy(true)
+                  setError(null)
+                  try {
+                    await api.deleteVuln(vulnId)
+                    onDeleted?.(vulnId)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                删除
+              </Button>
             </div>
           </div>
           <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
+            {vuln.component && (
+              <span>
+                组件：<span className="text-foreground font-mono">{vuln.component}</span>
+              </span>
+            )}
             <span>任务：<span className="text-foreground">#{vuln.job_id}</span></span>
             {vuln.affected_versions && <span>影响版本：<span className="text-foreground">{vuln.affected_versions}</span></span>}
           </div>

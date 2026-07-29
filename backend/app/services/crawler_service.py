@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 import httpx
 
+from ..component_label import normalize_component_label
 from ..vuln_types import resolve_vuln_type_and_severity
 from .live_log import live_log
 
@@ -25,6 +26,15 @@ def _pick_identifier(vuln: dict[str, Any]) -> str:
         if isinstance(a, str) and a.upper().startswith("GHSA-"):
             return a.upper()
     return str(aliases[0] if aliases else vuln.get("id") or "UNKNOWN")
+
+
+def _merge_key(identifier: str) -> str:
+    """爬虫结果合并键：优先 CVE，否则原 identifier（大写）。"""
+    text = (identifier or "").strip()
+    m = re.search(r"CVE-\d{4}-\d+", text, re.I)
+    if m:
+        return m.group(0).upper()
+    return text.upper() or "UNKNOWN"
 
 
 def search_maven_packages(keyword: str, limit: int = 8) -> list[tuple[str, str]]:
@@ -94,6 +104,7 @@ def search_ghsa_by_keyword(keyword: str, limit: int = 15) -> list[dict[str, Any]
             "identifier": ghsa,
             "title": title,
             "summary": "Matched via GHSA advisory-database search.",
+            "component": normalize_component_label(keyword.strip()) or keyword.strip()[:256] or None,
             "source_url": item.get("html_url"),
             "affected_versions": None,
         }
@@ -125,10 +136,12 @@ def osv_to_vuln_record(vuln: dict[str, Any], package: str) -> dict[str, Any]:
                 break
     refs = vuln.get("references") or []
     source_url = refs[0].get("url") if refs else f"https://osv.dev/vulnerability/{vuln.get('id')}"
+    component = normalize_component_label(package.split(":")[-1] if package else None)
     draft = {
         "identifier": _pick_identifier(vuln),
         "title": (summary.split("\n")[0] if summary else _pick_identifier(vuln))[:500],
         "summary": text,
+        "component": component,
         "source_url": source_url,
         "affected_versions": affected or package,
     }
@@ -169,11 +182,11 @@ def crawl_vulnerabilities(
         prog(f"  → 发现 {len(vulns)} 条")
         for v in vulns:
             rec = osv_to_vuln_record(v, coord)
-            merged[rec["identifier"]] = rec
+            merged[_merge_key(rec["identifier"])] = rec
 
     prog("检索 GHSA 公开索引（补充）…")
     for rec in search_ghsa_by_keyword(keyword):
-        merged.setdefault(rec["identifier"], rec)
+        merged.setdefault(_merge_key(rec["identifier"]), rec)
 
     results = list(merged.values())
     results.sort(key=lambda x: (SEVERITY_ORDER.get(x.get("severity") or "low", 9), x["identifier"]))

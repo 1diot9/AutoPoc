@@ -4,7 +4,8 @@ import { Download, Package } from 'lucide-react'
 import { api, type HostStats, type VulnerabilityListItem } from '../api'
 import VulnDetailPanel from '../components/VulnDetailPanel'
 import { StatusBadge } from '@/components/StatusBadge'
-import { SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
+import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
+import { ComponentFilterCombobox } from '@/components/ComponentFilterCombobox'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
@@ -75,6 +76,7 @@ const VulnRow = memo(function VulnRow({
           <StatusBadge status={v.status} />
         </div>
         <div className="flex flex-wrap items-center gap-1 mb-0.5">
+          <ComponentBadge component={v.component} />
           <VulnTypeBadge vulnType={v.vuln_type} />
           <SeverityBadge severity={v.severity} />
         </div>
@@ -98,6 +100,7 @@ export default function VulnsPage() {
   const [downloading, setDownloading] = useState(false)
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [componentFilter, setComponentFilter] = useState<string>('all')
   const listFpRef = useRef('')
   const statsFpRef = useRef('')
 
@@ -133,6 +136,21 @@ export default function VulnsPage() {
     }
   }, [id, vulnRows, selectedId])
 
+  const componentOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const v of vulnRows) {
+      const c = v.component?.trim()
+      if (c) set.add(c)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }))
+  }, [vulnRows])
+
+  useEffect(() => {
+    if (componentFilter !== 'all' && !componentOptions.includes(componentFilter)) {
+      setComponentFilter('all')
+    }
+  }, [componentFilter, componentOptions])
+
   const sorted = useMemo(() => {
     let rows = vulnRows
     if (severityFilter !== 'all') {
@@ -141,8 +159,11 @@ export default function VulnsPage() {
     if (statusFilter !== 'all') {
       rows = rows.filter((v) => vulnStatusGroup(v.status) === statusFilter)
     }
+    if (componentFilter !== 'all') {
+      rows = rows.filter((v) => (v.component || '').trim() === componentFilter)
+    }
     return [...rows].sort((a, b) => b.id - a.id)
-  }, [vulnRows, severityFilter, statusFilter])
+  }, [vulnRows, severityFilter, statusFilter, componentFilter])
 
   const completedCount = useMemo(
     () => vulnRows.filter((v) => v.status === 'completed').length,
@@ -150,7 +171,8 @@ export default function VulnsPage() {
   )
   const checkedCount = checkedIds.size
   const allVisibleChecked = sorted.length > 0 && sorted.every((v) => checkedIds.has(v.id))
-  const hasActiveFilter = severityFilter !== 'all' || statusFilter !== 'all'
+  const hasActiveFilter =
+    severityFilter !== 'all' || statusFilter !== 'all' || componentFilter !== 'all'
   const severityFilterLabel =
     SEVERITY_FILTER_OPTIONS.find((o) => o.value === severityFilter)?.label ?? '全部严重度'
   const statusFilterDisplay =
@@ -223,6 +245,11 @@ export default function VulnsPage() {
             </div>
           )}
           <div className="grid grid-cols-1 gap-1.5">
+            <ComponentFilterCombobox
+              options={componentOptions}
+              value={componentFilter}
+              onValueChange={setComponentFilter}
+            />
             <Select
               value={severityFilter}
               onValueChange={(value) => {
@@ -338,7 +365,19 @@ export default function VulnsPage() {
       <main className="flex-1 min-w-0 overflow-y-auto bg-background/50">
         {selectedId ? (
           <div className="p-4">
-            <VulnDetailPanel vulnId={selectedId} />
+            <VulnDetailPanel
+              vulnId={selectedId}
+              onDeleted={(id) => {
+                setCheckedIds((prev) => {
+                  const next = new Set(prev)
+                  next.delete(id)
+                  return next
+                })
+                setSelectedId(null)
+                navigate('/vulns', { replace: true })
+                refresh().catch(() => undefined)
+              }}
+            />
           </div>
         ) : (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">

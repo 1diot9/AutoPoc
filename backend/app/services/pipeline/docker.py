@@ -100,7 +100,7 @@ class DockerMixin:
                         "severity": vuln.severity,
                         "source_url": vuln.source_url,
                         "affected_versions": vuln.affected_versions,
-                        "component": vuln.job.component,
+                        "component": vuln.component or vuln.job.component,
                     },
                     indent=2,
                     ensure_ascii=False,

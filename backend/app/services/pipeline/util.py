@@ -16,6 +16,20 @@ def utcnow() -> datetime:
 
 
 _CVE_RE = re.compile(r"^CVE-(\d{4})-(\d+)$", re.IGNORECASE)
+_CVE_FIND_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
+
+
+def normalize_vuln_identifier(identifier: str | None) -> str:
+    """用于同任务内去重：大小写不敏感，空白裁剪。"""
+    return (identifier or "").strip().upper() or "UNKNOWN"
+
+
+def extract_cve_id(text: str | None) -> str | None:
+    """从 identifier / 文本中提取首个 CVE-YYYY-NNNN，统一大写；无则返回 None。"""
+    if not text:
+        return None
+    m = _CVE_FIND_RE.search(str(text).strip())
+    return m.group(0).upper() if m else None
 
 
 def cve_freshness_key(identifier: str) -> tuple[int, int, int, str]:
