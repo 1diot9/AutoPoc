@@ -13,7 +13,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
    - `../report.md`（**全文中文**）
    - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）
    - `../nuclei/*.yaml`
-   - `../exp/<module>.go` + `../exp/<module>.yml`（Enten 一对一双文件，平铺在 `exp/`）
+   - `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`（Enten 一对一双文件，`{app}` = component / info.app）
 3. **Update `result.json` before finishing** — especially `reproduction_result` and `nuclei_result` (do not leave stale values from the interrupted turn).
 4. Remote debugging MCPs remain available if helpful:
    - Java / JVM → `Java-debug-mcp` (JDWP via `jdwp_host_port`)
@@ -33,7 +33,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 
 ## Enten exp (deep exploitation)
 - Spec: `templates/enten-format.md`; skeleton: `templates/examples/enten/`.
-- Paired `.go` + `.yml` under `../exp/` (no app subdirectory). Align `info` / `attacks` / `args` with Go.
+- Paired `.go` + `.yml` under `../exp/{app}/` (`{app}` = component / `info.app` / `AppName`). Align `info` / `attacks` / `args` with Go.
 - Exp is deeper than PoC — not a Go translation. For code-execution vulns (RCE / deserialization / SSTI / prototype pollution → RCE / …), include an attack that loads **custom base64 bytecode/payload/script** for arbitrary code execution; `cmd` alone is insufficient.
 - Prefer completing Enten exp once exploit logic is clear; do not write `attack-chain.yml`.
 

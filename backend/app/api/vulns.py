@@ -22,6 +22,7 @@ from ..schemas import (
     VulnerabilityOut,
 )
 from ..services import poc_runner
+from ..services.enten_exp import detect_app_slug, is_exp_file, list_exp_files, pack_relpath
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
@@ -77,17 +78,6 @@ def _is_poc_script(path: Path, root: Path) -> bool:
 
 def _list_poc_scripts(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if _is_poc_script(p, root))
-
-
-_EXP_EXTS = frozenset({".go", ".yml", ".yaml"})
-
-
-def _is_exp_file(path: Path) -> bool:
-    return path.is_file() and not path.name.startswith(".") and path.suffix.lower() in _EXP_EXTS
-
-
-def _list_exp_files(root: Path) -> list[Path]:
-    return sorted(p for p in root.iterdir() if _is_exp_file(p))
 
 
 def _zip_files(files: list[tuple[str, Path]]) -> bytes:
@@ -147,8 +137,11 @@ def _collect_vuln_pack_files(row: Vulnerability, prefix: str = "") -> list[tuple
     if art.exp_path:
         exp_root = Path(art.exp_path)
         if exp_root.exists():
-            for p in _list_exp_files(exp_root):
-                add(_arcname(prefix, "exp", p.name), p)
+            # Enten 打包布局：{组件名}/xxx.go + xxx.yml（可直接落到 modules/exps/）
+            app = detect_app_slug(exp_root, component=row.component, fallback=_vuln_slug(row))
+            for p in list_exp_files(exp_root):
+                rel = pack_relpath(p, exp_root, app)
+                add(_arcname(prefix, *Path(rel).parts), p)
 
     return files
 
@@ -579,10 +572,10 @@ def get_artifact_content(vuln_id: int, kind: str, db: Session = Depends(get_db))
             raise HTTPException(404, "exp missing")
         files = [
             {
-                "path": p.name,
+                "path": str(p.relative_to(path)).replace("\\", "/"),
                 "content": p.read_text(encoding="utf-8", errors="replace")[:100_000],
             }
-            for p in _list_exp_files(path)
+            for p in list_exp_files(path)
         ]
         return ArtifactContentOut(kind=kind, path=str(path), files=files)
     raise HTTPException(400, "kind must be report|poc|nuclei|exp")
@@ -653,15 +646,15 @@ def download_artifact_file(
             raise HTTPException(404, "exp missing")
         if file:
             target = (base / file).resolve()
-            if not str(target).startswith(str(base.resolve())) or not _is_exp_file(target):
+            if not str(target).startswith(str(base.resolve())) or not is_exp_file(target):
                 raise HTTPException(404, "exp file missing")
             return FileResponse(target, filename=target.name)
-        files = _list_exp_files(base)
+        files = list_exp_files(base)
         if not files:
             raise HTTPException(404, "exp files missing")
-        if len(files) == 1:
-            return FileResponse(files[0], filename=files[0].name)
-        data = _zip_files([(p.name, p) for p in files])
+        app = detect_app_slug(base, component=row.component, fallback=slug)
+        # Enten 布局：{组件名}/xxx.go + xxx.yml
+        data = _zip_files([(pack_relpath(p, base, app), p) for p in files])
         return Response(
             content=data,
             media_type="application/zip",

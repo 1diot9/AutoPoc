@@ -9,7 +9,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 4. You may make minimal one-shot edits so that `result.json` / report paths are consistent with files on disk.
 5. Language check (minimal edits only): if `../report.md` or PoC `-h`/`--help`/comments are still English, convert them to Chinese before writing `result.json`.
 6. PoC language check: the deliverable PoC must be a **generic Python (`.py`) verification script** (CLI target args; not container-lab-only). If only a non-Python or lab-hardcoded script exists but exploit steps are already clear, do a minimal rewrite from confirmed facts (no new research); otherwise leave as-is and reflect honesty in `result.json` / notes.
-7. If exploit logic is already clear in PoC/report but `../exp/` lacks a paired `.go`+`.yml`, add a best-effort Enten module from confirmed facts only (no new research). Spec: `templates/enten-format.md`. For code-execution vulns, include a base64 bytecode/payload attack when the confirmed path supports it; do not invent unsupported loaders.
+7. If exploit logic is already clear in PoC/report but `../exp/` lacks a paired `.go`+`.yml` under `{app}/`, add a best-effort Enten module from confirmed facts only (no new research). Spec: `templates/enten-format.md`. For code-execution vulns, include a base64 bytecode/payload attack when the confirmed path supports it; do not invent unsupported loaders.
 
 ## result.json schema
 ```json
@@ -29,6 +29,6 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 Rules:
 - `reproduction_result` must reflect evidence, not aspiration.
 - If unsure, use `unknown` / `fail` rather than `success`.
-- Pipeline **completed** requires: full suite (`../report.md` + PoC + `../nuclei/*.yaml` + paired `../exp/*.go`+`*.yml`) **and** `reproduction_result=success` **and** `nuclei_result=hit`. Write honest values even if that means the phase will be marked failed.
+- Pipeline **completed** requires: full suite (`../report.md` + PoC + `../nuclei/*.yaml` + paired `../exp/{app}/*.go`+`*.yml`) **and** `reproduction_result=success` **and** `nuclei_result=hit`. Write honest values even if that means the phase will be marked failed.
 - Prefer filling any missing required artifacts from confirmed facts; set `exp_path` only if files exist.
 - After writing `result.json`, print one short confirmation line and stop.

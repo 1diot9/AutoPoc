@@ -159,7 +159,7 @@ class PocMixin:
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` "
                     "(JSON already on disk; do not expect them inline)."
                     + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`,"
-                    + f" and Enten exp (paired .go+.yml) under `{exp}`.\n"
+                    + f" and Enten exp (paired .go+.yml under `{{app}}/`) in `{exp}`.\n"
                 )
                 live_log.append_vuln(vuln.job_id, vuln.id, "启动 Codex POC", source="codex")
 
@@ -170,8 +170,12 @@ class PocMixin:
                     + enten_format.read_text(encoding="utf-8")
                     + "\n"
                 )
-            enten_example = ROOT_DIR / "templates" / "examples" / "enten" / "mod_rce.go"
-            enten_example_yml = ROOT_DIR / "templates" / "examples" / "enten" / "mod_rce.yml"
+            enten_example = (
+                ROOT_DIR / "templates" / "examples" / "enten" / "ecology9" / "mod_rce.go"
+            )
+            enten_example_yml = (
+                ROOT_DIR / "templates" / "examples" / "enten" / "ecology9" / "mod_rce.yml"
+            )
             if enten_example.exists() and enten_example_yml.exists():
                 prompt += (
                     "\n\n## Enten skeleton example (.go)\n\n```go\n"

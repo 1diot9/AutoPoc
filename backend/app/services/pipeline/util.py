@@ -171,20 +171,10 @@ def poc_has_nuclei_templates(nuclei: Path) -> bool:
 
 
 def poc_has_enten_pair(exp: Path) -> bool:
-    """exp/ 下是否存在至少一对同名的 .go + .yml（app.go 可不配对）。"""
-    if not exp.exists():
-        return False
-    go_stems = {
-        p.stem
-        for p in exp.glob("*.go")
-        if p.is_file() and p.stat().st_size > 0 and p.name != "app.go"
-    }
-    yml_stems = {
-        p.stem
-        for p in exp.glob("*.y*ml")
-        if p.is_file() and p.stat().st_size > 0
-    }
-    return bool(go_stems & yml_stems)
+    """exp/ 下是否存在至少一对同名的 .go + .yml（支持 {app}/ 子目录或旧平铺）。"""
+    from ..enten_exp import has_enten_pair
+
+    return has_enten_pair(exp)
 
 
 def poc_artifact_suite_complete(

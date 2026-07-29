@@ -27,16 +27,19 @@ Exp **不是** PoC 的 Go 翻译。应在已确认利用链上做更深一层的
 
 ## AutoPoc 目录约定
 
-产物平铺在漏洞目录的 `exp/` 下（**不**套 `{app}/` 子目录）：
+产物按 Enten 集成布局写在漏洞目录的 `exp/{组件名}/` 下（`{组件名}` = `info.app` / `AppName` / 漏洞 `component`，三者应对齐）：
 
 ```
 exp/
-├── app.go       # 可选，定义 const AppName
-├── xxx.go       # 执行逻辑（Info / Attacks / Execute + init）
-└── xxx.yml      # 前端渲染配置（与 Go 镜像）
+└── {组件名}/          # 如 activemq、ecology9
+    ├── app.go         # 可选，定义 const AppName
+    ├── xxx.go         # 执行逻辑（Info / Attacks / Execute + init）
+    └── xxx.yml        # 前端渲染配置（与 Go 镜像）
 ```
 
-文件内容里：`package` 名、`AppName`、`info.app` 三者应对齐。集成到 Enten 仓库时可再按 `modules/exps/{app}/` 归类。
+打包下载时 zip 内同样为 `{组件名}/xxx.go` + `xxx.yml`，可直接落到 Enten 的 `modules/exps/`。兼容旧平铺文件（`exp/*.go`）；下载时仍会包进 `{组件名}/`。
+
+文件内容里：`package` 名、`AppName`、`info.app`、目录名四者应对齐。
 
 ---
 

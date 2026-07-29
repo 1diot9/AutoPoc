@@ -316,7 +316,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 size="sm"
                 variant="outline"
                 disabled={busy || !vuln.artifact}
-                title={vuln.artifact ? '打包下载 report / poc / nuclei / exp' : '暂无产物'}
+                title={vuln.artifact ? '打包下载 report / poc / nuclei / exp（Enten：{组件名}/…）' : '暂无产物'}
                 onClick={async () => {
                   setBusy(true)
                   setError(null)

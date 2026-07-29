@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 from ..config import settings
 from ..models import Artifact, SessionLocal, Vulnerability
 from . import poc_runner
+from .enten_exp import list_exp_files as _list_enten_exp_files
 
 ArtifactKind = Literal["report", "poc", "nuclei", "exp"]
 
@@ -54,7 +55,6 @@ _TEXT_EXTS = frozenset(
         ".payload",
     }
 )
-_EXP_EXTS = frozenset({".go", ".yml", ".yaml"})
 _NUCLEI_EXTS = frozenset({".yml", ".yaml"})
 
 
@@ -151,11 +151,7 @@ def _list_files_on_disk(art: Artifact, kind: ArtifactKind) -> list[ArtifactFileI
     elif kind == "exp":
         if not root.is_dir():
             return []
-        files = sorted(
-            p
-            for p in root.iterdir()
-            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _EXP_EXTS
-        )
+        files = _list_enten_exp_files(root)
 
     out: list[ArtifactFileInfo] = []
     for p in files:

@@ -46,7 +46,7 @@
 - `report.md`：全文中文
 - PoC：通用 Python 验证脚本（CLI 指定目标，中文帮助与注释）
 - Nuclei：`nuclei/*.yaml`
-- Enten exp：`exp/<module>.go` + `exp/<module>.yml`（深度利用；格式见 `templates/enten-format.md`）
+- Enten exp：`exp/{组件名}/<module>.go` + `exp/{组件名}/<module>.yml`（深度利用；打包 zip 为 `{组件名}/…`，见 `templates/enten-format.md`）
 - `poc` 标 `completed` 须齐套上述产物，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
 
 完整规范见 `templates/artifact-format.md`、`templates/enten-format.md`；Agent 侧细节见 `AGENTS.md`。
@@ -154,7 +154,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
   docker/
   poc/
   nuclei/
-  exp/              # Enten：平铺 .go + .yml
+  exp/              # Enten：{组件名}/xxx.go + xxx.yml
   report.md
   live.events.jsonl
 ```

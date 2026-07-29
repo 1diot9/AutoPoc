@@ -90,19 +90,22 @@ HTTP 管理台类漏洞使用 `http` 段；JDWP / Node Inspector 仅作调试，
 
 ## exp/ 目录（Enten 格式）
 
-**深度利用**（相对 PoC）：不是 PoC 的 Go 翻译，而是面向实战的可组合攻击模块。产出 **一对一双文件**（平铺，无 app 子目录）：
+**深度利用**（相对 PoC）：不是 PoC 的 Go 翻译，而是面向实战的可组合攻击模块。产出 **一对一双文件**，放在组件子目录下（与 Enten `modules/exps/{app}/` 一致）：
 
 ```
 exp/
-  app.go          # 可选，const AppName
-  cve_xxxx.go     # Info / Attacks / Execute + init
-  cve_xxxx.yml    # 与 Go 字段对齐的前端表单
+  {组件名}/          # 与 info.app / AppName / 漏洞 component 对齐
+    app.go           # 可选，const AppName
+    cve_xxxx.go      # Info / Attacks / Execute + init
+    cve_xxxx.yml     # 与 Go 字段对齐的前端表单
 ```
+
+打包下载 zip 内路径为 `{组件名}/xxx.go` + `xxx.yml`（无多余 `exp/` 前缀），便于直接并入 Enten。
 
 约束详见 `templates/enten-format.md`；骨架示例见 `templates/examples/enten/`。
 
 - `info.name` / `attacks[].name` / `args[].key` 必须与 Go 一致
-- `info.app` 与 Go `AppName` 一致
+- `info.app` 与 Go `AppName`、目录名一致
 - 至少含检测类攻击（如 `check`）+ 实际深度利用动作
 - **代码执行类**（RCE / 反序列化 / SSTI / 表达式注入等）：必须提供可加载**自定义 base64 字节码/载荷**的攻击动作以实现任意代码执行；仅封装 `cmd=whoami` 不够
 
@@ -116,7 +119,7 @@ exp/
 
 poc 阶段仅在同时满足以下条件时标为 `completed`，否则为 `failed`：
 
-1. 磁盘全套产物：`report.md`、可运行 PoC、`nuclei/*.yaml`、`exp/<module>.go` + `exp/<module>.yml`
+1. 磁盘全套产物：`report.md`、可运行 PoC、`nuclei/*.yaml`、`exp/{组件名}/<module>.go` + `exp/{组件名}/<module>.yml`
 2. `result.json.reproduction_result` = `success`（`poc/result.json` 或漏洞根目录 `result.json`）
 3. `result.json.nuclei_result` = `hit`
 

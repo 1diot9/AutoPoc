@@ -41,7 +41,7 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
    - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files); lab is only for self-test
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue
-   - `../exp/*.go` + `../exp/*.yml` — Enten format exploit module (paired files, flat under `exp/`)
+   - `../exp/{app}/*.go` + `../exp/{app}/*.yml` — Enten format exploit module (paired files under component dir)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
@@ -64,11 +64,11 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
 ## Enten exp — deep exploitation (mandatory when exploitation is understood)
 - **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC is the generic verifier; exp packages stronger, composable attacks for Enten.
 - Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
-- Write **paired** files directly under `../exp/` (no `{app}/` subdirectory):
-  - `../exp/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
-  - `../exp/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI
-  - optional `../exp/app.go` with `const AppName = "..."`
-- Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName`; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
+- Write **paired** files under `../exp/{app}/` where `{app}` matches `vuln.json` `component` / `info.app` / `AppName` (Enten `modules/exps/{app}/` layout):
+  - `../exp/{app}/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`
+  - `../exp/{app}/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI
+  - optional `../exp/{app}/app.go` with `const AppName = "..."`
+- Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName` ↔ directory name; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
 - At least: detection (`check`/`detect`) + a real deep-exploit action.
 - **Code-execution vulns** (RCE, deserialization, SSTI, expression injection, prototype pollution → RCE, `vm`/`child_process` abuse, template/script engine abuse, JNDI, etc.):
   - **Must** expose arbitrary code execution by accepting **custom base64-encoded bytecode / class / serialized payload / script body** (attack name e.g. `bytecode` / `exec` / `load`; arg e.g. `bytecode_b64` as `textarea`).
@@ -100,7 +100,7 @@ Use debugging to confirm sink reachability, payload decoding, and impact — not
 ## Rules
 - Keep PoC minimal and documented: **generic Python `.py` verifier** (CLI target args) + Chinese help text / comments as required above. Do not ship a container-only script.
 - Pipeline marks the vuln **completed** only when **all** of these hold:
-  - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/<module>.go` + `../exp/<module>.yml`
+  - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`
   - `reproduction_result` = `success`
   - `nuclei_result` = `hit` (self-test templates against the lab)
 - If reproduction fails or Nuclei misses, still write best-effort artifacts + honest `result.json`; the pipeline will mark the phase **failed** (not completed).

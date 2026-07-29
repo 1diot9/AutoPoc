@@ -68,7 +68,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
   docker/
   poc/
   nuclei/
-  exp/           # Enten：平铺 .go + .yml（无 app 子目录）
+  exp/           # Enten：{组件名}/xxx.go + xxx.yml
   report.md
   live.events.jsonl
 ```
@@ -82,7 +82,8 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 
 ### Enten exp
 
-- 一对一双文件：`exp/<module>.go` + `exp/<module>.yml`（可选 `app.go`）。
+- 一对一双文件：`exp/{组件名}/<module>.go` + `exp/{组件名}/<module>.yml`（可选 `app.go`）；`{组件名}` 与 `info.app` / `AppName` / 漏洞 `component` 对齐。
+- **打包**：下载 zip 内为 `{组件名}/xxx.go` + `xxx.yml`（适配 Enten `modules/exps/`）。
 - **定位**：深度利用（相对 PoC）。格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
 - **代码执行类**（RCE / 反序列化 / SSTI 等）：须通过加载自定义 base64 字节码/载荷等方式实现任意代码执行；不可仅封装固定命令。
 - **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json`（`poc/` 或漏洞根目录均可）中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
