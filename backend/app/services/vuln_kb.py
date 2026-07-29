@@ -1,4 +1,4 @@
-"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）。"""
+"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）；可执行 PoC。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from typing import Any, Literal
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import settings
 from ..models import Artifact, SessionLocal, Vulnerability
+from . import poc_runner
 
 ArtifactKind = Literal["report", "poc", "nuclei", "exp"]
 
@@ -18,6 +20,9 @@ DEFAULT_MAX_CHARS = 30_000
 HARD_CHUNK_MAX = 100_000
 DEFAULT_SEARCH_LIMIT = 10
 MAX_SEARCH_LIMIT = 50
+DEFAULT_POC_OUTPUT_CHARS = 50_000
+HARD_POC_OUTPUT_MAX = 200_000
+_POC_SCRIPT_PREFERENCE = ("exploit.py", "poc.py", "detect.py", "main.py")
 
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
 _POC_SKIP_NAMES = frozenset({"result.json", "env.json", "vuln.json"})
@@ -425,6 +430,190 @@ def get_artifact(
             "total_chars": total,
             "truncated": truncated,
             "content": content,
+        }
+    finally:
+        if own_session:
+            db.close()
+
+
+def _load_vuln_with_poc(
+    *,
+    vuln_id: int,
+    db: Session,
+    need_docker: bool = False,
+) -> tuple[Vulnerability, Path]:
+    opts = [joinedload(Vulnerability.artifact)]
+    if need_docker:
+        opts.append(joinedload(Vulnerability.docker_env))
+    row = (
+        db.query(Vulnerability)
+        .options(*opts)
+        .filter(Vulnerability.id == int(vuln_id))
+        .first()
+    )
+    if not row or not row.artifact:
+        raise VulnKbError("vulnerability or artifact not found", code="not_found")
+    root = _artifact_root(row.artifact, "poc")
+    if root is None or not root.is_dir():
+        raise VulnKbError("poc artifact missing", code="not_found")
+    return row, root
+
+
+def _pick_default_poc_script(scripts: list[str]) -> str | None:
+    if not scripts:
+        return None
+    lower_map = {s.lower(): s for s in scripts}
+    for name in _POC_SCRIPT_PREFERENCE:
+        if name in lower_map:
+            return lower_map[name]
+    # 偏好根目录脚本，再退回列表首项
+    roots = [s for s in scripts if "/" not in s]
+    return roots[0] if roots else scripts[0]
+
+
+def _clip_output(text: str, max_chars: int) -> tuple[str, bool]:
+    if len(text) <= max_chars:
+        return text, False
+    keep = max(0, max_chars - 32)
+    return text[:keep] + "\n…(output truncated)\n", True
+
+
+def get_poc_meta(
+    *,
+    vuln_id: int,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """列出可运行的 Python PoC 及 argparse 参数元数据（相对路径，无绝对路径）。"""
+    own_session = db is None
+    if own_session:
+        db = SessionLocal()
+    assert db is not None
+    try:
+        row, root = _load_vuln_with_poc(vuln_id=vuln_id, db=db, need_docker=True)
+        target_url = row.docker_env.target_url if row.docker_env else None
+        docker_status = row.docker_env.status if row.docker_env else None
+        host_port = row.docker_env.host_port if row.docker_env else None
+        suggested = poc_runner.build_suggested_defaults(target_url, host_port)
+
+        scripts: list[dict[str, Any]] = []
+        for path in poc_runner.list_python_pocs(root):
+            rel = str(path.relative_to(root.resolve())).replace("\\", "/")
+            description, args, parse_ok = poc_runner.parse_argparse_script(path)
+            scripts.append(
+                {
+                    "path": rel,
+                    "description": description,
+                    "parse_ok": parse_ok,
+                    "args": [
+                        {
+                            "name": a["name"],
+                            "flags": a.get("flags") or [],
+                            "positional": bool(a.get("positional")),
+                            "required": bool(a.get("required")),
+                            "arg_type": a.get("arg_type") or "str",
+                            "default": a.get("default"),
+                            "help": a.get("help"),
+                            "choices": a.get("choices"),
+                        }
+                        for a in args
+                    ],
+                }
+            )
+
+        paths = [s["path"] for s in scripts]
+        return {
+            "vuln_id": row.id,
+            "identifier": row.identifier,
+            "scripts": scripts,
+            "default_script": _pick_default_poc_script(paths),
+            "target_url": target_url,
+            "docker_status": docker_status,
+            "suggested": suggested,
+            "note": (
+                "仅对已授权目标执行；先按 scripts[].args 填 args，"
+                "parse_ok=false 时用 extra_args 传原始 CLI 参数。"
+            ),
+        }
+    finally:
+        if own_session:
+            db.close()
+
+
+def run_poc(
+    *,
+    vuln_id: int,
+    script: str | None = None,
+    args: dict[str, Any] | None = None,
+    extra_args: list[str] | None = None,
+    timeout: int | None = None,
+    max_output_chars: int = DEFAULT_POC_OUTPUT_CHARS,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """在本机同步执行指定漏洞的 Python PoC，返回 stdout/stderr/exit_code。
+
+    安全约束：仅允许 poc/ 目录内已登记的 .py；禁止 path traversal；带超时与输出截断。
+    """
+    own_session = db is None
+    if own_session:
+        db = SessionLocal()
+    assert db is not None
+    try:
+        row, root = _load_vuln_with_poc(vuln_id=vuln_id, db=db)
+        listed = [
+            str(p.relative_to(root.resolve())).replace("\\", "/")
+            for p in poc_runner.list_python_pocs(root)
+        ]
+        if not listed:
+            raise VulnKbError("no runnable python poc scripts", code="not_found")
+
+        script_rel = (script or "").strip() or None
+        if not script_rel:
+            script_rel = _pick_default_poc_script(listed)
+        if not script_rel:
+            raise VulnKbError("no poc script selected", code="bad_request")
+
+        timeout_s = int(timeout) if timeout is not None else int(settings.poc_run_timeout)
+        if timeout_s < 1 or timeout_s > 600:
+            raise VulnKbError("timeout must be 1–600 seconds", code="bad_request")
+
+        out_limit = int(max_output_chars or DEFAULT_POC_OUTPUT_CHARS)
+        if out_limit <= 0:
+            out_limit = DEFAULT_POC_OUTPUT_CHARS
+        out_limit = min(out_limit, HARD_POC_OUTPUT_MAX)
+
+        raw_extra = [str(a) for a in (extra_args or []) if str(a).strip()]
+        if len(raw_extra) > 64:
+            raise VulnKbError("extra_args too long (max 64)", code="bad_request")
+
+        try:
+            result = poc_runner.run_poc_script(
+                root,
+                script_rel,
+                args=args or {},
+                extra_args=raw_extra,
+                timeout=timeout_s,
+            )
+        except ValueError as exc:
+            raise VulnKbError(str(exc), code="bad_request") from exc
+
+        stdout, stdout_truncated = _clip_output(result.get("stdout") or "", out_limit)
+        # 为 stderr 保留独立额度，避免被 stdout 占满
+        stderr, stderr_truncated = _clip_output(result.get("stderr") or "", out_limit)
+
+        return {
+            "vuln_id": row.id,
+            "identifier": row.identifier,
+            "script": result.get("script") or script_rel,
+            "command": result.get("command") or [],
+            "exit_code": result.get("exit_code"),
+            "duration_ms": result.get("duration_ms") or 0,
+            "timed_out": bool(result.get("timed_out")),
+            "stdout": stdout,
+            "stderr": stderr,
+            "stdout_truncated": stdout_truncated,
+            "stderr_truncated": stderr_truncated,
+            "max_output_chars": out_limit,
+            "warning": "仅对已授权目标使用；本工具会在本机真实执行 PoC 网络请求。",
         }
     finally:
         if own_session:

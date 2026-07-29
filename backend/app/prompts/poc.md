@@ -9,8 +9,9 @@ Before inventing a PoC, **query the local AutoPoc completed knowledge base** (wh
 1. `search_vulns` with `component` / `vuln_type` / `identifier` / `q` (default `status=completed`).
 2. `get_vuln` for metadata + **relative** file lists (`report` / `poc` / `nuclei` / `exp`).
 3. `get_artifact` to read report / PoC / nuclei / exp text. If `truncated=true`, continue with `offset=next_offset` (or `full=true`) until done.
-4. **Never** rely on host absolute paths or local `Read` of another job’s disk — content must come from MCP tools (works for remote/team HTTP MCP too).
-5. Treat historical artifacts as **reference only**. Do **not** copy a past PoC/report/exp verbatim as the current deliverable; adapt techniques to this vuln and lab.
+4. Optionally **run** a historical PoC against **this lab only** via `get_poc_meta(vuln_id)` then `run_poc(vuln_id, script=…, args={…})` (or `extra_args` if argparse parse failed). Use lab `target_url` / ports from current `env.json` — never other hosts.
+5. **Never** rely on host absolute paths or local `Read` of another job’s disk — content must come from MCP tools (works for remote/team HTTP MCP too).
+6. Treat historical artifacts as **reference only**. Do **not** copy a past PoC/report/exp verbatim as the current deliverable; adapt techniques to this vuln and lab.
 
 If the MCP is unavailable, fall back to public PoC research as below.
 
