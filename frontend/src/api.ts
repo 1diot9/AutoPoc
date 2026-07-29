@@ -98,6 +98,7 @@ export type VulnerabilityListItem = {
   job_id: number
   identifier: string
   title: string
+  summary?: string | null
   component: string | null
   vuln_type: string | null
   severity: string | null
@@ -335,7 +336,15 @@ export const api = {
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listAutoCompleted: (offset = 0, limit = 10) =>
     request<AutoCompletedList>(`/api/auto/completed?offset=${offset}&limit=${limit}`),
-  listVulns: () => request<VulnerabilityListItem[]>('/api/vulns'),
+  listVulns: (params?: { q?: string }) => {
+    const q = params?.q?.trim()
+    const qs = q ? `?q=${encodeURIComponent(q)}` : ''
+    return request<VulnerabilityListItem[]>(`/api/vulns${qs}`)
+  },
+  searchVulns: (q: string, limit = 20) =>
+    request<VulnerabilityListItem[]>(
+      `/api/vulns?q=${encodeURIComponent(q.trim())}`,
+    ).then((rows) => rows.slice(0, Math.max(1, Math.min(limit, 50)))),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
   deleteVuln: (id: number) =>
     request<void>(`/api/vulns/${id}`, { method: 'DELETE' }),

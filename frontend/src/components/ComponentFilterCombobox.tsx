@@ -9,26 +9,13 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { fuzzyScore } from '@/lib/fuzzy'
 import { cn } from '@/lib/utils'
 
 type Props = {
   options: string[]
   value: string
   onValueChange: (value: string) => void
-}
-
-function fuzzyScore(haystack: string, needle: string): number {
-  const hay = haystack.toLowerCase()
-  const q = needle.trim().toLowerCase()
-  if (!q) return 1
-  if (hay.includes(q)) return 1
-  // 字符顺序匹配（如 amq → activemq）
-  let i = 0
-  for (const ch of hay) {
-    if (ch === q[i]) i += 1
-    if (i >= q.length) return 0.5
-  }
-  return 0
 }
 
 /** 组件筛选：可输入模糊搜索，适合组件数量较多时快速定位。 */

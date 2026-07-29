@@ -1,4 +1,5 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { GlobalVulnSearch } from '@/components/GlobalVulnSearch'
 import { Separator } from '@/components/ui/separator'
 
 const NAV = [
@@ -28,24 +29,27 @@ export default function AppLayout() {
               Java / Node.js 漏洞建档 · Docker 靶场 · POC / Nuclei
             </span>
           </NavLink>
-          <nav className="flex items-center gap-1">
-            {NAV.map(({ to, label, end }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={end}
-                className={({ isActive }) =>
-                  `px-3 py-1.5 rounded-md text-sm transition-colors ${
-                    isActive
-                      ? 'bg-muted text-foreground font-medium'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
-                  }`
-                }
-              >
-                {label}
-              </NavLink>
-            ))}
-          </nav>
+          <div className="flex items-center gap-2">
+            <GlobalVulnSearch />
+            <nav className="flex items-center gap-1">
+              {NAV.map(({ to, label, end }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={end}
+                  className={({ isActive }) =>
+                    `px-3 py-1.5 rounded-md text-sm transition-colors ${
+                      isActive
+                        ? 'bg-muted text-foreground font-medium'
+                        : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
+                    }`
+                  }
+                >
+                  {label}
+                </NavLink>
+              ))}
+            </nav>
+          </div>
         </div>
         <Separator />
       </header>

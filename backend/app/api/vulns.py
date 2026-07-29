@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import PhaseRun, SessionLocal, Vulnerability, get_db
@@ -195,20 +196,34 @@ def _vuln_out(row: Vulnerability) -> VulnerabilityOut:
 
 
 @router.get("", response_model=list[VulnerabilityListOut])
-def list_vulns(db: Session = Depends(get_db)):
+def list_vulns(
+    q: str | None = Query(
+        None,
+        description="自由文本模糊搜索，匹配 identifier / title / summary / component（与 MCP search_vulns 的 q 一致）",
+    ),
+    db: Session = Depends(get_db),
+):
     """列表接口只返回侧栏所需字段，避免对每条漏洞扫描 live.events / 序列化 phase_runs。"""
-    rows = (
-        db.query(Vulnerability)
-        .options(joinedload(Vulnerability.docker_env))
-        .order_by(Vulnerability.id.desc())
-        .all()
-    )
+    query = db.query(Vulnerability).options(joinedload(Vulnerability.docker_env))
+    if q and q.strip():
+        # 与 services.vuln_kb.search_vulns(q=…) 字段一致：ILIKE 子串模糊匹配
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                Vulnerability.identifier.ilike(term),
+                Vulnerability.title.ilike(term),
+                Vulnerability.summary.ilike(term),
+                Vulnerability.component.ilike(term),
+            )
+        )
+    rows = query.order_by(Vulnerability.id.desc()).all()
     return [
         VulnerabilityListOut(
             id=r.id,
             job_id=r.job_id,
             identifier=r.identifier,
             title=r.title,
+            summary=r.summary,
             component=r.component,
             vuln_type=r.vuln_type,
             severity=r.severity,

@@ -93,6 +93,7 @@ class VulnerabilityListOut(BaseModel):
     job_id: int
     identifier: str
     title: str
+    summary: str | None = None
     component: str | None = None
     vuln_type: str | None
     severity: str | None

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Download, Package } from 'lucide-react'
+import { Download, Package, Search } from 'lucide-react'
 import { api, type HostStats, type VulnerabilityListItem } from '../api'
 import VulnDetailPanel from '../components/VulnDetailPanel'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -8,6 +8,7 @@ import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnB
 import { ComponentFilterCombobox } from '@/components/ComponentFilterCombobox'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import {
   Select,
@@ -16,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { vulnMatchesQuery } from '@/lib/fuzzy'
 import {
   VULN_STATUS_FILTER_OPTIONS,
   vulnStatusGroup,
@@ -108,6 +110,7 @@ export default function VulnsPage() {
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [componentFilter, setComponentFilter] = useState<string>('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const listFpRef = useRef('')
   const statsFpRef = useRef('')
 
@@ -160,6 +163,9 @@ export default function VulnsPage() {
 
   const sorted = useMemo(() => {
     let rows = vulnRows
+    if (searchQuery.trim()) {
+      rows = rows.filter((v) => vulnMatchesQuery(v, searchQuery))
+    }
     if (severityFilter !== 'all') {
       rows = rows.filter((v) => (v.severity || '').toLowerCase() === severityFilter)
     }
@@ -170,7 +176,7 @@ export default function VulnsPage() {
       rows = rows.filter((v) => (v.component || '').trim() === componentFilter)
     }
     return [...rows].sort((a, b) => b.id - a.id)
-  }, [vulnRows, severityFilter, statusFilter, componentFilter])
+  }, [vulnRows, searchQuery, severityFilter, statusFilter, componentFilter])
 
   const completedCount = useMemo(
     () => vulnRows.filter((v) => v.status === 'completed').length,
@@ -179,7 +185,10 @@ export default function VulnsPage() {
   const checkedCount = checkedIds.size
   const allVisibleChecked = sorted.length > 0 && sorted.every((v) => checkedIds.has(v.id))
   const hasActiveFilter =
-    severityFilter !== 'all' || statusFilter !== 'all' || componentFilter !== 'all'
+    Boolean(searchQuery.trim()) ||
+    severityFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    componentFilter !== 'all'
   const severityFilterLabel =
     SEVERITY_FILTER_OPTIONS.find((o) => o.value === severityFilter)?.label ?? '全部严重度'
   const statusFilterDisplay =
@@ -252,6 +261,16 @@ export default function VulnsPage() {
             </div>
           )}
           <div className="grid grid-cols-1 gap-1.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索 CVE / 简介 / 组件…"
+                className="h-7 pl-7 text-xs"
+                aria-label="搜索漏洞"
+              />
+            </div>
             <ComponentFilterCombobox
               options={componentOptions}
               value={componentFilter}
