@@ -42,7 +42,7 @@
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `AUTOPOC_CODEX_MODEL` | 空 | 指定 codex model |
-| `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | 1 | 并发 docker/poc 数 |
+| `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | 1 | 并发 docker/poc 数（手动阶段与自动模式共用） |
 | `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | 1g | 默认容器内存 |
 | `AUTOPOC_MAX_CONTAINERS` | 5 | 最大 autopoc 容器数 |
 | `AUTOPOC_KB_MCP_HOST` | 127.0.0.1 | 漏洞库 MCP HTTP 绑定地址 |

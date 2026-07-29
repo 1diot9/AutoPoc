@@ -94,6 +94,7 @@ data/jobs/{job_id}/vulns/{vuln_id}/
 ## 自动模式
 
 - **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。
+- **并发**：按设置 `max_concurrent_vuln_phases`（「并发阶段数」）并行处理多条漏洞；与手动 docker/poc 共用同一信号量。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any
 
 from sqlalchemy.orm import joinedload
@@ -163,10 +165,116 @@ class AutoMixin:
                 for v in pending
             ]
 
+    def _auto_concurrency(self) -> int:
+        with SessionLocal() as db:
+            return max(1, int(self._get_limits(db).max_concurrent_vuln_phases))
+
+    def _process_auto_vuln(
+        self,
+        item: dict[str, Any],
+        *,
+        max_resumes: int,
+        mark,
+        persist_current,
+        remaining_hint: int,
+    ) -> bool:
+        """处理单条漏洞（docker → poc → 关容器）。返回 False 表示因停止请求中止。"""
+        vuln_id = int(item["vuln_id"])
+        job_id = int(item["job_id"])
+        identifier = str(item["identifier"])
+
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(
+                    joinedload(Vulnerability.docker_env),
+                    joinedload(Vulnerability.artifact),
+                )
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            if not vuln:
+                return True
+            if vuln.status == "completed":
+                mark(identifier, docker=True, poc=True)
+                persist_current()
+                self._auto_log(f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id)
+                return True
+            docker_ok = self._vuln_container_running(vuln) or vuln.status == "docker_ready"
+
+        self._auto_log(
+            f"处理 {identifier}（剩余待处理约 {remaining_hint}）",
+            job_id=job_id,
+            vuln_id=vuln_id,
+        )
+
+        if not docker_ok:
+            docker_ok, _ = self._run_phase_with_retries(
+                job_id,
+                vuln_id,
+                "docker",
+                max_resumes=max_resumes,
+                identifier=identifier,
+            )
+            if self._auto_stop.is_set() and not docker_ok:
+                return False
+            if docker_ok:
+                mark(identifier, docker=True)
+                persist_current()
+            else:
+                with SessionLocal() as db:
+                    vuln = db.get(Vulnerability, vuln_id)
+                    if vuln:
+                        vuln.status = "skipped"
+                        vuln.error = (
+                            f"自动模式：docker 失败，已接续 {max_resumes} 次后跳过"
+                            + (f"；原错误：{vuln.error}" if vuln.error else "")
+                        )
+                        db.commit()
+                self._stop_vuln_container(job_id, vuln_id)
+                return True
+        else:
+            self._auto_log(
+                f"{identifier} 靶场已就绪，跳过 docker 构建",
+                job_id=job_id,
+                vuln_id=vuln_id,
+            )
+            mark(identifier, docker=True)
+            persist_current()
+
+        poc_ok, _ = self._run_phase_with_retries(
+            job_id,
+            vuln_id,
+            "poc",
+            max_resumes=max_resumes,
+            identifier=identifier,
+        )
+        if self._auto_stop.is_set() and not poc_ok:
+            self._stop_vuln_container(job_id, vuln_id)
+            return False
+
+        if poc_ok:
+            mark(identifier, poc=True)
+            persist_current()
+        else:
+            with SessionLocal() as db:
+                vuln = db.get(Vulnerability, vuln_id)
+                if vuln:
+                    vuln.status = "skipped"
+                    vuln.error = (
+                        f"自动模式：poc 失败，已接续 {max_resumes} 次后跳过"
+                        + (f"；原错误：{vuln.error}" if vuln.error else "")
+                    )
+                    db.commit()
+
+        self._stop_vuln_container(job_id, vuln_id)
+        return True
+
     def _run_auto_pipeline(self) -> None:
-        """全局漏洞列表：按严重度 → CVE 新鲜度排队，逐个 docker + poc。
+        """全局漏洞列表：按严重度 → CVE 新鲜度排队，按并发设置并行 docker + poc。
 
         每处理完一条后重新查询列表，运行期间新发现的漏洞也会进入队列。
+        并发度读取设置中的 max_concurrent_vuln_phases，与手动阶段共用信号量。
         """
         max_resumes = max(0, int(settings.auto_max_resumes))
         live_log.clear_auto_log()
@@ -184,13 +292,22 @@ class AutoMixin:
         # 本轮已尝试过的 vuln_id，避免 skipped/failed 被反复挑中
         attempted: set[int] = set()
         known_ids: set[int] = set()
+        in_flight: dict[int, str] = {}  # vuln_id → identifier
+        state_lock = threading.Lock()
 
         def mark(identifier: str, *, docker: bool | None = None, poc: bool | None = None) -> None:
-            entry = completed.setdefault(identifier, {"docker": False, "poc": False})
-            if docker is not None:
-                entry["docker"] = docker
-            if poc is not None:
-                entry["poc"] = poc
+            with state_lock:
+                entry = completed.setdefault(identifier, {"docker": False, "poc": False})
+                if docker is not None:
+                    entry["docker"] = docker
+                if poc is not None:
+                    entry["poc"] = poc
+
+        def current_label() -> str | None:
+            with state_lock:
+                if not in_flight:
+                    return None
+                return ", ".join(in_flight.values())
 
         def snapshot(
             *,
@@ -199,22 +316,32 @@ class AutoMixin:
             stopped: bool = False,
             stopping: bool = False,
         ) -> dict[str, Any]:
+            with state_lock:
+                completed_copy = {
+                    k: {"docker": bool(v.get("docker")), "poc": bool(v.get("poc"))}
+                    for k, v in completed.items()
+                }
             return {
                 "running": running,
                 "stopped": stopped,
                 "stopping": stopping,
                 "current": current,
-                "completed": completed,
+                "completed": completed_copy,
             }
+
+        def persist_current() -> None:
+            self._persist_auto_summary(snapshot(running=True, current=current_label()))
 
         summary = snapshot(running=True)
         self._persist_auto_summary(summary)
 
+        concurrency = self._auto_concurrency()
         initial = self._list_pending_auto_vulns()
         known_ids.update(int(item["vuln_id"]) for item in initial)
         self._auto_log(
-            f"全局自动模式开始：当前待处理 {len(initial)} 条（严重度优先，其次 CVE 新鲜度；"
-            f"失败最多接续 {max_resumes} 次；运行中新增漏洞会自动纳入）"
+            f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
+            f"（严重度优先，其次 CVE 新鲜度；失败最多接续 {max_resumes} 次；"
+            f"运行中新增漏洞会自动纳入）"
         )
         for i, item in enumerate(initial, start=1):
             self._auto_log(
@@ -224,130 +351,101 @@ class AutoMixin:
             )
 
         aborted = False
-        while True:
-            if self._auto_stop.is_set():
-                aborted = True
-                self._auto_log("已按请求停止，剩余漏洞未处理")
-                break
+        stop_wind_down_logged = False
+        # 线程池上限留余量，实际在途数由并发设置门控（设置变更可即时生效）
+        with ThreadPoolExecutor(max_workers=32, thread_name_prefix="auto-vuln") as pool:
+            futures: set = set()
+            future_vuln: dict = {}
 
-            pending = self._list_pending_auto_vulns(exclude_ids=attempted)
-            if not pending:
-                break
+            def _reap_done() -> None:
+                nonlocal aborted
+                done = {f for f in futures if f.done()}
+                for fut in done:
+                    futures.discard(fut)
+                    vuln_id = future_vuln.pop(fut, None)
+                    with state_lock:
+                        if vuln_id is not None:
+                            in_flight.pop(vuln_id, None)
+                    try:
+                        ok = fut.result()
+                    except Exception as exc:  # noqa: BLE001
+                        self._auto_log(f"并行任务异常：{exc}")
+                        ok = True
+                    if not ok:
+                        aborted = True
+                if done:
+                    persist_current()
 
-            # 运行中新出现的漏洞写入日志
-            new_items = [item for item in pending if int(item["vuln_id"]) not in known_ids]
-            if new_items:
-                self._auto_log(f"发现新增待处理漏洞 {len(new_items)} 条，已纳入队列")
-                for item in new_items:
-                    self._auto_log(
-                        f"  [新增] {item['identifier']} "
-                        f"severity={item['severity'] or '?'} status={item['status']} "
-                        f"job=#{item['job_id']}"
-                    )
-                    known_ids.add(int(item["vuln_id"]))
+            while True:
+                _reap_done()
 
-            item = pending[0]
-            vuln_id = int(item["vuln_id"])
-            job_id = int(item["job_id"])
-            identifier = str(item["identifier"])
-            attempted.add(vuln_id)
-            known_ids.add(vuln_id)
-            remaining = len(pending)
-            summary = snapshot(running=True, current=identifier)
-            self._persist_auto_summary(summary)
-
-            with SessionLocal() as db:
-                vuln = (
-                    db.query(Vulnerability)
-                    .options(
-                        joinedload(Vulnerability.docker_env),
-                        joinedload(Vulnerability.artifact),
-                    )
-                    .filter(Vulnerability.id == vuln_id)
-                    .first()
-                )
-                if not vuln:
-                    continue
-                if vuln.status == "completed":
-                    mark(identifier, docker=True, poc=True)
-                    self._persist_auto_summary(snapshot(running=True, current=identifier))
-                    self._auto_log(f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id)
-                    continue
-                docker_ok = self._vuln_container_running(vuln) or vuln.status == "docker_ready"
-
-            self._auto_log(
-                f"处理 {identifier}（剩余待处理约 {remaining}）",
-                job_id=job_id,
-                vuln_id=vuln_id,
-            )
-
-            if not docker_ok:
-                docker_ok, _ = self._run_phase_with_retries(
-                    job_id,
-                    vuln_id,
-                    "docker",
-                    max_resumes=max_resumes,
-                    identifier=identifier,
-                )
-                if self._auto_stop.is_set() and not docker_ok:
+                if self._auto_stop.is_set() or aborted:
                     aborted = True
+                    if futures:
+                        if not stop_wind_down_logged:
+                            self._auto_log("已按请求停止，等待在途任务收尾…")
+                            stop_wind_down_logged = True
+                        wait(futures, return_when=FIRST_COMPLETED)
+                        continue
+                    self._auto_log("已按请求停止，剩余漏洞未处理")
                     break
-                if docker_ok:
-                    mark(identifier, docker=True)
-                    self._persist_auto_summary(snapshot(running=True, current=identifier))
-                else:
-                    with SessionLocal() as db:
-                        vuln = db.get(Vulnerability, vuln_id)
-                        if vuln:
-                            vuln.status = "skipped"
-                            vuln.error = (
-                                f"自动模式：docker 失败，已接续 {max_resumes} 次后跳过"
-                                + (f"；原错误：{vuln.error}" if vuln.error else "")
-                            )
-                            db.commit()
-                    self._stop_vuln_container(job_id, vuln_id)
-                    continue
-            else:
-                self._auto_log(
-                    f"{identifier} 靶场已就绪，跳过 docker 构建",
-                    job_id=job_id,
-                    vuln_id=vuln_id,
-                )
-                mark(identifier, docker=True)
-                self._persist_auto_summary(snapshot(running=True, current=identifier))
 
-            poc_ok, _ = self._run_phase_with_retries(
-                job_id,
-                vuln_id,
-                "poc",
-                max_resumes=max_resumes,
-                identifier=identifier,
-            )
-            if self._auto_stop.is_set() and not poc_ok:
-                aborted = True
-                self._stop_vuln_container(job_id, vuln_id)
-                break
+                concurrency = self._auto_concurrency()
+                with state_lock:
+                    exclude = set(attempted) | set(in_flight.keys())
+                pending = self._list_pending_auto_vulns(exclude_ids=exclude)
 
-            if poc_ok:
-                mark(identifier, poc=True)
-                self._persist_auto_summary(snapshot(running=True, current=identifier))
-            else:
-                with SessionLocal() as db:
-                    vuln = db.get(Vulnerability, vuln_id)
-                    if vuln:
-                        vuln.status = "skipped"
-                        vuln.error = (
-                            f"自动模式：poc 失败，已接续 {max_resumes} 次后跳过"
-                            + (f"；原错误：{vuln.error}" if vuln.error else "")
+                new_items = [item for item in pending if int(item["vuln_id"]) not in known_ids]
+                if new_items:
+                    self._auto_log(f"发现新增待处理漏洞 {len(new_items)} 条，已纳入队列")
+                    for item in new_items:
+                        self._auto_log(
+                            f"  [新增] {item['identifier']} "
+                            f"severity={item['severity'] or '?'} status={item['status']} "
+                            f"job=#{item['job_id']}"
                         )
-                        db.commit()
+                        known_ids.add(int(item["vuln_id"]))
 
-            self._stop_vuln_container(job_id, vuln_id)
+                if not pending and not futures:
+                    break
+
+                slots = max(0, concurrency - len(futures))
+                launched = 0
+                for item in pending[:slots]:
+                    vuln_id = int(item["vuln_id"])
+                    identifier = str(item["identifier"])
+                    with state_lock:
+                        if vuln_id in in_flight or vuln_id in attempted:
+                            continue
+                        attempted.add(vuln_id)
+                        known_ids.add(vuln_id)
+                        in_flight[vuln_id] = identifier
+                    remaining = len(pending) - launched
+                    fut = pool.submit(
+                        self._process_auto_vuln,
+                        item,
+                        max_resumes=max_resumes,
+                        mark=mark,
+                        persist_current=persist_current,
+                        remaining_hint=remaining,
+                    )
+                    futures.add(fut)
+                    future_vuln[fut] = vuln_id
+                    launched += 1
+
+                if launched:
+                    persist_current()
+
+                if futures:
+                    wait(futures, return_when=FIRST_COMPLETED, timeout=1.0)
+                elif not pending:
+                    break
 
         summary = snapshot(running=False, stopped=aborted, stopping=False)
         self._persist_auto_summary(summary)
-        done_docker = sum(1 for v in completed.values() if v.get("docker"))
-        done_poc = sum(1 for v in completed.values() if v.get("poc"))
+        with state_lock:
+            done_docker = sum(1 for v in completed.values() if v.get("docker"))
+            done_poc = sum(1 for v in completed.values() if v.get("poc"))
         self._auto_log(
             ("全局自动模式已停止：" if aborted else "全局自动模式结束：")
             + f"完成 docker {done_docker}，完成 poc {done_poc}"

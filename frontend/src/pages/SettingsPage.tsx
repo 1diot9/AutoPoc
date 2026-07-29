@@ -109,7 +109,9 @@ export default function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">容器资源</CardTitle>
-          <CardDescription>控制 Docker 靶场容器使用的 CPU、内存上限，以及最大并发数量。</CardDescription>
+          <CardDescription>
+            控制 Docker 靶场容器使用的 CPU、内存上限，以及最大并发数量（同时作用于手动阶段与自动模式）。
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {settings ? (
@@ -126,7 +128,9 @@ export default function SettingsPage() {
                       setSettings({ ...settings, max_concurrent_vuln_phases: Number(e.target.value) })
                     }
                   />
-                  <p className="text-xs text-muted-foreground">同时运行的漏洞处理阶段数上限</p>
+                  <p className="text-xs text-muted-foreground">
+                    同时处理的漏洞数上限（手动 docker/poc 与自动模式共用）
+                  </p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="max-containers">最大容器数</Label>
