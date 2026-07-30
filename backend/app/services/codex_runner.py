@@ -14,6 +14,7 @@ from typing import Any, Callable
 from ..config import settings
 from .commentary_watchdog import CommentaryLoopWatchdog
 from .live_log import live_log, simplify_codex_event
+from .poc_observer import PocObserverConfig, PocObserverRuntime
 
 SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]{8,})", re.IGNORECASE)
 _STDERR_DIAG_LIMIT = 500
@@ -33,6 +34,9 @@ class CodexResult:
     loop_aborted: bool = False
     loop_reason: str = ""
     cancelled: bool = False
+    observer_aborted: bool = False
+    observer_reason: str = ""
+    observer_message: str = ""
 
     @property
     def parse_text(self) -> str:
@@ -48,6 +52,7 @@ class CodexResult:
             self.timed_out
             or self.loop_aborted
             or self.cancelled
+            or self.observer_aborted
             or self.returncode not in (0, None)
         )
 
@@ -69,6 +74,10 @@ class _StreamState:
     stderr_snapshot: str = ""
     loop_reason: str = ""
     abort_event: threading.Event = field(default_factory=threading.Event)
+    observer_aborted: bool = False
+    observer_reason: str = ""
+    observer_message: str = ""
+    proc_exited: bool = False
 
 def extract_session(
     stderr: str,
@@ -261,6 +270,7 @@ def _pump_jsonl(
     on_event: Callable[[dict[str, Any]], None] | None,
     on_session: Callable[[str], None] | None,
     watchdog: CommentaryLoopWatchdog | None = None,
+    observer: PocObserverRuntime | None = None,
 ) -> None:
     try:
         for line in iter(stream.readline, ""):
@@ -298,6 +308,13 @@ def _pump_jsonl(
                                 "text": f"aborted commentary loop: {reason}",
                             }
                         )
+                    break
+            if observer is not None:
+                try:
+                    observer.observe(raw)
+                except Exception:  # noqa: BLE001
+                    pass
+                if state.abort_event.is_set() and state.observer_aborted:
                     break
             ev = simplify_codex_event(raw)
             if not ev or not on_event:
@@ -371,6 +388,7 @@ class CodexRunner:
         conclude_timeout: int | None = None,
         needs_conclude: Callable[[CodexResult], bool] | None = None,
         cancel_event: threading.Event | None = None,
+        observer: PocObserverConfig | None = None,
     ) -> CodexResult:
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
@@ -387,21 +405,97 @@ class CodexRunner:
                 level = "ERROR" if ev.get("kind") == "error" else "DEBUG"
                 live_log.append_event(job_id, {**ev, "phase_label": stream_label}, level=level)
 
-        result = self._execute(
-            prompt,
-            cwd=cwd,
-            timeout=timeout,
-            log_path=log_path,
-            session_id=session_id,
-            on_event=on_event,
-            on_session=on_session,
-            stream_label=stream_label,
-            cancel_event=cancel_event,
+        overall_deadline = time.time() + max(1, int(timeout))
+        current_prompt = prompt
+        current_session = session_id
+        intervenes = 0
+        max_interrupts = (
+            max(0, int(observer.max_interrupts))
+            if observer is not None and observer.enabled
+            else 0
         )
+        merged_stdout: list[str] = []
+        merged_stderr: list[str] = []
+        result = CodexResult(returncode=1, stdout="", stderr="", session_id=session_id)
+
+        while True:
+            remaining = max(60, int(overall_deadline - time.time()))
+            if time.time() >= overall_deadline:
+                result.timed_out = True
+                result.returncode = 124
+                break
+
+            result = self._execute(
+                current_prompt,
+                cwd=cwd,
+                timeout=remaining,
+                log_path=log_path
+                if intervenes == 0
+                else (
+                    log_path.with_suffix(f".observer{intervenes}.log")
+                    if log_path
+                    else None
+                ),
+                session_id=current_session,
+                on_event=on_event,
+                on_session=on_session,
+                stream_label=stream_label
+                if intervenes == 0
+                else f"{stream_label}:observer{intervenes}",
+                cancel_event=cancel_event,
+                observer=observer if (observer and observer.enabled) else None,
+                observer_interrupts_remaining=max_interrupts - intervenes,
+            )
+            if result.stdout:
+                merged_stdout.append(result.stdout)
+            if result.stderr:
+                merged_stderr.append(result.stderr)
+
+            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                result.cancelled = True
+                result.stdout = "\n".join(merged_stdout)
+                result.stderr = "\n".join(merged_stderr)
+                return result
+
+            if (
+                result.observer_aborted
+                and result.session_id
+                and observer is not None
+                and observer.enabled
+                and intervenes < max_interrupts
+                and (result.observer_message or "").strip()
+            ):
+                if on_event:
+                    on_event(
+                        {
+                            "kind": "system",
+                            "text": (
+                                "Observer 打断并 resume 注入纠偏"
+                                + (
+                                    f"（{result.observer_reason}）"
+                                    if result.observer_reason
+                                    else ""
+                                )
+                            ),
+                        }
+                    )
+                current_prompt = result.observer_message.strip()
+                current_session = result.session_id
+                intervenes += 1
+                continue
+
+            break
+
+        result.stdout = "\n".join(merged_stdout) if merged_stdout else result.stdout
+        result.stderr = "\n".join(merged_stderr) if merged_stderr else result.stderr
 
         # 用户取消：不再进入 conclude，尽快退出
         if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
             result.cancelled = True
+            return result
+
+        # Observer 打断若未再续跑（无 message / 达上限），不走 conclude
+        if result.observer_aborted and not result.loop_aborted:
             return result
 
         should_conclude = False
@@ -438,10 +532,19 @@ class CodexRunner:
                             ),
                         }
                     )
+            conclude_remaining = max(
+                60,
+                min(
+                    conclude_timeout or settings.codex_timeout_conclude,
+                    int(overall_deadline - time.time()),
+                ),
+            )
+            if time.time() >= overall_deadline:
+                return result
             conclude = self._execute(
                 conclude_prompt,
                 cwd=cwd,
-                timeout=conclude_timeout or settings.codex_timeout_conclude,
+                timeout=conclude_remaining,
                 log_path=log_path.with_suffix(".conclude.log") if log_path else None,
                 session_id=result.session_id,
                 on_event=on_event,
@@ -469,6 +572,7 @@ class CodexRunner:
                 loop_aborted=result.loop_aborted or conclude.loop_aborted,
                 loop_reason=conclude.loop_reason or result.loop_reason,
                 cancelled=conclude.cancelled,
+                observer_aborted=False,
             )
             # 若收尾写出了可用正文，用收尾的 exit；否则保留首轮失败码便于上层诊断
             if conclude.returncode == 0 and (conclude.last_message or conclude.agent_text):
@@ -491,6 +595,8 @@ class CodexRunner:
         on_session: Callable[[str], None] | None = None,
         stream_label: str = "codex",
         cancel_event: threading.Event | None = None,
+        observer: PocObserverConfig | None = None,
+        observer_interrupts_remaining: int = 0,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
         out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
@@ -511,6 +617,14 @@ class CodexRunner:
                 max_repeated_segments=settings.codex_loop_max_repeated_segments,
                 max_stale_agent_messages=settings.codex_loop_max_stale_agent_messages,
                 max_near_duplicate_messages=settings.codex_loop_max_near_duplicate_messages,
+            )
+        observer_runtime: PocObserverRuntime | None = None
+        if observer is not None and observer.enabled and observer_interrupts_remaining > 0:
+            observer_runtime = PocObserverRuntime(
+                observer,
+                state,
+                on_event=on_event,
+                interrupts_remaining=observer_interrupts_remaining,
             )
 
         def _on_session(sid: str) -> None:
@@ -537,7 +651,7 @@ class CodexRunner:
         assert proc.stdout and proc.stderr
         t_out = threading.Thread(
             target=_pump_jsonl,
-            args=(proc.stdout, state, on_event, _on_session, watchdog),
+            args=(proc.stdout, state, on_event, _on_session, watchdog, observer_runtime),
             daemon=True,
         )
         t_err = threading.Thread(
@@ -550,6 +664,7 @@ class CodexRunner:
 
         timed_out = False
         loop_aborted = False
+        observer_aborted = False
         cancelled = False
         deadline = started + timeout
         try:
@@ -559,7 +674,10 @@ class CodexRunner:
                     _kill_process_tree(proc)
                     break
                 if state.abort_event.is_set():
-                    loop_aborted = True
+                    if state.observer_aborted:
+                        observer_aborted = True
+                    else:
+                        loop_aborted = True
                     _kill_process_tree(proc)
                     break
                 if proc.poll() is not None:
@@ -575,6 +693,7 @@ class CodexRunner:
                 else:
                     state.abort_event.wait(timeout=min(0.5, remaining))
         finally:
+            state.proc_exited = True
             with self._lock:
                 if proc in self._active_procs:
                     self._active_procs.remove(proc)
@@ -585,10 +704,18 @@ class CodexRunner:
         stdout = "".join(state.stdout_chunks)
         stderr = state.stderr_snapshot or "".join(state.stderr_chunks)
         loop_reason = state.loop_reason
+        observer_reason = state.observer_reason
+        observer_message = state.observer_message
         if loop_aborted:
             diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
             stderr += (
                 f"\n[autopoc] aborted commentary loop: {loop_reason}\n"
+                f"[autopoc] stderr_tail: {diag}\n"
+            )
+        if observer_aborted:
+            diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
+            stderr += (
+                f"\n[autopoc] observer interrupt: {observer_reason}\n"
                 f"[autopoc] stderr_tail: {diag}\n"
             )
         if cancelled:
@@ -630,6 +757,8 @@ class CodexRunner:
             rc = 124
         elif loop_aborted:
             rc = 125
+        elif observer_aborted:
+            rc = 126
         else:
             rc = proc.returncode if proc.returncode is not None else 0
         if timed_out and proc.returncode in (137, -9):
@@ -648,6 +777,9 @@ class CodexRunner:
             loop_aborted=loop_aborted,
             loop_reason=loop_reason,
             cancelled=cancelled,
+            observer_aborted=observer_aborted,
+            observer_reason=observer_reason,
+            observer_message=observer_message,
         )
 
         if log_path:
@@ -666,6 +798,8 @@ class CodexRunner:
                         f"# timed_out: {result.timed_out}",
                         f"# loop_aborted: {result.loop_aborted}",
                         f"# loop_reason: {result.loop_reason or ''}",
+                        f"# observer_aborted: {result.observer_aborted}",
+                        f"# observer_reason: {result.observer_reason or ''}",
                         f"# last_message_file: {out_file}",
                         "",
                         "## STDERR",

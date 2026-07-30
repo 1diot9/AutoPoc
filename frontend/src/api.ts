@@ -207,6 +207,10 @@ export type AppSettings = {
   backup_interval_hours: number
   backup_keep: number
   backup_dir: string
+  poc_observer_enabled: boolean
+  poc_observer_window_turns: number
+  poc_observer_max_interrupts: number
+  poc_observer_cooldown_turns: number
 }
 
 export type BackupFile = {

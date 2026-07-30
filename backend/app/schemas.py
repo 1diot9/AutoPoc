@@ -203,6 +203,10 @@ class SettingsOut(BaseModel):
     backup_interval_hours: int = 24
     backup_keep: int = 7
     backup_dir: str = ""
+    poc_observer_enabled: bool = True
+    poc_observer_window_turns: int = 6
+    poc_observer_max_interrupts: int = 2
+    poc_observer_cooldown_turns: int = 2
 
     model_config = {"from_attributes": True}
 
@@ -221,6 +225,10 @@ class SettingsUpdate(BaseModel):
     backup_interval_hours: int | None = None
     backup_keep: int | None = None
     backup_dir: str | None = None
+    poc_observer_enabled: bool | None = None
+    poc_observer_window_turns: int | None = None
+    poc_observer_max_interrupts: int | None = None
+    poc_observer_cooldown_turns: int | None = None
 
 
 class PocProxyOut(BaseModel):

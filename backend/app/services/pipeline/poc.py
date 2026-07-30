@@ -8,11 +8,12 @@ from typing import Any
 from sqlalchemy.orm import Session, joinedload
 
 from ...config import ROOT_DIR, settings
-from ...models import Artifact, PhaseRun, SessionLocal, Vulnerability
+from ...models import AppSettings, Artifact, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..aliases import parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
+from ..poc_observer import PocObserverConfig
 from .util import (
     assess_poc_progress,
     ensure_failure_reason,
@@ -261,11 +262,74 @@ class PocMixin:
             def needs_conclude(r: CodexResult) -> bool:
                 if getattr(r, "loop_aborted", False):
                     return True
+                if getattr(r, "observer_aborted", False):
+                    return False
                 meta = load_poc_result_meta(work)
                 if poc_is_completed(work, report, nuclei, exp, meta):
                     return False
                 # 未达 completed 条件时尽量收尾补齐产物
                 return bool(r.session_id)
+
+            settings_row = db.query(AppSettings).first()
+            progress_for_observer = assess_poc_progress(work, report, nuclei, exp)
+            focus = str(progress_for_observer.get("focus") or "artifacts")
+            goal_summary = (
+                "PoC phase goals: Chinese report.md; generic Python PoC; "
+                "nuclei/*.yaml; Enten paired exp .go+.yml; result.json with "
+                "reproduction_result=success and nuclei_result=hit. "
+                f"Current focus={focus}. "
+                + (
+                    "Closed-source: external target only; no docker lab rebuild."
+                    if is_closed
+                    else "Open-source: use local Docker lab in env.json for self-test only."
+                )
+            )
+            observer_cfg: PocObserverConfig | None = None
+            if settings_row is None or bool(
+                getattr(settings_row, "poc_observer_enabled", True)
+            ):
+                window = int(
+                    getattr(settings_row, "poc_observer_window_turns", 6)
+                    if settings_row
+                    else 6
+                )
+                max_intr = int(
+                    getattr(settings_row, "poc_observer_max_interrupts", 2)
+                    if settings_row
+                    else 2
+                )
+                cooldown = int(
+                    getattr(settings_row, "poc_observer_cooldown_turns", 2)
+                    if settings_row
+                    else 2
+                )
+                observer_cfg = PocObserverConfig(
+                    enabled=True if settings_row is None else bool(
+                        settings_row.poc_observer_enabled
+                    ),
+                    window_turns=max(1, min(30, window)),
+                    max_interrupts=max(0, min(10, max_intr)),
+                    cooldown_turns=max(0, min(20, cooldown)),
+                    goal_summary=goal_summary,
+                    focus=focus,
+                    closed_source=is_closed,
+                    work_dir=work,
+                    report_path=report,
+                    nuclei_path=nuclei,
+                    exp_path=exp,
+                )
+                live_log.append_vuln(
+                    vuln.job_id,
+                    vuln.id,
+                    (
+                        "PoC Observer 已启用"
+                        f"（window={observer_cfg.window_turns}, "
+                        f"max_interrupts={observer_cfg.max_interrupts}, "
+                        f"cooldown={observer_cfg.cooldown_turns}, focus={focus}）"
+                    ),
+                    source="pipeline",
+                    level="INFO",
+                )
 
             result = codex_runner.run(
                 prompt,
@@ -281,6 +345,7 @@ class PocMixin:
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
                 cancel_event=cancel_event,
+                observer=observer_cfg,
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):

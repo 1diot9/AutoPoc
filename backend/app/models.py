@@ -182,6 +182,11 @@ class AppSettings(Base):
     backup_interval_hours: Mapped[int] = mapped_column(Integer, default=24)
     backup_keep: Mapped[int] = mapped_column(Integer, default=7)
     backup_dir: Mapped[str] = mapped_column(String(1024), default="")
+    # PoC Observer（目标漂移审查）
+    poc_observer_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    poc_observer_window_turns: Mapped[int] = mapped_column(Integer, default=6)
+    poc_observer_max_interrupts: Mapped[int] = mapped_column(Integer, default=2)
+    poc_observer_cooldown_turns: Mapped[int] = mapped_column(Integer, default=2)
 
 
 class PocProxy(Base):
@@ -345,6 +350,34 @@ def _migrate_app_settings() -> None:
         if "backup_dir" not in names:
             conn.execute(
                 text("ALTER TABLE app_settings ADD COLUMN backup_dir VARCHAR(1024) DEFAULT ''")
+            )
+        if "poc_observer_enabled" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN poc_observer_enabled "
+                    "BOOLEAN DEFAULT 1"
+                )
+            )
+        if "poc_observer_window_turns" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN poc_observer_window_turns "
+                    "INTEGER DEFAULT 6"
+                )
+            )
+        if "poc_observer_max_interrupts" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN poc_observer_max_interrupts "
+                    "INTEGER DEFAULT 2"
+                )
+            )
+        if "poc_observer_cooldown_turns" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN poc_observer_cooldown_turns "
+                    "INTEGER DEFAULT 2"
+                )
             )
         conn.commit()
 

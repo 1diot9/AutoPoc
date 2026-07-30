@@ -68,6 +68,18 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         data["kb_mcp_host"] = host
         if kb_mcp_manager.status().running and host != (row.kb_mcp_host or ""):
             raise HTTPException(400, "MCP 运行中无法更改绑定地址，请先停止")
+    if "poc_observer_window_turns" in data and data["poc_observer_window_turns"] is not None:
+        n = int(data["poc_observer_window_turns"])
+        if n < 1 or n > 30:
+            raise HTTPException(400, "poc_observer_window_turns 必须在 1–30")
+    if "poc_observer_max_interrupts" in data and data["poc_observer_max_interrupts"] is not None:
+        n = int(data["poc_observer_max_interrupts"])
+        if n < 0 or n > 10:
+            raise HTTPException(400, "poc_observer_max_interrupts 必须在 0–10")
+    if "poc_observer_cooldown_turns" in data and data["poc_observer_cooldown_turns"] is not None:
+        n = int(data["poc_observer_cooldown_turns"])
+        if n < 0 or n > 20:
+            raise HTTPException(400, "poc_observer_cooldown_turns 必须在 0–20")
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()

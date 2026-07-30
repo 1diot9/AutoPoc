@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 
 const NAV_ITEMS = [
   { id: 'container', label: '容器资源' },
+  { id: 'observer', label: 'PoC Observer' },
   { id: 'proxy', label: 'PoC 代理池' },
   { id: 'mcp', label: '漏洞库 MCP' },
   { id: 'log', label: '日志清理' },
@@ -255,7 +256,7 @@ export default function SettingsPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight">设置</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          配置运行时资源限制、PoC 代理池与 Agent 漏洞库 MCP
+          配置运行时资源限制、PoC Observer、代理池与 Agent 漏洞库 MCP
         </p>
       </div>
 
@@ -324,6 +325,98 @@ export default function SettingsPage() {
                     }
                   />
                   <p className="text-xs text-muted-foreground">CPU 核心数（可为小数）</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <Button onClick={save} disabled={busy}>
+                  {busy ? '保存中…' : '保存设置'}
+                </Button>
+                {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+                {error && <span className="text-sm text-destructive">{error}</span>}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card id="section-observer">
+        <CardHeader>
+          <CardTitle className="text-base">PoC Observer</CardTitle>
+          <CardDescription>
+            在编写 PoC 的长任务中，基于冻结目标审查近几轮执行是否仍有效。仅在确认偏移时打断并注入纠偏消息续跑；误报不杀原进程。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.poc_observer_enabled ?? true)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, poc_observer_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 PoC Observer</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    仅作用于 poc 阶段；规则筛可疑后异步 LLM 确认
+                  </p>
+                </span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="observer-window">滑动窗口（turn）</Label>
+                  <Input
+                    id="observer-window"
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={settings.poc_observer_window_turns ?? 6}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        poc_observer_window_turns: Number(e.target.value),
+                      })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">审查最近 N 轮 Agent turn，默认 6</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="observer-max">最大打断次数</Label>
+                  <Input
+                    id="observer-max"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={settings.poc_observer_max_interrupts ?? 2}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        poc_observer_max_interrupts: Number(e.target.value),
+                      })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">单次 PoC 内最多 kill+resume 次数</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="observer-cooldown">冷却（turn）</Label>
+                  <Input
+                    id="observer-cooldown"
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={settings.poc_observer_cooldown_turns ?? 2}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        poc_observer_cooldown_turns: Number(e.target.value),
+                      })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">continue 后若干 turn 内不再审查</p>
                 </div>
               </div>
               <div className="flex items-center gap-3">
