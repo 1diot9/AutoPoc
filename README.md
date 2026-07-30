@@ -15,8 +15,17 @@
 **一键（后台）**
 
 ```bash
-./scripts/start.sh   # 启动前后端
-./scripts/stop.sh    # 停止前后端
+# macOS / Linux
+./scripts/start.sh                 # 启动前后端（仅本机 127.0.0.1）
+./scripts/start.sh --host 0.0.0.0  # 对所有网卡开放（局域网可访问）
+./scripts/stop.sh                  # 停止前后端
+```
+
+```bat
+REM Windows（推荐 cmd，避免 PowerShell 执行策略问题）
+scripts\start.cmd
+scripts\start.cmd --host 0.0.0.0
+scripts\stop.cmd
 ```
 
 日志目录：`.run/backend.log`、`.run/frontend.log`
@@ -24,12 +33,20 @@
 **分终端（前台调试）**
 
 ```bash
-./scripts/dev-backend.sh
-./scripts/dev-frontend.sh
+# macOS / Linux
+./scripts/dev-backend.sh                 # 可选 --host 0.0.0.0
+./scripts/dev-frontend.sh                # 可选 --host 0.0.0.0
+```
+
+```bat
+REM Windows
+scripts\dev-backend.cmd
+scripts\dev-frontend.cmd --host 0.0.0.0
 ```
 
 - API: http://127.0.0.1:8000
 - UI: http://127.0.0.1:5173
+- 绑定 `0.0.0.0` 时，可用本机局域网 IP 从其他设备访问 UI / API
 
 ## 流水线
 

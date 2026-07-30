@@ -8,6 +8,36 @@ FRONTEND_PID="$RUN_DIR/frontend.pid"
 BACKEND_LOG="$RUN_DIR/backend.log"
 FRONTEND_LOG="$RUN_DIR/frontend.log"
 
+HOST="127.0.0.1"
+
+usage() {
+  cat <<EOF
+用法: $(basename "$0") [--host ADDR]
+
+  --host, -H ADDR   绑定地址（默认 127.0.0.1；对局域网开放可用 0.0.0.0）
+  -h, --help        显示帮助
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host|-H)
+      [[ $# -ge 2 ]] || { echo "缺少 --host 参数值" >&2; exit 1; }
+      HOST="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "未知参数: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
 mkdir -p "$RUN_DIR"
 
 is_running() {
@@ -35,7 +65,7 @@ for port in 8000 5173; do
   fi
 done
 
-echo "正在启动 AutoPoc…"
+echo "正在启动 AutoPoc（host=$HOST）…"
 
 # 后端
 cd "$ROOT/backend"
@@ -48,7 +78,7 @@ fi
 # --reload-dir：只监视应用代码，避免 data/ 等运行时文件误触发重载。
 nohup "$ROOT/backend/.venv/bin/uvicorn" app.main:app \
   --app-dir "$ROOT/backend" \
-  --host 127.0.0.1 \
+  --host "$HOST" \
   --port 8000 \
   --reload \
   --reload-dir "$ROOT/backend/app" \
@@ -61,7 +91,7 @@ cd "$ROOT/frontend"
 if [[ ! -d node_modules ]]; then
   npm install
 fi
-nohup npm run dev -- --host 127.0.0.1 --port 5173 >"$FRONTEND_LOG" 2>&1 &
+nohup npm run dev -- --host "$HOST" --port 5173 >"$FRONTEND_LOG" 2>&1 &
 echo $! >"$FRONTEND_PID"
 
 sleep 1
@@ -77,10 +107,18 @@ if ! is_running "$FRONTEND_PID"; then
   exit 1
 fi
 
+DISPLAY_HOST="$HOST"
+if [[ "$HOST" == "0.0.0.0" ]]; then
+  DISPLAY_HOST="127.0.0.1"
+fi
+
 echo ""
-echo "AutoPoc 已启动"
-echo "  API:  http://127.0.0.1:8000"
-echo "  UI:   http://127.0.0.1:5173"
+echo "AutoPoc 已启动（绑定 $HOST）"
+echo "  API:  http://${DISPLAY_HOST}:8000"
+echo "  UI:   http://${DISPLAY_HOST}:5173"
+if [[ "$HOST" == "0.0.0.0" ]]; then
+  echo "  提示: 已对所有网卡开放，可用本机局域网 IP 从其他设备访问"
+fi
 echo "  日志: $RUN_DIR/*.log"
 echo "  停止: ./scripts/stop.sh"
 echo ""
