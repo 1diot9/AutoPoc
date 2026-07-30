@@ -6,6 +6,7 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - A previous turn already researched images, started a build, and/or partially stood up a container.
 - Do **not** restart from scratch. Reuse prior work under `./build/`, any existing `env.json`, and containers labeled for this vuln.
 - Inspect the working directory and Docker state first (`ls`, `docker ps -a --filter label=autopoc=1`, existing Dockerfile) and continue from unfinished work.
+- If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
 
 ## Goals (unchanged)
 1. Prefer an existing public image over rebuilding from scratch.

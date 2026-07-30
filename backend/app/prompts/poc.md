@@ -2,6 +2,8 @@
 
 You are helping AutoPoc reproduce one vulnerability (Java **or** Node.js ecosystem) against the local Docker lab described in `env.json` and `vuln.json`.
 
+If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
+
 ## AutoPoc vulnerability knowledge base MCP (`autopoc-vuln-kb`)
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when this MCP is available):

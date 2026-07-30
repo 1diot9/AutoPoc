@@ -2,6 +2,8 @@
 
 You are helping AutoPoc stand up the smallest Docker environment that can reproduce the vulnerability described in `vuln.json` (Java/JVM **or** Node.js ecosystem).
 
+If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
+
 ## Goals
 1. Prefer an existing public image (vulhub, official old tags, community labs) over building from scratch.
 2. If building, keep Dockerfile minimal and place build context under `./build/`.

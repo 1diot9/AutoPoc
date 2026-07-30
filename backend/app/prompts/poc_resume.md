@@ -6,6 +6,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 - A previous turn already researched and/or partially reproduced this issue.
 - Do **not** restart from scratch. Reuse prior findings, files, and conclusions in this session.
 - Inspect the working directory first (`ls`, existing scripts, `../report.md`, `../nuclei/`, `../exp/`) and continue from the unfinished work.
+- If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
 
 ## Goals (unchanged)
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).

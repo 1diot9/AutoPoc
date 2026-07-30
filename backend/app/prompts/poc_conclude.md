@@ -10,6 +10,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 5. Language check (minimal edits only): if `../report.md` or PoC `-h`/`--help`/comments are still English, convert them to Chinese before writing `result.json`.
 6. PoC language check: the deliverable PoC must be a **generic Python (`.py`) verification script** (CLI target args; not container-lab-only). If only a non-Python or lab-hardcoded script exists but exploit steps are already clear, do a minimal rewrite from confirmed facts (no new research); otherwise leave as-is and reflect honesty in `result.json` / notes. Also check filename: rename to `cve_{year}_{number}.py` (CVE known) or `{component}_{description}.py` (no CVE) if current name is a generic `exploit.py` / `poc.py` / etc.
 7. If exploit logic is already clear in PoC/report but `../exp/` lacks a paired `.go`+`.yml` under `{app}/`, add a best-effort Enten module from confirmed facts only (no new research). Spec: `templates/enten-format.md`. For code-execution vulns, include a base64 bytecode/payload attack when the confirmed path supports it; do not invent unsupported loaders.
+8. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: why the phase is not pipeline-`completed`, what is missing or wrong (`report` / PoC / nuclei / Enten / reproduction / nuclei hit), what was already tried, and concrete next steps. Prefer Chinese for the body text.
 
 ## result.json schema
 ```json
@@ -26,9 +27,29 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 }
 ```
 
+## failure_reason.md (mandatory in conclude)
+```markdown
+# poc phase failure reason
+
+## Summary
+（一句话说明为何未达 completed）
+
+## Missing or incorrect
+- …
+
+## What was attempted
+- …
+
+## Blockers
+- …
+
+## Suggested next steps
+- …
+```
+
 Rules:
 - `reproduction_result` must reflect evidence, not aspiration.
 - If unsure, use `unknown` / `fail` rather than `success`.
 - Pipeline **completed** requires: full suite (`../report.md` + PoC + `../nuclei/*.yaml` + paired `../exp/{app}/*.go`+`*.yml`) **and** `reproduction_result=success` **and** `nuclei_result=hit`. Write honest values even if that means the phase will be marked failed.
 - Prefer filling any missing required artifacts from confirmed facts; set `exp_path` only if files exist.
-- After writing `result.json`, print one short confirmation line and stop.
+- After writing `result.json` and `failure_reason.md`, print one short confirmation line and stop.

@@ -12,7 +12,9 @@ from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
 from .util import (
+    ensure_failure_reason,
     first_json_from_result,
+    format_failure_reason_context,
     format_resume_instruction,
     load_poc_result_meta,
     poc_incomplete_reason,
@@ -138,12 +140,14 @@ class PocMixin:
                 json.dumps(env_meta, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
+            failure_ctx = format_failure_reason_context(work)
             if use_resume and session_id:
                 prompt = (
                     load_prompt("poc_resume.md")
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
                     + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`,"
                     + f" and Enten exp under `{exp}`.\n"
+                    + failure_ctx
                     + format_resume_instruction(instruction)
                 )
                 msg = f"接续 Codex POC session={session_id}"
@@ -163,6 +167,7 @@ class PocMixin:
                     "(JSON already on disk; do not expect them inline)."
                     + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`,"
                     + f" and Enten exp (paired .go+.yml under `{{app}}/`) in `{exp}`.\n"
+                    + failure_ctx
                 )
                 live_log.append_vuln(
                     vuln.job_id,
@@ -289,6 +294,15 @@ class PocMixin:
                     artifact.notes = disk_meta.get("notes")
                 vuln.status = "completed"
                 vuln.error = None
+                removed = paths.clear_vuln_failure_reasons(vuln.job_id, vuln.id)
+                if removed:
+                    live_log.append_vuln(
+                        vuln.job_id,
+                        vuln.id,
+                        f"已删除失败原因文档：{', '.join(removed)}（completed）",
+                        source="pipeline",
+                        level="INFO",
+                    )
                 run_status = "succeeded" if result.returncode == 0 else "succeeded_with_warnings"
                 if result.returncode != 0:
                     extra = f"[autopoc] exit={result.returncode}; suite complete"
@@ -311,6 +325,12 @@ class PocMixin:
                 result_meta.get("notes")
                 or stderr_hint
                 or f"poc phase failed (exit {result.returncode})"
+            )
+            ensure_failure_reason(
+                work,
+                phase="poc",
+                summary=vuln.error,
+                extra=stderr_hint or None,
             )
             self._finish_phase_run(
                 db,

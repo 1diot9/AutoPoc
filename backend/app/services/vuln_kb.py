@@ -26,7 +26,7 @@ HARD_POC_OUTPUT_MAX = 200_000
 _POC_SCRIPT_PREFERENCE = ("exploit.py", "poc.py", "detect.py", "main.py")
 
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
-_POC_SKIP_NAMES = frozenset({"result.json", "env.json", "vuln.json"})
+_POC_SKIP_NAMES = frozenset({"result.json", "env.json", "vuln.json", "failure_reason.md"})
 _TEXT_EXTS = frozenset(
     {
         ".py",

@@ -13,7 +13,9 @@ from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
 from .util import (
+    ensure_failure_reason,
     first_json_from_result,
+    format_failure_reason_context,
     format_resume_instruction,
     lab_container_naming,
     load_json_file,
@@ -128,10 +130,12 @@ class DockerMixin:
                 encoding="utf-8",
             )
 
+            failure_ctx = format_failure_reason_context(work)
             if use_resume and session_id:
                 prompt = (
                     load_prompt("docker_resume.md")
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` if needed.\n"
+                    + failure_ctx
                     + format_resume_instruction(instruction)
                 )
                 msg = f"接续 Codex Docker session={session_id}"
@@ -149,6 +153,7 @@ class DockerMixin:
                     load_prompt("docker.md")
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` "
                     "(JSON already on disk; do not expect them inline).\n"
+                    + failure_ctx
                 )
                 live_log.append_vuln(
                     vuln.job_id,
@@ -241,6 +246,15 @@ class DockerMixin:
             final_session = result.session_id or session_id
             accepted = bool(env_meta.get("accepted", bool(docker_env.container_id)))
             if accepted and docker_env.status == "running":
+                # docker 成功：本阶段失败原因已过时；vuln completed 时还会清 poc 侧
+                if paths.clear_failure_reason(work):
+                    live_log.append_vuln(
+                        vuln.job_id,
+                        vuln.id,
+                        "已删除 docker/failure_reason.md（靶场就绪）",
+                        source="pipeline",
+                        level="INFO",
+                    )
                 vuln.status = "docker_ready"
                 self._finish_phase_run(
                     db,
@@ -254,6 +268,12 @@ class DockerMixin:
 
             vuln.status = "failed"
             vuln.error = env_meta.get("notes") or f"docker phase failed (exit {result.returncode})"
+            ensure_failure_reason(
+                work,
+                phase="docker",
+                summary=vuln.error,
+                extra=result.stderr_tail() or None,
+            )
             self._finish_phase_run(
                 db,
                 run,

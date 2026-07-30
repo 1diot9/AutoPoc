@@ -66,8 +66,8 @@ AutoPoc/
 
 ```
 data/jobs/{job_id}/vulns/{vuln_id}/
-  docker/
-  poc/
+  docker/          # env.json；failure_reason.md（conclude 落盘，接续引用，completed 删除）
+  poc/             # result.json；failure_reason.md（同上）
   nuclei/
   exp/           # Enten：{组件名}/xxx.go + xxx.yml
   report.md
