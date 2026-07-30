@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     codex_timeout_discover: int = 900
     codex_timeout_docker: int = 1800
     codex_timeout_poc: int = 2400
-    codex_timeout_conclude: int = 300  # 超时/失败后 resume 收尾
+    codex_timeout_conclude: int = 600  # 超时/失败后 resume 收尾
     # commentary 死循环看门狗（JSONL 流式检测）
     codex_loop_watchdog: bool = True
     codex_loop_max_think_tags: int = 8
