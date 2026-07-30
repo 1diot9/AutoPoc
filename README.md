@@ -144,8 +144,10 @@ scripts\vuln-kb-mcp.cmd --transport http --host 0.0.0.0 --port 8765
 | `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本（`offset` / `full` 拉全文） |
 | `get_poc_meta` | 列出可运行 `.py`、argparse 参数、靶场建议 URL |
 | `run_poc` | 本机执行 PoC（`args` 按参数名填，或 `extra_args` 透传 CLI） |
+| `run_nuclei` | 批量用库内 nuclei 模板扫描目标（单次最多 10 条模板规则） |
 
-执行示例：先 `get_poc_meta(vuln_id=…)`，再 `run_poc(vuln_id=…, script="exploit.py", args={"url": "http://127.0.0.1:PORT"})`。仅对已授权目标使用；超时默认 `AUTOPOC_POC_RUN_TIMEOUT`（120s）。
+执行示例：先 `get_poc_meta(vuln_id=…)`，再 `run_poc(vuln_id=…, script="exploit.py", args={"url": "http://127.0.0.1:PORT"})`。  
+Nuclei：`search_vulns(…, limit=10)` → `run_nuclei(vuln_ids=[…], target="http://TARGET")`。仅对已授权目标使用；PoC 超时默认 `AUTOPOC_POC_RUN_TIMEOUT`（120s），nuclei 整批默认 300s。
 
 ## 目录
 

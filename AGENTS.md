@@ -61,7 +61,7 @@ AutoPoc/
 - `env.json` 应写明 `runtime`: `java` | `nodejs` | `python`，并按运行时填充对应调试端口。
 - **容器命名**（强制）：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`（如 `-mysql` / `-postgres`）；`slug` 优先为小写 CVE（`cve-2024-42681`），否则为 identifier 规范化结果。docker 阶段会把约定写入 `vuln.json` → `naming`。
 - PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；交付物仍是通用 Python PoC。
-- **漏洞库 MCP**（`autopoc-vuln-kb`）：查询 completed 产物作参考，并可执行库中 Python PoC；`search_vulns` → `get_vuln` / `list_artifact_files` → `get_artifact`（分页拉全文）；执行：`get_poc_meta` → `run_poc`（仅授权目标）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
+- **漏洞库 MCP**（`autopoc-vuln-kb`）：查询 completed 产物作参考，并可执行库中 Python PoC / Nuclei 模板；`search_vulns` → `get_vuln` / `list_artifact_files` → `get_artifact`（分页拉全文）；执行：`get_poc_meta` → `run_poc`，或 `run_nuclei(vuln_ids, target)`（单次最多 10 条模板规则；仅授权目标）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
 
 ### 漏洞目录布局
 

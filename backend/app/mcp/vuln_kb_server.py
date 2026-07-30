@@ -49,9 +49,14 @@ PoC execution workflow (authorized targets / labs only):
    - If parse_ok=false, pass raw CLI tokens via `extra_args` (e.g. ["-u", "http://…"])
    - Omit `script` to use default_script (exploit.py / poc.py / …)
 
+Nuclei scan workflow (authorized targets / labs only):
+1. search_vulns — pick candidates with nuclei templates (prefer limit≤10)
+2. run_nuclei(vuln_ids=[…], target="http://…") — batch scan; max 10 template rules per call
+   - If template_count would exceed 10, reduce vuln_ids and retry
+
 Never rely on host filesystem paths. Always fetch content via get_artifact.
 Do not copy historical PoCs verbatim as the current deliverable.
-Only run PoCs against targets you are authorized to test.
+Only run PoCs / nuclei against targets you are authorized to test.
 """
 
 
@@ -295,6 +300,60 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
                     script=script,
                     args=args,
                     extra_args=extra_args,
+                    timeout=timeout,
+                    max_output_chars=max_output_chars,
+                )
+            )
+        except VulnKbError as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def run_nuclei(
+        vuln_ids: Annotated[
+            list[int],
+            Field(
+                description=(
+                    "漏洞库 ID 列表（建议先 search_vulns）；"
+                    f"最多 {vuln_kb.MAX_NUCLEI_RULES} 个，且展开后模板总数也不得超过该上限"
+                ),
+            ),
+        ],
+        target: Annotated[
+            str,
+            Field(
+                description="扫描目标 URL/host；多目标时换行分隔",
+            ),
+        ],
+        extra_flags: Annotated[
+            str | None,
+            Field(
+                description="附加 nuclei CLI 参数（按空白拆分透传，勿含 shell 元字符），如 \"-rate-limit 50\"",
+            ),
+        ] = None,
+        timeout: Annotated[
+            int | None,
+            Field(
+                description="整批超时秒数，默认 300，范围 1–3600（按有模板的条目均分）",
+                ge=1,
+                le=3600,
+            ),
+        ] = None,
+        max_output_chars: Annotated[
+            int,
+            Field(
+                description="每条结果 output 最多返回字符数，默认 50000",
+                ge=1000,
+                le=200000,
+            ),
+        ] = 50000,
+    ) -> str:
+        """用库内 nuclei 模板批量扫描目标。单次最多 10 条模板规则；返回 hit_count 与每条结果。"""
+        try:
+            return _json(
+                vuln_kb.run_nuclei(
+                    vuln_ids=vuln_ids,
+                    target=target,
+                    extra_flags=extra_flags,
                     timeout=timeout,
                     max_output_chars=max_output_chars,
                 )

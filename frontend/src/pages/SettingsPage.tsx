@@ -449,7 +449,8 @@ export default function SettingsPage() {
             <StatusBadge status={running ? 'running' : 'stopped'} />
           </div>
           <CardDescription>
-            以 HTTP（Streamable HTTP）对外提供 completed 漏洞查询，供 Cursor / Codex 等 Agent
+            以 HTTP（Streamable HTTP）对外提供 completed 漏洞查询、PoC 执行与 Nuclei 批量扫描（
+            <code className="text-xs">run_nuclei</code>，单次最多 10 条模板），供 Cursor / Codex 等 Agent
             使用。全文经 MCP 拉取，不暴露本机路径。
           </CardDescription>
         </CardHeader>

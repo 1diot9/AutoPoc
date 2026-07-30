@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..config import settings
 from ..models import Artifact, SessionLocal, Vulnerability
-from . import poc_runner
+from . import nuclei_runner, poc_runner
 from .enten_exp import list_exp_files as _list_enten_exp_files
 
 ArtifactKind = Literal["report", "poc", "nuclei", "exp"]
@@ -23,6 +24,10 @@ DEFAULT_SEARCH_LIMIT = 10
 MAX_SEARCH_LIMIT = 50
 DEFAULT_POC_OUTPUT_CHARS = 50_000
 HARD_POC_OUTPUT_MAX = 200_000
+DEFAULT_NUCLEI_OUTPUT_CHARS = 50_000
+HARD_NUCLEI_OUTPUT_MAX = 200_000
+MAX_NUCLEI_RULES = 10
+DEFAULT_NUCLEI_TIMEOUT = 300
 _POC_SCRIPT_PREFERENCE = ("exploit.py", "poc.py", "detect.py", "main.py")
 
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
@@ -610,6 +615,230 @@ def run_poc(
             "stderr_truncated": stderr_truncated,
             "max_output_chars": out_limit,
             "warning": "仅对已授权目标使用；本工具会在本机真实执行 PoC 网络请求。",
+        }
+    finally:
+        if own_session:
+            db.close()
+
+
+def run_nuclei(
+    *,
+    vuln_ids: list[int],
+    target: str,
+    extra_flags: str | None = None,
+    timeout: int | None = None,
+    max_output_chars: int = DEFAULT_NUCLEI_OUTPUT_CHARS,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """批量用漏洞库内 nuclei 模板扫描目标；单次模板总数 ≤ MAX_NUCLEI_RULES。"""
+    own_session = db is None
+    if own_session:
+        db = SessionLocal()
+    assert db is not None
+    try:
+        raw_ids = [int(x) for x in (vuln_ids or [])]
+        if not raw_ids:
+            raise VulnKbError("vuln_ids is required", code="bad_request")
+        # 去重且保序
+        seen: set[int] = set()
+        ids: list[int] = []
+        for vid in raw_ids:
+            if vid in seen:
+                continue
+            seen.add(vid)
+            ids.append(vid)
+        if len(ids) > MAX_NUCLEI_RULES:
+            raise VulnKbError(
+                f"vuln_ids too many (max {MAX_NUCLEI_RULES}, got {len(ids)})",
+                code="bad_request",
+            )
+
+        targets = [t.strip() for t in str(target or "").splitlines() if t.strip()]
+        if not targets:
+            raise VulnKbError("target is required (URL / host, one per line)", code="bad_request")
+
+        timeout_s = int(timeout) if timeout is not None else DEFAULT_NUCLEI_TIMEOUT
+        if timeout_s < 1 or timeout_s > 3600:
+            raise VulnKbError("timeout must be 1–3600 seconds", code="bad_request")
+
+        out_limit = int(max_output_chars or DEFAULT_NUCLEI_OUTPUT_CHARS)
+        if out_limit <= 0:
+            out_limit = DEFAULT_NUCLEI_OUTPUT_CHARS
+        out_limit = min(out_limit, HARD_NUCLEI_OUTPUT_MAX)
+
+        extra = nuclei_runner.split_extra_flags(extra_flags)
+        if len(extra) > 64:
+            raise VulnKbError("extra_flags too long (max 64 tokens)", code="bad_request")
+
+        rows = (
+            db.query(Vulnerability)
+            .options(joinedload(Vulnerability.artifact))
+            .filter(Vulnerability.id.in_(ids))
+            .all()
+        )
+        by_id = {r.id: r for r in rows}
+        missing = [vid for vid in ids if vid not in by_id]
+        if missing:
+            raise VulnKbError(
+                f"vulnerabilities not found: {missing}",
+                code="not_found",
+            )
+
+        # 收集模板并计数
+        per_vuln: list[dict[str, Any]] = []
+        total_templates = 0
+        for vid in ids:
+            row = by_id[vid]
+            art = row.artifact
+            templates = nuclei_runner.list_nuclei_templates(
+                art.nuclei_path if art else None
+            )
+            rels: list[str] = []
+            if art and art.nuclei_path and templates:
+                root = Path(art.nuclei_path)
+                for t in templates:
+                    try:
+                        rels.append(str(t.relative_to(root)).replace("\\", "/"))
+                    except ValueError:
+                        rels.append(t.name)
+            total_templates += len(templates)
+            per_vuln.append(
+                {
+                    "vuln_id": row.id,
+                    "identifier": row.identifier,
+                    "title": row.title,
+                    "templates": templates,
+                    "template_paths": rels,
+                }
+            )
+
+        if total_templates == 0:
+            raise VulnKbError(
+                "no nuclei templates among selected vulns",
+                code="not_found",
+            )
+        if total_templates > MAX_NUCLEI_RULES:
+            detail = [
+                {
+                    "vuln_id": item["vuln_id"],
+                    "identifier": item["identifier"],
+                    "template_count": len(item["templates"]),
+                    "templates": item["template_paths"],
+                }
+                for item in per_vuln
+            ]
+            raise VulnKbError(
+                f"too many nuclei rules (max {MAX_NUCLEI_RULES}, got {total_templates}); "
+                f"reduce vuln_ids. per_vuln={json.dumps(detail, ensure_ascii=False)}",
+                code="bad_request",
+            )
+
+        try:
+            nuclei_bin = nuclei_runner.find_nuclei()
+        except nuclei_runner.NucleiRunnerError as exc:
+            raise VulnKbError(exc.message, code=exc.code) from exc
+
+        results: list[dict[str, Any]] = []
+        hit_count = 0
+        for item in per_vuln:
+            templates: list[Path] = item["templates"]
+            if not templates:
+                results.append(
+                    {
+                        "vuln_id": item["vuln_id"],
+                        "identifier": item["identifier"],
+                        "title": item["title"],
+                        "skipped": True,
+                        "reason": "无 nuclei 模板",
+                        "templates": [],
+                        "hit": False,
+                        "exit_code": None,
+                        "timed_out": False,
+                        "duration_ms": 0,
+                        "output": "",
+                        "output_truncated": False,
+                        "matches": [],
+                        "command": [],
+                    }
+                )
+                continue
+
+            # 按条目均分整批超时，至少 30s
+            per_timeout = max(30, timeout_s // max(1, sum(1 for x in per_vuln if x["templates"])))
+            try:
+                run = nuclei_runner.run_nuclei_on_templates(
+                    targets,
+                    templates,
+                    extra_flags=extra,
+                    timeout=per_timeout,
+                    nuclei_bin=nuclei_bin,
+                )
+            except nuclei_runner.NucleiRunnerError as exc:
+                results.append(
+                    {
+                        "vuln_id": item["vuln_id"],
+                        "identifier": item["identifier"],
+                        "title": item["title"],
+                        "skipped": False,
+                        "templates": item["template_paths"],
+                        "hit": False,
+                        "exit_code": -1,
+                        "timed_out": False,
+                        "duration_ms": 0,
+                        "output": "",
+                        "output_truncated": False,
+                        "matches": [],
+                        "command": [],
+                        "error": exc.message,
+                    }
+                )
+                continue
+
+            hit = bool(run.get("hit"))
+            if hit:
+                hit_count += 1
+            output, truncated = _clip_output(str(run.get("output") or ""), out_limit)
+            # matches 截断，避免 MCP 回包过大
+            matches = run.get("matches") or []
+            if len(matches) > 20:
+                matches = matches[:20]
+
+            row = by_id[item["vuln_id"]]
+            if row.artifact:
+                row.artifact.nuclei_result = "hit" if hit else "miss"
+                try:
+                    db.commit()
+                except Exception:
+                    db.rollback()
+
+            results.append(
+                {
+                    "vuln_id": item["vuln_id"],
+                    "identifier": item["identifier"],
+                    "title": item["title"],
+                    "skipped": False,
+                    "templates": item["template_paths"],
+                    "hit": hit,
+                    "exit_code": run.get("exit_code"),
+                    "timed_out": bool(run.get("timed_out")),
+                    "duration_ms": run.get("duration_ms") or 0,
+                    "output": output,
+                    "output_truncated": truncated,
+                    "matches": matches,
+                    "command": run.get("command") or [],
+                    "error": run.get("error"),
+                }
+            )
+
+        return {
+            "target": targets,
+            "vuln_ids": ids,
+            "template_count": total_templates,
+            "max_rules": MAX_NUCLEI_RULES,
+            "hit_count": hit_count,
+            "results": results,
+            "max_output_chars": out_limit,
+            "warning": "仅对已授权目标使用；本工具会在本机真实执行 nuclei 扫描。",
         }
     finally:
         if own_session:

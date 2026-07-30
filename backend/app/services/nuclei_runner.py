@@ -1,0 +1,224 @@
+"""Nuclei 模板扫描：供利用页 SSE 与漏洞库 MCP 共用。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+
+class NucleiRunnerError(Exception):
+    """Nuclei 执行相关错误。"""
+
+    def __init__(self, message: str, *, code: str = "error") -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def find_nuclei() -> str:
+    n = shutil.which("nuclei")
+    if not n:
+        raise NucleiRunnerError(
+            "nuclei 未安装，请先运行 "
+            "`go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest`",
+            code="not_found",
+        )
+    return n
+
+
+def list_nuclei_templates(nuclei_root: Path | str | None) -> list[Path]:
+    """列出目录下 nuclei 模板（*.yml / *.yaml）。"""
+    if not nuclei_root:
+        return []
+    base = Path(nuclei_root)
+    if not base.is_dir():
+        return []
+    return sorted(
+        p
+        for p in base.glob("*.y*ml")
+        if p.is_file() and not p.name.startswith(".")
+    )
+
+
+def split_extra_flags(extra_flags: str | None) -> list[str]:
+    """按空白拆分附加参数；禁止 shell 拼接。"""
+    if not extra_flags or not str(extra_flags).strip():
+        return []
+    return [f for f in str(extra_flags).split() if f]
+
+
+def _build_cmd(
+    nuclei_bin: str,
+    templates: list[Path],
+    targets_file: str,
+    extra: list[str],
+) -> list[str]:
+    if not templates:
+        raise NucleiRunnerError("no nuclei templates", code="bad_request")
+    cmd = [nuclei_bin]
+    # 多文件时逐个 -t；同目录可退化为目录 -t（与历史利用页行为一致）
+    parents = {t.parent.resolve() for t in templates}
+    if len(parents) == 1 and len(templates) == len(list(templates[0].parent.glob("*.y*ml"))):
+        cmd.extend(["-t", str(templates[0].parent)])
+    else:
+        for t in templates:
+            cmd.extend(["-t", str(t)])
+    cmd.extend(["-l", targets_file, "-j", "-silent", "-no-color"])
+    cmd.extend(extra)
+    return cmd
+
+
+def iter_nuclei_events(
+    targets: list[str],
+    templates: list[Path],
+    *,
+    extra_flags: list[str] | None = None,
+    timeout: int | None = None,
+    nuclei_bin: str | None = None,
+) -> Iterator[dict[str, Any]]:
+    """流式执行 nuclei，产出 output / result / done / error 事件。"""
+    if not targets:
+        raise NucleiRunnerError("至少需要一个目标 URL", code="bad_request")
+    if not templates:
+        raise NucleiRunnerError("no nuclei templates", code="bad_request")
+
+    bin_path = nuclei_bin or find_nuclei()
+    extra = list(extra_flags or [])
+    tf_path: str | None = None
+    started = time.monotonic()
+    hit = False
+    output_lines: list[str] = []
+    matches: list[Any] = []
+    exit_code: int | None = None
+    timed_out = False
+    cmd: list[str] = []
+
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tf:
+            tf.write("\n".join(targets))
+            tf_path = tf.name
+
+        cmd = _build_cmd(bin_path, templates, tf_path, extra)
+        yield {"type": "start", "command": cmd, "templates": [str(t) for t in templates]}
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            deadline = (started + timeout) if timeout and timeout > 0 else None
+            while True:
+                if deadline is not None and time.monotonic() > deadline:
+                    timed_out = True
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    exit_code = -1
+                    yield {"type": "error", "error": f"timed out after {timeout}s"}
+                    break
+
+                line = proc.stdout.readline()
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
+
+                line = line.rstrip()
+                if not line:
+                    continue
+                output_lines.append(line)
+                try:
+                    parsed = json.loads(line)
+                    hit = True
+                    matches.append(parsed)
+                    yield {"type": "result", "matched": True, "data": parsed}
+                except json.JSONDecodeError:
+                    yield {"type": "output", "line": line}
+
+            if exit_code is None:
+                proc.wait()
+                exit_code = proc.returncode
+        except Exception as exc:
+            exit_code = -1
+            yield {"type": "error", "error": str(exc)}
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    finally:
+        if tf_path:
+            try:
+                os.unlink(tf_path)
+            except OSError:
+                pass
+
+    duration_ms = int((time.monotonic() - started) * 1000)
+    yield {
+        "type": "done",
+        "hit": hit,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "output": "\n".join(output_lines[-50:]),
+        "output_lines": output_lines,
+        "matches": matches,
+        "command": cmd,
+        "duration_ms": duration_ms,
+        "templates": [str(t) for t in templates],
+    }
+
+
+def run_nuclei_on_templates(
+    targets: list[str],
+    templates: list[Path],
+    *,
+    extra_flags: list[str] | None = None,
+    timeout: int | None = None,
+    nuclei_bin: str | None = None,
+) -> dict[str, Any]:
+    """同步跑完一次 nuclei，返回汇总结果。"""
+    result: dict[str, Any] = {
+        "hit": False,
+        "exit_code": None,
+        "timed_out": False,
+        "output": "",
+        "matches": [],
+        "command": [],
+        "duration_ms": 0,
+        "templates": [str(t) for t in templates],
+        "error": None,
+    }
+    for ev in iter_nuclei_events(
+        targets,
+        templates,
+        extra_flags=extra_flags,
+        timeout=timeout,
+        nuclei_bin=nuclei_bin,
+    ):
+        if ev.get("type") == "error" and result["error"] is None:
+            result["error"] = ev.get("error")
+        if ev.get("type") == "done":
+            result.update(
+                {
+                    "hit": bool(ev.get("hit")),
+                    "exit_code": ev.get("exit_code"),
+                    "timed_out": bool(ev.get("timed_out")),
+                    "output": ev.get("output") or "",
+                    "matches": ev.get("matches") or [],
+                    "command": ev.get("command") or [],
+                    "duration_ms": ev.get("duration_ms") or 0,
+                    "templates": ev.get("templates") or result["templates"],
+                }
+            )
+    return result
