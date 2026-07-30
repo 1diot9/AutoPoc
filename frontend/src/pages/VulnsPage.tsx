@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Download, Package, Search } from 'lucide-react'
-import { api, type HostStats, type VulnerabilityListItem } from '../api'
+import { api, vulnDisplayName, type HostStats, type VulnerabilityListItem } from '../api'
 import VulnDetailPanel from '../components/VulnDetailPanel'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
@@ -75,7 +75,9 @@ const VulnRow = memo(function VulnRow({
       />
       <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onSelect(v.id)}>
         <div className="flex items-center justify-between gap-1.5 mb-0.5">
-          <code className="text-xs font-mono truncate">{v.identifier}</code>
+          <code className="text-xs font-mono truncate" title={v.identifier}>
+            {vulnDisplayName(v)}
+          </code>
           <StatusBadge status={v.status} />
         </div>
         <div className="flex flex-wrap items-center gap-1 mb-0.5">
@@ -84,11 +86,6 @@ const VulnRow = memo(function VulnRow({
           <SeverityBadge severity={v.severity} />
         </div>
         <div className="text-xs text-muted-foreground line-clamp-1">{v.title}</div>
-        {(v.aliases?.length ?? 0) > 0 && (
-          <div className="text-xs text-muted-foreground/70 truncate mt-0.5">
-            别名 {v.aliases!.join(' / ')}
-          </div>
-        )}
         {v.target_url && (
           <div className="text-xs text-muted-foreground/70 truncate mt-0.5">{v.target_url}</div>
         )}

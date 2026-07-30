@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Search } from 'lucide-react'
-import { api, type VulnerabilityListItem } from '@/api'
+import { api, vulnDisplayName, type VulnerabilityListItem } from '@/api'
 import { StatusBadge } from '@/components/StatusBadge'
 import { ComponentBadge, SeverityBadge, VulnTypeBadge } from '@/components/VulnBadges'
 import { Button } from '@/components/ui/button'
@@ -62,8 +62,12 @@ export function GlobalVulnSearch() {
         .then((rows) => {
           if (seq !== seqRef.current) return
           const scored = [...rows].sort((a, b) => {
-            const blobA = [a.identifier, a.title, a.summary, a.component].filter(Boolean).join(' ')
-            const blobB = [b.identifier, b.title, b.summary, b.component].filter(Boolean).join(' ')
+            const blobA = [a.identifier, a.title, a.summary, a.component, ...(a.aliases || [])]
+              .filter(Boolean)
+              .join(' ')
+            const blobB = [b.identifier, b.title, b.summary, b.component, ...(b.aliases || [])]
+              .filter(Boolean)
+              .join(' ')
             return fuzzyScore(blobB, q) - fuzzyScore(blobA, q) || b.id - a.id
           })
           setItems(scored)
@@ -150,7 +154,9 @@ export function GlobalVulnSearch() {
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <code className="text-xs font-mono truncate">{v.identifier}</code>
+                        <code className="text-xs font-mono truncate" title={v.identifier}>
+                          {vulnDisplayName(v)}
+                        </code>
                         <StatusBadge status={v.status} />
                       </div>
                       <div className="flex flex-wrap items-center gap-1">

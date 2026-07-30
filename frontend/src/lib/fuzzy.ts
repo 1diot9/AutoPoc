@@ -12,18 +12,21 @@ export function fuzzyScore(haystack: string, needle: string): number {
   return 0
 }
 
-/** 漏洞列表字段模糊匹配（对齐 MCP search_vulns 的 q：CVE / 标题 / 简介 / 组件）。 */
+/** 漏洞列表字段模糊匹配（对齐 MCP search_vulns 的 q：CVE / 标题 / 简介 / 组件 / 别名）。 */
 export function vulnMatchesQuery(
   v: {
     identifier?: string | null
     title?: string | null
     summary?: string | null
     component?: string | null
+    aliases?: string[] | null
   },
   query: string,
 ): boolean {
   const q = query.trim()
   if (!q) return true
-  const blob = [v.identifier, v.title, v.summary, v.component].filter(Boolean).join(' ')
+  const blob = [v.identifier, v.title, v.summary, v.component, ...(v.aliases || [])]
+    .filter(Boolean)
+    .join(' ')
   return fuzzyScore(blob, q) > 0
 }

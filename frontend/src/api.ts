@@ -655,3 +655,12 @@ export function isJobActive(status: string): boolean {
 export function isClosedSourceJob(mode: string | null | undefined): boolean {
   return mode === 'closed_source'
 }
+
+/** 列表展示名：有别名时用首个别名替代正式 identifier */
+export function vulnDisplayName(v: {
+  identifier: string
+  aliases?: string[] | null
+}): string {
+  const alias = (v.aliases || []).map((a) => a.trim()).find(Boolean)
+  return alias || v.identifier
+}

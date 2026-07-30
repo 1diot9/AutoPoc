@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, isClosedSourceJob, isJobActive, modeLabel, type Job, type LogEvent } from '../api'
+import { api, isClosedSourceJob, isJobActive, modeLabel, vulnDisplayName, type Job, type LogEvent } from '../api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -262,8 +262,8 @@ export default function JobDetailPage() {
           <ul className="space-y-1 text-sm">
             {job.vulnerabilities.map((v) => (
               <li key={v.id} className="flex flex-wrap items-center gap-2">
-                <Link to={`/vulns/${v.id}`} className="text-primary hover:underline font-mono">
-                  {v.identifier}
+                <Link to={`/vulns/${v.id}`} className="text-primary hover:underline font-mono" title={v.identifier}>
+                  {vulnDisplayName(v)}
                 </Link>
                 <ComponentBadge component={v.component} />
                 <VulnTypeBadge vulnType={v.vuln_type} />
