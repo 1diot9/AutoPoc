@@ -355,7 +355,9 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     setBusy(true)
     setError(null)
     try {
-      const instruction = resume === true ? resumeInstruction : null
+      // Docker：接续与全新均注入用户指令；PoC：仅接续时注入
+      const instruction =
+        phase === 'docker' || resume === true ? resumeInstruction : null
       await api.rerunVuln(vulnId, phase, resume, instruction)
       setEvents([])
       setStreamKey((k) => k + 1)
@@ -638,13 +640,13 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               </Button>
             )}
           </div>
-          {(canResumeDocker || canResumePoc) && (
+          {(!closed || canResumePoc) && (
             <div className="space-y-2">
               <Textarea
                 value={resumeInstruction}
                 onChange={(e) => setResumeInstruction(e.target.value)}
                 disabled={busy}
-                placeholder="接续指令（可选）：用自然语言指定接续方向。留空则直接接续。"
+                placeholder="用户指令（可选）：用自然语言指定方向。Docker 接续/全新均生效；PoC 仅接续时生效。"
                 className="min-h-16 text-sm"
               />
               <div className="space-y-1 text-xs text-muted-foreground font-mono">

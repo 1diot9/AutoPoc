@@ -227,13 +227,13 @@ def first_json_from_result(result: CodexResult, *required_keys: str) -> dict[str
 
 
 def format_resume_instruction(instruction: str | None) -> str:
-    """接续时追加用户自然语言方向；留空则返回空串（直接接续）。"""
+    """追加用户自然语言方向（接续或全新均可）；留空则返回空串。"""
     text = (instruction or "").strip()
     if not text:
         return ""
     return (
         "\n\n## User direction (priority)\n"
-        "The operator provided the following natural-language direction for this resume. "
+        "The operator provided the following natural-language direction for this run. "
         "Follow it preferentially while still completing the Goals above.\n\n"
         f"{text}\n"
     )

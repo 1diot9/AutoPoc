@@ -131,20 +131,21 @@ class DockerMixin:
             )
 
             failure_ctx = format_failure_reason_context(work)
+            user_dir = format_resume_instruction(instruction)
+            instr_note = ""
+            if (instruction or "").strip():
+                instr_note = f"（用户指令：{(instruction or '').strip()[:200]}）"
             if use_resume and session_id:
                 prompt = (
                     load_prompt("docker_resume.md")
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` if needed.\n"
                     + failure_ctx
-                    + format_resume_instruction(instruction)
+                    + user_dir
                 )
-                msg = f"接续 Codex Docker session={session_id}"
-                if (instruction or "").strip():
-                    msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
                 live_log.append_vuln(
                     vuln.job_id,
                     vuln.id,
-                    msg,
+                    f"接续 Codex Docker session={session_id}{instr_note}",
                     source="codex",
                     level="INFO",
                 )
@@ -154,11 +155,12 @@ class DockerMixin:
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` "
                     "(JSON already on disk; do not expect them inline).\n"
                     + failure_ctx
+                    + user_dir
                 )
                 live_log.append_vuln(
                     vuln.job_id,
                     vuln.id,
-                    "启动 Codex 构建 Docker",
+                    f"启动 Codex 构建 Docker{instr_note}",
                     source="codex",
                     level="INFO",
                 )
