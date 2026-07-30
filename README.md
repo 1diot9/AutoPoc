@@ -1,14 +1,26 @@
 # AutoPoc v0.1
 
-本机单用户工具：输入 Java / Node.js / Python 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / PoC / Nuclei / Enten exp。
+本机单用户工具：发现 Java / Node.js / Python 相关漏洞 →（可选）Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
+
+支持两类任务：
+
+| 类型 | 入口 | 流程 |
+|------|------|------|
+| **开源** | 任务列表 → 自然语言 / 爬虫收集 | `discover` 建档；`docker` / `poc` 由全局自动模式或漏洞详情手动触发 |
+| **闭源** | 任务列表 → 闭源添加 | 上传文档 + 靶场 URL（+ 可选提示词）→ 判别建档后**任务内自动**跑 `poc`（无 docker / 动态调试）；全局自动模式**排除**闭源漏洞 |
+
+---
 
 ## 要求
 
 - Python 3.11+
 - Node 20+
-- Docker Desktop / Docker Engine
-- 本机已安装并登录可用的 `codex` CLI（已配置 `Java-debug-mcp`、`Node-debug-mcp` 与 `Python-debug-mcp`）
-- 可选：`nuclei`（POC 阶段自测模板）
+- Docker Desktop / Docker Engine（开源靶场阶段需要）
+- 本机已安装并登录可用的 `codex` CLI
+- Codex 已配置调试 MCP：`Java-debug-mcp`、`Node-debug-mcp`、`Python-debug-mcp`（开源 PoC 动态分析用）
+- 可选：`nuclei`（PoC 阶段自测模板；前端「漏洞利用」页批量扫描也需要）
+
+---
 
 ## 启动
 
@@ -44,136 +56,222 @@ scripts\dev-backend.cmd
 scripts\dev-frontend.cmd --host 0.0.0.0
 ```
 
-- API: http://127.0.0.1:8000
+- API: http://127.0.0.1:8000 （健康检查 `/api/health`）
 - UI: http://127.0.0.1:5173
-- 绑定 `0.0.0.0` 时，可用本机局域网 IP 从其他设备访问 UI / API
+- 绑定 `0.0.0.0` 时，可用本机局域网 IP 从其他设备访问；本工具**无登录鉴权**，勿对公网裸暴露
+
+---
+
+## 前端页面
+
+| 路由 | 说明 |
+|------|------|
+| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现 |
+| `/auto` 自动模式 | 对未 `completed` 的开源漏洞排队跑 `docker` → `poc` |
+| `/exploit` 漏洞利用 | 按组件筛选，对已有产物批量跑 Nuclei / Python PoC（仅授权目标） |
+| `/containers` 容器监控 | 查看 / 停止 `autopoc-*` 靶场容器 |
+| `/jobs` 任务列表 | 创建开源收集或闭源添加；查看任务日志与文档 |
+| `/settings` 设置 | 容器资源、PoC Observer、代理池、漏洞库 MCP、日志清理、跨机迁移/备份 |
+
+---
 
 ## 流水线
 
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
-| `docker` | 为单漏洞搭最小靶场（Java 开 JDWP / Node 开 `--inspect` / Python 开 debugpy） | `vulns/{id}/docker/`、`env.json` |
-| `poc` | 复现并写产物（优先用对应 debug MCP 动态调试） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
+| `docker` | 为单漏洞搭最小靶场（Java JDWP / Node `--inspect` / Python debugpy） | `vulns/{id}/docker/`、`env.json` |
+| `poc` | 复现并写产物（开源优先用对应 debug MCP） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
 
-任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情页手动触发。
+### 开源 vs 闭源
 
-**产物约定（摘要）**
+- **开源**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。
+- **闭源**（`closed_source`）：文档落在 `data/jobs/{id}/docs/`；正式 `identifier` 为 `CS-{job_id}-{seq}`（可编辑 `aliases`）；建档后任务内自动 `poc`，**不搭 docker、不用 shell/动态调试**；全局 `/auto` **不纳入**闭源条目。
 
-- `report.md`：全文中文
-- PoC：通用 Python 验证脚本（CLI 指定目标，中文帮助与注释）
-- Nuclei：`nuclei/*.yaml`
-- Enten exp：`exp/{组件名}/<module>.go` + `exp/{组件名}/<module>.yml`（深度利用；打包 zip 为 `{组件名}/…`，见 `templates/enten-format.md`）
-- `poc` 标 `completed` 须齐套上述产物，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
+### 语言生态与调试
 
-完整规范见 `templates/artifact-format.md`、`templates/enten-format.md`；Agent 侧细节见 `AGENTS.md`。
+| 生态 | Discover 范围 | 靶场调试端口（常见） | MCP |
+|------|---------------|----------------------|-----|
+| Java / JVM | JVM 库、Java 中间件 | JDWP `5005` | `Java-debug-mcp` |
+| Node.js | npm 包、Node 中间件/框架 | `--inspect` `9229` | `Node-debug-mcp` |
+| Python | PyPI、Django/Flask/FastAPI 等 | debugpy `5678` | `Python-debug-mcp` |
+
+`env.json` 应写明 `runtime`: `java` | `nodejs` | `python`。  
+容器命名：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`；`slug` 优先小写 CVE。
+
+### 产物约定
+
+- `report.md`：**全文中文**（CVE/组件专有名词可保留英文）
+- PoC：**Python（`.py`）通用验证脚本**（CLI 指定目标，不写死本机/容器地址）；`-h`、用户可见提示、注释、`poc/README.md` 用中文
+- Nuclei：`nuclei/*.yaml`（`info` 可不强制中文）
+- Enten exp：`exp/{组件名}/<module>.go` + 同名 `.yml`（深度利用；下载 zip 适配 Enten `modules/exps/`）
+- **`poc` 标 `completed` 硬条件**：磁盘上齐套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则 `failed`
+
+完整规范：`templates/artifact-format.md`、`templates/enten-format.md`。Agent 侧细节见 `AGENTS.md`。
+
+### 一键复现
+
+漏洞详情 **PoC** Tab 上方可直接跑库内 Python 脚本：预填靶场 `target_url`，解析 argparse 参数。超时默认 `AUTOPOC_POC_RUN_TIMEOUT`（120s）。也可走「漏洞利用」页批量执行。
+
+---
 
 ## 自动模式
 
-前端 **自动模式**（`/auto`）：对全局漏洞列表中未 `completed` 的条目动态排队（严重度 → CVE 新鲜度），按「并发阶段数」并行跑 `docker` → `poc`；运行中新增漏洞也会纳入。
+前端 **`/auto`**：对全局**开源**漏洞中未 `completed` 的条目动态排队（严重度 → CVE 新鲜度），按设置中的「并发阶段数」并行 `docker` → `poc`；运行中新增漏洞也会纳入（不锁定启动快照）。
 
-- 启动 / 停止：页面按钮，或 API `/api/auto/start`、`/api/auto/stop`；事件流 `/api/auto/events`
+- 启动 / 停止：页面按钮，或 `/api/auto/start`、`/api/auto/stop`；事件 `/api/auto/events`；已完成分页 `/api/auto/completed`
 - 状态：`running` / `stopping`；停止会取消活跃 Codex 进程
-- 失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：docker 接续、poc 新开（新开仍按磁盘完成度注入 focus 提示词）
-- 摘要与事件：`data/auto/summary.json`、`data/auto/live.events.jsonl`
-- 并发上限与手动 docker/poc **共用**设置中的「并发阶段数」
+- 失败重试：`AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词）
+- 摘要 / 事件：`data/auto/summary.json`、`data/auto/live.events.jsonl`
+- 并发上限与手动 docker/poc **共用**「并发阶段数」
+
+---
+
+## 设置页能力
+
+| 区块 | 作用 |
+|------|------|
+| **容器资源** | 并发阶段数、最大容器数、默认 CPU/内存（写入 DB，优先于环境变量默认值） |
+| **PoC Observer** | PoC 长任务目标漂移审查：确认偏移才打断并注入纠偏消息；可配窗口轮次、最大打断次数、冷却 |
+| **PoC 代理池** | 网页一键 / 批量跑 PoC 时轮换 HTTP(S) 代理；支持批量粘贴 |
+| **漏洞库 MCP** | 启动/停止 HTTP 版 `autopoc-vuln-kb`（见下文） |
+| **日志清理** | 按保留天数清理过期 live 日志等；可后台定时 |
+| **跨机器迁移** | 导出/导入 `data/`（`app.db` + `jobs/` + `auto/`）tar.gz；定时备份到本地目录并保留最近 N 份 |
+
+---
 
 ## 环境变量（可选，前缀 `AUTOPOC_`）
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `AUTOPOC_CODEX_MODEL` | 空 | 指定 codex model |
-| `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | 1 | 并发 docker/poc 数（手动阶段与自动模式共用） |
-| `AUTOPOC_AUTO_MAX_RESUMES` | 3 | 自动模式失败后最多重试次数（不含首次；docker 接续、poc 新开） |
-| `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | 1g | 默认容器内存 |
-| `AUTOPOC_MAX_CONTAINERS` | 5 | 最大 autopoc 容器数 |
-| `AUTOPOC_KB_MCP_HOST` | 127.0.0.1 | 漏洞库 MCP HTTP 绑定地址 |
-| `AUTOPOC_KB_MCP_PORT` | 8765 | 漏洞库 MCP HTTP 端口 |
+| `AUTOPOC_HOST` / `AUTOPOC_PORT` | `127.0.0.1` / `8000` | API 监听 |
+| `AUTOPOC_CODEX_BIN` | `codex` | Codex CLI 路径 |
+| `AUTOPOC_CODEX_MODEL` | 空 | 指定 model |
+| `AUTOPOC_CODEX_BASE_URL` | 空 | 自定义 OpenAI 兼容端点（空则用 `~/.codex/config.toml`） |
+| `AUTOPOC_CODEX_WIRE_API` | `responses` | `responses` \| `chat` |
+| `AUTOPOC_CODEX_ENV_KEY` | `OPENAI_API_KEY` | API Key 环境变量名 |
+| `AUTOPOC_CODEX_REASONING_EFFORT` | 空 | `minimal` \| `low` \| `medium` \| `high` |
+| `AUTOPOC_CODEX_TIMEOUT_DISCOVER` | `900` | discover 超时（秒） |
+| `AUTOPOC_CODEX_TIMEOUT_DOCKER` | `1800` | docker 超时（秒） |
+| `AUTOPOC_CODEX_TIMEOUT_POC` | `3600` | poc 超时（秒） |
+| `AUTOPOC_CODEX_TIMEOUT_CONCLUDE` | `600` | 失败后 conclude 超时（秒） |
+| `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | `1` | 并发 docker/poc 数 |
+| `AUTOPOC_AUTO_MAX_RESUMES` | `3` | 自动模式失败重试次数（不含首次） |
+| `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | `1g` | 默认容器内存 |
+| `AUTOPOC_DEFAULT_CONTAINER_CPUS` | `1.0` | 默认容器 CPU |
+| `AUTOPOC_MAX_CONTAINERS` | `5` | 最大 autopoc 容器数 |
+| `AUTOPOC_TARGET_HOST` | `127.0.0.1` | 靶场对外访问主机名 |
+| `AUTOPOC_POC_RUN_TIMEOUT` | `120` | 网页/API 一键跑 PoC 超时（秒） |
+| `AUTOPOC_KB_MCP_HOST` | `127.0.0.1` | 漏洞库 MCP HTTP 绑定 |
+| `AUTOPOC_KB_MCP_PORT` | `8765` | 漏洞库 MCP HTTP 端口 |
 | `AUTOPOC_KB_TOKEN` | 空 | 漏洞库 MCP 共享密钥（非本机绑定时必填） |
 
-容器 CPU/内存、并发阶段数也可在前端 **设置** 页调整（写入数据库，优先于环境变量默认值）。
+容器资源、MCP 绑定、Observer、代理开关、备份与日志保留等也可在前端 **设置** 页调整（写入 `data/app.db`）。
+
+---
 
 ## Agent 漏洞库 MCP（`autopoc-vuln-kb`）
 
-供 Codex / Cursor 等 Agent 查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp，并可在本机**执行**库中的 Python PoC。全文经 MCP 拉取（可分页），不暴露本机绝对路径，便于团队远程共用。
+供 Codex / Cursor 等查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp，并可在本机执行库中 Python PoC / Nuclei 模板。全文经 MCP 拉取（可分页），不暴露本机绝对路径。
 
-**本机 stdio（Cursor / Codex）**
-
-Linux / macOS：
+**本机 stdio**
 
 ```bash
+# Linux / macOS
 ./scripts/vuln-kb-mcp.sh
 # 或：cd backend && .venv/bin/python -m app.mcp.vuln_kb_server
 ```
 
-Windows（cmd / PowerShell）：
-
 ```bat
+REM Windows
 scripts\vuln-kb-mcp.cmd
-REM 或 PowerShell：
-.\scripts\vuln-kb-mcp.ps1
 REM 或：cd backend && .venv\Scripts\python.exe -m app.mcp.vuln_kb_server
 ```
 
 Codex `~/.codex/config.toml` 示例：
 
 ```toml
-# Linux / macOS
 [mcp_servers.autopoc-vuln-kb]
 command = "/absolute/path/to/AutoPoc/scripts/vuln-kb-mcp.sh"
 args = []
-
-# Windows（推荐用 cmd 包装，避免 PowerShell 执行策略问题）
-# [mcp_servers.autopoc-vuln-kb]
-# command = "C:\\absolute\\path\\to\\AutoPoc\\scripts\\vuln-kb-mcp.cmd"
-# args = []
-#
-# 也可直接调 venv Python：
-# command = "C:\\absolute\\path\\to\\AutoPoc\\backend\\.venv\\Scripts\\python.exe"
-# args = ["-m", "app.mcp.vuln_kb_server"]
-# cwd = "C:\\absolute\\path\\to\\AutoPoc\\backend"
 ```
 
-Cursor MCP（stdio）同理配置 command/args。
+**团队 HTTP**（Streamable HTTP，路径 `/mcp`）
 
-**团队 HTTP（Streamable HTTP，路径 `/mcp`）**
-
-可在前端 **设置 → 漏洞库 MCP** 填写端口后点击启动；也可命令行：
+前端 **设置 → 漏洞库 MCP**，或：
 
 ```bash
-# Linux / macOS
 AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
   --transport http --host 0.0.0.0 --port 8765
-
-# Windows cmd
-set AUTOPOC_KB_TOKEN=your-secret
-scripts\vuln-kb-mcp.cmd --transport http --host 0.0.0.0 --port 8765
 ```
 
-客户端配置 URL：`http://<host>:8765/mcp`，Header：`Authorization: Bearer your-secret`（也支持 `?token=`）。  
-非 loopback 绑定且无 token 时进程会拒绝启动；勿无鉴权暴露到公网。
-
-工具：
+客户端：`http://<host>:8765/mcp`，Header `Authorization: Bearer your-secret`（也支持 `?token=`）。非 loopback 且无 token 会拒绝启动。
 
 | 工具 | 用途 |
 |------|------|
-| `search_vulns` | 检索条目（默认 completed） |
-| `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本（`offset` / `full` 拉全文） |
-| `get_poc_meta` | 列出可运行 `.py`、argparse 参数、靶场建议 URL |
-| `run_poc` | 本机执行 PoC（`args` 按参数名填，或 `extra_args` 透传 CLI） |
-| `run_nuclei` | 批量用库内 nuclei 模板扫描目标（单次最多 10 条模板规则） |
+| `search_vulns` | 检索（默认 completed） |
+| `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本 |
+| `get_poc_meta` | 可运行 `.py`、参数、建议靶场 URL |
+| `run_poc` | 本机执行 PoC |
+| `run_nuclei` | 批量模板扫描（单次最多 10 条模板规则） |
 
-执行示例：先 `get_poc_meta(vuln_id=…)`，再 `run_poc(vuln_id=…, script="exploit.py", args={"url": "http://127.0.0.1:PORT"})`。  
-Nuclei：`search_vulns(…, limit=10)` → `run_nuclei(vuln_ids=[…], target="http://TARGET")`。仅对已授权目标使用；PoC 超时默认 `AUTOPOC_POC_RUN_TIMEOUT`（120s），nuclei 整批默认 300s。
+仅对已授权目标使用。PoC 超时默认 120s；nuclei 整批默认 300s。
 
-## 目录
+---
+
+## 数据目录
 
 ```
-data/jobs/{job_id}/vulns/{vuln_id}/
-  docker/
-  poc/
-  nuclei/
-  exp/              # Enten：{组件名}/xxx.go + xxx.yml
-  report.md
-  live.events.jsonl
+data/
+  app.db
+  auto/
+    summary.json
+    live.events.jsonl
+  backups/                    # 定时备份（若启用）
+  jobs/{job_id}/
+    docs/                     # 闭源上传文档
+    discover/
+    vulns/{vuln_id}/
+      docker/                 # env.json；失败时可能有 failure_reason.md
+      poc/                    # result.json；失败时可能有 failure_reason.md
+      nuclei/
+      exp/                    # Enten：{组件名}/xxx.go + xxx.yml
+      report.md
+      live.events.jsonl
 ```
+
+运行时数据请勿提交仓库。Agent 开发约定见 `AGENTS.md`。
+
+---
+
+## 项目结构（摘要）
+
+```
+AutoPoc/
+├── backend/app/          # FastAPI + SQLite
+│   ├── api/              # jobs / vulns / auto / docker / exploit / system / migration / shell
+│   ├── prompts/          # Codex 阶段提示词
+│   ├── services/pipeline/# discover / docker / poc / auto 编排
+│   └── mcp/              # autopoc-vuln-kb
+├── frontend/             # React + Vite + shadcn/ui
+├── templates/            # 产物格式与 Enten 示例
+├── scripts/              # start / stop / dev / vuln-kb-mcp
+└── data/                 # 运行时（本地）
+```
+
+---
+
+## 常用 API（摘要）
+
+| 前缀 | 用途 |
+|------|------|
+| `/api/jobs` | 任务 CRUD、闭源创建、日志/事件、重跑 |
+| `/api/vulns` | 漏洞列表/详情、产物读写下载、一键 PoC、阶段重跑 |
+| `/api/auto` | 自动模式状态、启停、完成列表、事件 |
+| `/api/docker` | 容器列表、启停靶场 |
+| `/api/exploit` | 利用页：组件列表、批量 nuclei / poc |
+| `/api/system` | 主机统计、设置、代理池、KB MCP、日志清理 |
+| `/api/migration` | 导出/导入、定时备份状态与下载 |
+| `/api/health` | 健康检查 |
+
+OpenAPI：启动后端后访问 http://127.0.0.1:8000/docs 。
