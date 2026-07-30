@@ -1,13 +1,13 @@
-# Discover Java or Node.js vulnerabilities from natural language
+# Discover Java, Node.js, or Python vulnerabilities from natural language
 
-You are helping AutoPoc interpret a user's natural-language request and discover relevant **Java** or **Node.js** vulnerabilities.
+You are helping AutoPoc interpret a user's natural-language request and discover relevant **Java**, **Node.js**, or **Python** vulnerabilities.
 
 ## Task
 1. Read `input.json` — fields `mode`, `input` (user text), and optional `component` label.
 2. If `known_vulnerabilities.json` exists, read it first — job-local entries are **already catalogued**; `known_cves` lists every CVE already in AutoPoc (any job). Treat those CVEs as a skip list.
 3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by identifier/component to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
-4. Understand what the user wants (component, CVE, middleware, npm package, version range, scenario).
-5. Research publicly known **Java or Node.js** vulnerabilities matching the request, focusing on **new** CVEs not in `known_cves`.
+4. Understand what the user wants (component, CVE, middleware, npm/PyPI package, version range, scenario).
+5. Research publicly known **Java, Node.js, or Python** vulnerabilities matching the request, focusing on **new** CVEs not in `known_cves`.
 6. Write results to `vulnerabilities.json` in this working directory.
 
 ## Output file: vulnerabilities.json
@@ -37,9 +37,10 @@ You are helping AutoPoc interpret a user's natural-language request and discover
 | 收集 n8n 的历史漏洞 | `n8n` | `收集n8n的历史漏洞` |
 | activemq RCE CVE | `activemq` | `activemq 历史漏洞` |
 | lodash prototype pollution | `lodash` | `Node.js lodash vulnerabilities` |
+| django SSTI / pickle RCE | `django` | `Python django 历史漏洞` |
 
 Rules:
-- One product name per entry (e.g. `n8n`, `activemq`, `log4j`, `express`). ASCII slug; no Chinese prose, no「收集/历史/漏洞」.
+- One product name per entry (e.g. `n8n`, `activemq`, `log4j`, `express`, `django`). ASCII slug; no Chinese prose, no「收集/历史/漏洞」.
 - `input.json` → `component` / `input` are the **user query** for research — **do not** copy them verbatim into vulnerability tags.
 - Multi-product results: each entry gets **its own** short product slug. Top-level `component` in the JSON file is fallback only when an entry omits it.
 
@@ -48,9 +49,9 @@ Every entry **must** set `vuln_type` to exactly one of:
 
 | value | meaning | notes |
 |-------|---------|-------|
-| `rce` | RCE | includes command injection / code injection / `vm` / `child_process` abuse |
-| `ssti` | SSTI | includes expression injection / template injection (SpEL/OGNL/EL / Node template engines) |
-| `deserialization` | 反序列化 | Java gadgets; Node unsafe `unserialize` / similar |
+| `rce` | RCE | includes command injection / code injection / `vm` / `child_process` / `eval` / `os.system` abuse |
+| `ssti` | SSTI | includes expression injection / template injection (SpEL/OGNL/EL / Jinja2 / Mako / Node template engines) |
+| `deserialization` | 反序列化 | Java gadgets; Node unsafe `unserialize`; Python `pickle` / `yaml.load` / similar |
 | `jndi_injection` | JNDI注入 | Java-oriented |
 | `jdbc_attack` | JDBC攻击 | Java-oriented |
 | `file_read` | 任意文件读取 | |
@@ -70,7 +71,7 @@ Every entry **must** set `vuln_type` to exactly one of:
 Do **not** invent other type strings. Do **not** output `severity` — severity is derived from `vuln_type` by AutoPoc.
 
 ## Rules
-- Only **Java** (JVM libraries, Java middleware) or **Node.js** (npm packages, Node middleware/frameworks) ecosystem.
+- Only **Java** (JVM libraries, Java middleware), **Node.js** (npm packages, Node middleware/frameworks), or **Python** (PyPI packages, Django/Flask/FastAPI and other Python middleware/frameworks) ecosystem.
 - Prefer the user's explicit CVE/component if given.
 - Include high-signal entries; skip noise.
 - Every entry must include `component` as a **short product slug only** (e.g. `n8n`), never the full user task text.

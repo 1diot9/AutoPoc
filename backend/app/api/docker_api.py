@@ -164,6 +164,8 @@ def start_container(vuln_id: int, db: Session = Depends(get_db)):
             ports_to_check.append(("JDWP", env.jdwp_host_port))
         if env.inspect_host_port:
             ports_to_check.append(("Inspect", env.inspect_host_port))
+        if env.debugpy_host_port:
+            ports_to_check.append(("debugpy", env.debugpy_host_port))
 
         conflicts: list[str] = []
         for label, port in ports_to_check:
@@ -189,6 +191,7 @@ class DockerEnvPatch(BaseModel):
     host_port: int | None = None
     jdwp_host_port: int | None = None
     inspect_host_port: int | None = None
+    debugpy_host_port: int | None = None
 
 
 @router.patch("/vulns/{vuln_id}", response_model=DockerEnvOut)
@@ -202,6 +205,8 @@ def patch_docker_env(vuln_id: int, body: DockerEnvPatch, db: Session = Depends(g
         env.jdwp_host_port = body.jdwp_host_port
     if body.inspect_host_port is not None:
         env.inspect_host_port = body.inspect_host_port
+    if body.debugpy_host_port is not None:
+        env.debugpy_host_port = body.debugpy_host_port
     db.commit()
     db.refresh(env)
     return DockerEnvOut.model_validate(env)

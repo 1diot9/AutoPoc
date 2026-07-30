@@ -83,7 +83,7 @@ export default function HomePage() {
           <h1 className="brand">
             Auto<span>Poc</span>
           </h1>
-          <p className="subtitle">Java / Node.js 组件漏洞建档 · Docker 靶场 · POC / Nuclei</p>
+          <p className="subtitle">Java / Node.js / Python 组件漏洞建档 · Docker 靶场 · POC / Nuclei</p>
         </div>
         {stats && (
           <div className="stats">

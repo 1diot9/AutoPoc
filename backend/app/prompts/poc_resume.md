@@ -1,4 +1,4 @@
-# Resume PoC work for a Java or Node.js vulnerability
+# Resume PoC work for a Java, Node.js, or Python vulnerability
 
 You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
 
@@ -19,6 +19,7 @@ You are continuing an interrupted AutoPoc PoC session for the vulnerability in `
 4. Remote debugging MCPs remain available if helpful:
    - Java / JVM → `Java-debug-mcp` (JDWP via `jdwp_host_port`)
    - Node.js → `Node-debug-mcp` (`debug_connect` to `--inspect` via `inspect_host_port`)
+   - Python → `Python-debug-mcp` (`debug_attach_tcp` to debugpy via `debugpy_host_port`; prefer TCP attach for Docker labs)
    - Prefer the MCP matching `runtime` / populated debug ports in `env.json`.
 5. If `autopoc-vuln-kb` is available and you still need reference cases, use `search_vulns` / `get_artifact` (paginate via `offset`); you may `get_poc_meta` / `run_poc` against **this lab only**; do not Read absolute paths from other jobs.
 

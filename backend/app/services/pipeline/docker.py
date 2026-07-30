@@ -231,6 +231,8 @@ class DockerMixin:
             docker_env.jdwp_container_port = env_meta.get("jdwp_container_port")
             docker_env.inspect_host_port = env_meta.get("inspect_host_port")
             docker_env.inspect_container_port = env_meta.get("inspect_container_port")
+            docker_env.debugpy_host_port = env_meta.get("debugpy_host_port")
+            docker_env.debugpy_container_port = env_meta.get("debugpy_container_port")
             docker_env.runtime = env_meta.get("runtime")
             docker_env.target_url = env_meta.get("target_url") or build_target_url(
                 docker_env.host_port

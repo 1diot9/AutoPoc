@@ -9,9 +9,9 @@ You are continuing an interrupted AutoPoc discover session.
 - Inspect the directory first (`ls`, `input.json`, `known_vulnerabilities.json`, existing `vulnerabilities.json`) and continue unfinished work.
 
 ## Goals (unchanged)
-1. Finish discovering Java or Node.js vulnerabilities matching `input.json`, focusing on **new** CVEs not in `known_cves`.
+1. Finish discovering Java, Node.js, or Python vulnerabilities matching `input.json`, focusing on **new** CVEs not in `known_cves`.
 2. Write / update `vulnerabilities.json` with the schema below (prefer newly found entries; pipeline dedupes by CVE).
-3. Prefer high-signal entries; only Java (JVM) or Node.js (npm) ecosystem.
+3. Prefer high-signal entries; only Java (JVM), Node.js (npm), or Python (PyPI / Django/Flask/FastAPI etc.) ecosystem.
 
 ## vulnerabilities.json schema
 ```json

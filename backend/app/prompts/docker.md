@@ -1,6 +1,6 @@
-# Build a minimal Docker lab for one Java or Node.js vulnerability
+# Build a minimal Docker lab for one Java, Node.js, or Python vulnerability
 
-You are helping AutoPoc stand up the smallest Docker environment that can reproduce the vulnerability described in `vuln.json` (Java/JVM **or** Node.js ecosystem).
+You are helping AutoPoc stand up the smallest Docker environment that can reproduce the vulnerability described in `vuln.json` (Java/JVM, Node.js, **or** Python ecosystem).
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
@@ -10,7 +10,8 @@ If `failure_reason.md` exists from a prior failed attempt, **read it** and addre
 3. Expose the vulnerable service port and enable **remote debug** when practical:
    - **Java / JVM**: JDWP — `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` → fill `jdwp_*` ports.
    - **Node.js**: Inspector — start with `--inspect=0.0.0.0:9229` or `--inspect-brk=0.0.0.0:9229` (e.g. `node --inspect=0.0.0.0:9229 server.js`, or `NODE_OPTIONS=--inspect=0.0.0.0:9229`) → fill `inspect_*` ports. Bind so the host can reach it (map container `9229` to a host port on `127.0.0.1`).
-4. Set `runtime` in `env.json` to `"java"` or `"nodejs"` so the PoC phase picks the matching debug MCP (`Java-debug-mcp` vs `Node-debug-mcp`).
+   - **Python**: debugpy — start with `python -m debugpy --listen 0.0.0.0:5678 app.py` (or `import debugpy; debugpy.listen(("0.0.0.0", 5678))` in entrypoint; optional `--wait-for-client` / `wait_for_client()` when attach-before-run helps) → fill `debugpy_*` ports. Map container `5678` to a host port on `127.0.0.1` (prefer host `15678` style; do **not** confuse with a business port that happens to be 5678).
+4. Set `runtime` in `env.json` to `"java"`, `"nodejs"`, or `"python"` so the PoC phase picks the matching debug MCP (`Java-debug-mcp` / `Node-debug-mcp` / `Python-debug-mcp`).
 5. Start the container with Docker CLI available on this host.
 6. Health-check that the service port responds.
 7. Write `env.json` describing what you created.
@@ -35,7 +36,7 @@ Rules:
 ```json
 {
   "accepted": true,
-  "runtime": "java|nodejs",
+  "runtime": "java|nodejs|python",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-cve-YYYY-NNNN",
@@ -45,6 +46,8 @@ Rules:
   "jdwp_container_port": 5005,
   "inspect_host_port": 19229,
   "inspect_container_port": 9229,
+  "debugpy_host_port": 15678,
+  "debugpy_container_port": 5678,
   "target_url": "http://127.0.0.1:18080",
   "notes": "how to use / important caveats; mention which debug MCP applies",
   "status": "running"
@@ -52,9 +55,11 @@ Rules:
 ```
 
 Notes on debug ports:
-- Java labs: set `jdwp_*`; leave `inspect_*` null/omit.
-- Node labs: set `inspect_*`; leave `jdwp_*` null/omit.
+- Java labs: set `jdwp_*`; leave `inspect_*` / `debugpy_*` null/omit.
+- Node labs: set `inspect_*`; leave `jdwp_*` / `debugpy_*` null/omit.
+- Python labs: set `debugpy_*`; leave `jdwp_*` / `inspect_*` null/omit.
 - Always prefer binding debug ports to `127.0.0.1` on the host.
+- Business `host_port` / `container_port` must stay separate from debug ports (e.g. n8n may use 5678 as app port — that is **not** debugpy).
 
 ## Rules
 - Label **every** container in the lab — the vulnerable app **and** any sidecars (MySQL, Postgres, Redis, etc.) — with `autopoc=1` and `autopoc.vuln=<identifier>` (exact value from `vuln.json`). Auto mode stops containers by this label; unlabeled DB containers will leak and exhaust the container quota.

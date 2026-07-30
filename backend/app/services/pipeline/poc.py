@@ -113,6 +113,8 @@ class PocMixin:
                     "jdwp_container_port": vuln.docker_env.jdwp_container_port,
                     "inspect_host_port": vuln.docker_env.inspect_host_port,
                     "inspect_container_port": vuln.docker_env.inspect_container_port,
+                    "debugpy_host_port": vuln.docker_env.debugpy_host_port,
+                    "debugpy_container_port": vuln.docker_env.debugpy_container_port,
                     "runtime": vuln.docker_env.runtime,
                     "target_url": vuln.docker_env.target_url,
                     "status": vuln.docker_env.status,

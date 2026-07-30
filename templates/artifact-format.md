@@ -22,6 +22,7 @@
 - OpenWire：61616
 - JDWP：127.0.0.1:5005
 - （Node 靶场则写 Inspect：127.0.0.1:9229，并注明可用 Node-debug-mcp）
+- （Python 靶场则写 debugpy：127.0.0.1:5678，并注明可用 Python-debug-mcp / `debug_attach_tcp`）
 
 ## 复现步骤
 1. 启动容器
@@ -99,7 +100,7 @@ tcp:
           - "ActiveMQ"
 ```
 
-HTTP 管理台类漏洞使用 `http` 段；JDWP / Node Inspector 仅作调试，一般不作为 Nuclei 主检测面。
+HTTP 管理台类漏洞使用 `http` 段；JDWP / Node Inspector / debugpy 仅作调试，一般不作为 Nuclei 主检测面。
 
 ## exp/ 目录（Enten 格式）
 

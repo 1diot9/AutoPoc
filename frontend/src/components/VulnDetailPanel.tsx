@@ -105,7 +105,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [busy, setBusy] = useState(false)
   const [resumeInstruction, setResumeInstruction] = useState('')
   const [streamKey, setStreamKey] = useState(0)
-  const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | null>(null)
+  const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | 'debugpy' | null>(null)
   const [portInput, setPortInput] = useState('')
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
@@ -334,6 +334,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       const payload =
         editingField === 'jdwp' ? { jdwp_host_port: port }
         : editingField === 'inspect' ? { inspect_host_port: port }
+        : editingField === 'debugpy' ? { debugpy_host_port: port }
         : { host_port: port }
       await api.patchDocker(vulnId, payload)
       setEditingField(null)
@@ -515,6 +516,20 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               portInput={portInput}
               busy={busy}
               onEdit={() => { setPortInput(String(env?.inspect_host_port ?? '')); setEditingField('inspect') }}
+              onSave={savePort}
+              onCancel={() => setEditingField(null)}
+              onPortInputChange={setPortInput}
+              showEdit={!!env}
+            />
+            {/* debugpy 端口 */}
+            <PortField
+              label="debugpy"
+              display={env?.debugpy_host_port ? `127.0.0.1:${env.debugpy_host_port}` : null}
+              port={env?.debugpy_host_port ?? null}
+              editing={editingField === 'debugpy'}
+              portInput={portInput}
+              busy={busy}
+              onEdit={() => { setPortInput(String(env?.debugpy_host_port ?? '')); setEditingField('debugpy') }}
               onSave={savePort}
               onCancel={() => setEditingField(null)}
               onPortInputChange={setPortInput}

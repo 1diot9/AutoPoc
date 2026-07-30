@@ -1,6 +1,6 @@
-# Reproduce a Java or Node.js vulnerability and produce artifacts
+# Reproduce a Java, Node.js, or Python vulnerability and produce artifacts
 
-You are helping AutoPoc reproduce one vulnerability (Java **or** Node.js ecosystem) against the local Docker lab described in `env.json` and `vuln.json`.
+You are helping AutoPoc reproduce one vulnerability (Java, Node.js, **or** Python ecosystem) against the local Docker lab described in `env.json` and `vuln.json`.
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
@@ -18,12 +18,13 @@ Before inventing a PoC, **query the local AutoPoc completed knowledge base** (wh
 If the MCP is unavailable, fall back to public PoC research as below.
 
 ## Remote debugging MCPs (use when helpful)
-Both are configured on this host. Pick by the lab runtime:
+These are configured on this host. Pick by the lab runtime:
 
 | Runtime | MCP | Connect via | Typical port fields in `env.json` |
 |---------|-----|-------------|-----------------------------------|
 | Java / JVM | `Java-debug-mcp` | attach to JDWP | `jdwp_host_port` / `jdwp_container_port` (often 5005) |
 | Node.js | `Node-debug-mcp` | `debug_connect` to `--inspect` / `--inspect-brk` | `inspect_host_port` / `inspect_container_port` (often 9229) |
+| Python | `Python-debug-mcp` | `debug_attach_tcp` to debugpy (Docker/remote preferred) | `debugpy_host_port` / `debugpy_container_port` (often 5678) |
 
 **Node-debug-mcp workflow (preferred for Node labs):**
 1. Confirm inspect is listening (`env.json` ports; or `docker port` / notes).
@@ -32,6 +33,14 @@ Both are configured on this host. Pick by the lab runtime:
 4. `debug_set_breakpoint` → trigger PoC/request → `debug_wait_for_pause` / `debug_resume`.
 5. Inspect with `debug_get_call_stack`, `debug_get_scope_variables`, `debug_evaluate`; step with `debug_step`.
 6. `debug_disconnect` when done.
+
+**Python-debug-mcp workflow (preferred for Python labs):**
+1. Confirm debugpy is listening (`env.json` `debugpy_*`; or `docker port` / notes). Lab should start with `python -m debugpy --listen 0.0.0.0:5678 …` (or in-process `debugpy.listen`).
+2. Prefer **`debug_attach_tcp`** to `127.0.0.1` + `debugpy_host_port` (default 5678 if unset) — required for Docker when the local adapter reverse-connect would fail. Use `debug_attach` only for local non-container processes when version-matched adapter is needed.
+3. `debug_set_breakpoint` / `debug_set_function_breakpoint` on sink / handler; optionally `debug_set_exception_breakpoints` / `debug_watch_sinks`.
+4. Trigger PoC/request → wait via `debug_get_last_stop_event` / `debug_get_events`; continue with `debug_continue` / step with `debug_step`.
+5. Inspect with `debug_get_stack`, `debug_get_locals`, `debug_inspect_variable`, `debug_evaluate_expression`.
+6. `debug_detach` when done.
 
 Use debugging to confirm sink reachability, payload decoding, and impact — not as a substitute for a generic Python PoC.
 

@@ -1,4 +1,4 @@
-# Resume Docker lab build for one Java or Node.js vulnerability
+# Resume Docker lab build for one Java, Node.js, or Python vulnerability
 
 You are continuing an interrupted AutoPoc Docker session for the vulnerability in `vuln.json`.
 
@@ -12,8 +12,8 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 1. Prefer an existing public image over rebuilding from scratch.
 2. If building, keep Dockerfile minimal under `./build/`.
 3. Expose the service port and enable remote debug when practical:
-   - Java → JDWP (`jdwp_*`); Node.js → `--inspect` (`inspect_*`).
-4. Set `runtime` to `"java"` or `"nodejs"` in `env.json`.
+   - Java → JDWP (`jdwp_*`); Node.js → `--inspect` (`inspect_*`); Python → debugpy (`debugpy_*`, container often 5678).
+4. Set `runtime` to `"java"`, `"nodejs"`, or `"python"` in `env.json`.
 5. Start / repair the container with Docker CLI on this host.
 6. Health-check that the service port responds.
 7. Write / update `env.json` describing the final lab.
@@ -34,7 +34,7 @@ If an older container uses a non-standard name but is still usable, you may keep
 ```json
 {
   "accepted": true,
-  "runtime": "java|nodejs",
+  "runtime": "java|nodejs|python",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-cve-YYYY-NNNN",
@@ -44,6 +44,8 @@ If an older container uses a non-standard name but is still usable, you may keep
   "jdwp_container_port": 5005,
   "inspect_host_port": 19229,
   "inspect_container_port": 9229,
+  "debugpy_host_port": 15678,
+  "debugpy_container_port": 5678,
   "target_url": "http://127.0.0.1:18080",
   "notes": "how to use / important caveats",
   "status": "running"

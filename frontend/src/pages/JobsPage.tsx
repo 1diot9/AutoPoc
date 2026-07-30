@@ -85,8 +85,8 @@ export default function JobsPage() {
               onChange={(e) => setInput(e.target.value)}
               placeholder={
                 mode === 'crawler'
-                  ? '输入组件关键词，如 org.apache.activemq:activemq-client 或 express'
-                  : '输入自然语言描述，如 fastjson 高危历史漏洞，或 node-serialize / express 相关 RCE'
+                  ? '输入组件关键词，如 org.apache.activemq:activemq-client、express 或 django'
+                  : '输入自然语言描述，如 fastjson 高危历史漏洞，或 node-serialize / django pickle 相关 RCE'
               }
               rows={4}
               required

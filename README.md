@@ -1,13 +1,13 @@
 # AutoPoc v0.1
 
-本机单用户工具：输入 Java / Node.js 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / PoC / Nuclei / Enten exp。
+本机单用户工具：输入 Java / Node.js / Python 组件名 → Codex 分阶段发现漏洞、搭建 Docker 靶场、复现并产出报告 / PoC / Nuclei / Enten exp。
 
 ## 要求
 
 - Python 3.11+
 - Node 20+
 - Docker Desktop / Docker Engine
-- 本机已安装并登录可用的 `codex` CLI（已配置 `Java-debug-mcp` 与 `Node-debug-mcp`）
+- 本机已安装并登录可用的 `codex` CLI（已配置 `Java-debug-mcp`、`Node-debug-mcp` 与 `Python-debug-mcp`）
 - 可选：`nuclei`（POC 阶段自测模板）
 
 ## 启动
@@ -36,7 +36,7 @@
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
-| `docker` | 为单漏洞搭最小靶场（Java 开 JDWP / Node 开 `--inspect`） | `vulns/{id}/docker/`、`env.json` |
+| `docker` | 为单漏洞搭最小靶场（Java 开 JDWP / Node 开 `--inspect` / Python 开 debugpy） | `vulns/{id}/docker/`、`env.json` |
 | `poc` | 复现并写产物（优先用对应 debug MCP 动态调试） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
 
 任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情页手动触发。
