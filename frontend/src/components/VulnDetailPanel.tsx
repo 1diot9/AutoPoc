@@ -3,9 +3,10 @@ import { Download } from 'lucide-react'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
-import { api, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
+import { api, isClosedSourceJob, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -36,6 +37,7 @@ function vulnPollKey(v: Vulnerability): string {
     env?.target_url ?? '',
     v.docker_session ?? '',
     v.poc_session ?? '',
+    (v.aliases || []).join(','),
     v.artifact?.reproduction_result ?? '',
     v.artifact?.nuclei_result ?? '',
     runs,
@@ -107,6 +109,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [streamKey, setStreamKey] = useState(0)
   const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | 'debugpy' | null>(null)
   const [portInput, setPortInput] = useState('')
+  const [aliasDraft, setAliasDraft] = useState('')
+  const [aliasBusy, setAliasBusy] = useState(false)
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
   const tabRef = useRef<Tab>(tab)
@@ -119,6 +123,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     if (key === pollKeyRef.current) return
     pollKeyRef.current = key
     setVuln(v)
+    setAliasDraft((v.aliases || []).join(', '))
   }
 
   const applyArtifact = (data: Awaited<ReturnType<typeof api.getArtifact>>) => {
@@ -374,8 +379,34 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   }
 
   const env = vuln.docker_env
-  const canResumeDocker = Boolean(vuln.docker_session)
+  const closed =
+    isClosedSourceJob(vuln.job_mode) || env?.status === 'external'
+  const canResumeDocker = !closed && Boolean(vuln.docker_session)
   const canResumePoc = Boolean(vuln.poc_session)
+  const artifactTabs = (
+    closed
+      ? (['report', 'poc', 'nuclei', 'exp', 'logs'] as Tab[])
+      : (['report', 'poc', 'nuclei', 'exp', 'logs', 'shell'] as Tab[])
+  )
+
+  const saveAliases = async () => {
+    setAliasBusy(true)
+    setError(null)
+    try {
+      const aliases = aliasDraft
+        .split(/[,;\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const updated = await api.patchVulnAliases(vulnId, aliases)
+      pollKeyRef.current = ''
+      setVuln(updated)
+      setAliasDraft((updated.aliases || []).join(', '))
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setAliasBusy(false)
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -460,6 +491,19 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               </span>
             </span>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted-foreground shrink-0">别名：</span>
+            <Input
+              value={aliasDraft}
+              onChange={(e) => setAliasDraft(e.target.value)}
+              placeholder="逗号分隔，如 内部编号, TICKET-123"
+              className="max-w-md h-8 text-sm"
+              disabled={aliasBusy}
+            />
+            <Button size="sm" variant="outline" disabled={aliasBusy} onClick={() => void saveAliases()}>
+              保存别名
+            </Button>
+          </div>
           {vuln.summary && <p className="text-sm text-muted-foreground">{vuln.summary}</p>}
           {vuln.source_url && (
             <a href={vuln.source_url} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
@@ -470,104 +514,114 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
         </CardContent>
       </Card>
 
-      {/* Docker 控制 */}
+      {/* Docker / 外部靶场控制 */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Docker 靶场</CardTitle>
+          <CardTitle className="text-base">{closed ? '外部靶场' : 'Docker 靶场'}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-            <span>状态：<b>{env?.status || 'absent'}</b></span>
-            {/* 靶场地址（主端口） */}
-            <PortField
-              label="地址"
-              display={env?.target_url || null}
-              port={env?.host_port ?? null}
-              editing={editingField === 'host'}
-              portInput={portInput}
-              busy={busy}
-              onEdit={() => { setPortInput(String(env?.host_port ?? '')); setEditingField('host') }}
-              onSave={savePort}
-              onCancel={() => setEditingField(null)}
-              onPortInputChange={setPortInput}
-              showEdit={!!env}
-            />
-            {env?.runtime && <span>运行时：<b>{env.runtime}</b></span>}
-            {/* JDWP 端口 */}
-            <PortField
-              label="JDWP"
-              display={env?.jdwp_host_port ? `127.0.0.1:${env.jdwp_host_port}` : null}
-              port={env?.jdwp_host_port ?? null}
-              editing={editingField === 'jdwp'}
-              portInput={portInput}
-              busy={busy}
-              onEdit={() => { setPortInput(String(env?.jdwp_host_port ?? '')); setEditingField('jdwp') }}
-              onSave={savePort}
-              onCancel={() => setEditingField(null)}
-              onPortInputChange={setPortInput}
-              showEdit={!!env}
-            />
-            {/* Inspect 端口 */}
-            <PortField
-              label="Inspect"
-              display={env?.inspect_host_port ? `127.0.0.1:${env.inspect_host_port}` : null}
-              port={env?.inspect_host_port ?? null}
-              editing={editingField === 'inspect'}
-              portInput={portInput}
-              busy={busy}
-              onEdit={() => { setPortInput(String(env?.inspect_host_port ?? '')); setEditingField('inspect') }}
-              onSave={savePort}
-              onCancel={() => setEditingField(null)}
-              onPortInputChange={setPortInput}
-              showEdit={!!env}
-            />
-            {/* debugpy 端口 */}
-            <PortField
-              label="debugpy"
-              display={env?.debugpy_host_port ? `127.0.0.1:${env.debugpy_host_port}` : null}
-              port={env?.debugpy_host_port ?? null}
-              editing={editingField === 'debugpy'}
-              portInput={portInput}
-              busy={busy}
-              onEdit={() => { setPortInput(String(env?.debugpy_host_port ?? '')); setEditingField('debugpy') }}
-              onSave={savePort}
-              onCancel={() => setEditingField(null)}
-              onPortInputChange={setPortInput}
-              showEdit={!!env}
-            />
-            {env?.image && <span className="text-muted-foreground">{env.image}</span>}
-          </div>
+          {closed ? (
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+              <span>状态：<b>{env?.status || 'external'}</b></span>
+              <span>
+                地址：<b className="font-mono">{env?.target_url || '—'}</b>
+              </span>
+              <span className="text-muted-foreground">无本地 Docker / Shell</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+              <span>状态：<b>{env?.status || 'absent'}</b></span>
+              <PortField
+                label="地址"
+                display={env?.target_url || null}
+                port={env?.host_port ?? null}
+                editing={editingField === 'host'}
+                portInput={portInput}
+                busy={busy}
+                onEdit={() => { setPortInput(String(env?.host_port ?? '')); setEditingField('host') }}
+                onSave={savePort}
+                onCancel={() => setEditingField(null)}
+                onPortInputChange={setPortInput}
+                showEdit={!!env}
+              />
+              {env?.runtime && <span>运行时：<b>{env.runtime}</b></span>}
+              <PortField
+                label="JDWP"
+                display={env?.jdwp_host_port ? `127.0.0.1:${env.jdwp_host_port}` : null}
+                port={env?.jdwp_host_port ?? null}
+                editing={editingField === 'jdwp'}
+                portInput={portInput}
+                busy={busy}
+                onEdit={() => { setPortInput(String(env?.jdwp_host_port ?? '')); setEditingField('jdwp') }}
+                onSave={savePort}
+                onCancel={() => setEditingField(null)}
+                onPortInputChange={setPortInput}
+                showEdit={!!env}
+              />
+              <PortField
+                label="Inspect"
+                display={env?.inspect_host_port ? `127.0.0.1:${env.inspect_host_port}` : null}
+                port={env?.inspect_host_port ?? null}
+                editing={editingField === 'inspect'}
+                portInput={portInput}
+                busy={busy}
+                onEdit={() => { setPortInput(String(env?.inspect_host_port ?? '')); setEditingField('inspect') }}
+                onSave={savePort}
+                onCancel={() => setEditingField(null)}
+                onPortInputChange={setPortInput}
+                showEdit={!!env}
+              />
+              <PortField
+                label="debugpy"
+                display={env?.debugpy_host_port ? `127.0.0.1:${env.debugpy_host_port}` : null}
+                port={env?.debugpy_host_port ?? null}
+                editing={editingField === 'debugpy'}
+                portInput={portInput}
+                busy={busy}
+                onEdit={() => { setPortInput(String(env?.debugpy_host_port ?? '')); setEditingField('debugpy') }}
+                onSave={savePort}
+                onCancel={() => setEditingField(null)}
+                onPortInputChange={setPortInput}
+                showEdit={!!env}
+              />
+              {env?.image && <span className="text-muted-foreground">{env.image}</span>}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || !env?.container_id}
-              onClick={() => toggleDocker('start')}
-            >
-              启动
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-destructive hover:text-destructive"
-              disabled={busy || !env?.container_id}
-              onClick={() => toggleDocker('stop')}
-            >
-              停止
-            </Button>
-            {canResumeDocker ? (
+            {!closed && (
               <>
-                <Button size="sm" disabled={busy} onClick={() => rerun('docker', true)}>
-                  接续 docker
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !env?.container_id}
+                  onClick={() => toggleDocker('start')}
+                >
+                  启动
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
-                  全新 docker
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-destructive hover:text-destructive"
+                  disabled={busy || !env?.container_id}
+                  onClick={() => toggleDocker('stop')}
+                >
+                  停止
                 </Button>
+                {canResumeDocker ? (
+                  <>
+                    <Button size="sm" disabled={busy} onClick={() => rerun('docker', true)}>
+                      接续 docker
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
+                      全新 docker
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
+                    构建 docker
+                  </Button>
+                )}
               </>
-            ) : (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('docker', false)}>
-                构建 docker
-              </Button>
             )}
             {canResumePoc ? (
               <>
@@ -590,7 +644,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 value={resumeInstruction}
                 onChange={(e) => setResumeInstruction(e.target.value)}
                 disabled={busy}
-                placeholder="接续指令（可选）：用自然语言指定接续方向，例如「换一个更轻量的镜像」「优先补 Enten exp」。留空则直接接续。"
+                placeholder="接续指令（可选）：用自然语言指定接续方向。留空则直接接续。"
                 className="min-h-16 text-sm"
               />
               <div className="space-y-1 text-xs text-muted-foreground font-mono">
@@ -610,10 +664,13 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       {/* 制品 Tabs */}
       <Card>
         <CardContent className="pt-4">
-          <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+          <Tabs
+            value={tab === 'shell' && closed ? 'report' : tab}
+            onValueChange={(v) => setTab(v as Tab)}
+          >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <TabsList>
-                {(['report', 'poc', 'nuclei', 'exp', 'logs', 'shell'] as Tab[]).map((t) => (
+                {artifactTabs.map((t) => (
                   <TabsTrigger key={t} value={t}>{t}</TabsTrigger>
                 ))}
               </TabsList>
@@ -663,12 +720,14 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 )}
               </TabsContent>
             ))}
-            <TabsContent value="shell">
-              <div
-                ref={termRef}
-                className="h-[360px] rounded-lg overflow-hidden border border-[#111] bg-[#0d1110]"
-              />
-            </TabsContent>
+            {!closed && (
+              <TabsContent value="shell">
+                <div
+                  ref={termRef}
+                  className="h-[360px] rounded-lg overflow-hidden border border-[#111] bg-[#0d1110]"
+                />
+              </TabsContent>
+            )}
           </Tabs>
           {vuln.artifact && tab !== 'shell' && tab !== 'logs' && (
             <>

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from ...models import AppSettings, SessionLocal
 from .auto import AutoMixin
+from .closed import ClosedSourceMixin
 from .discover import DiscoverMixin
 from .docker import DockerMixin
 from .phase_run import PhaseRunMixin
@@ -21,6 +22,7 @@ class PipelineManager(
     DockerMixin,
     PocMixin,
     AutoMixin,
+    ClosedSourceMixin,
 ):
     def __init__(self) -> None:
         self._lock = threading.Lock()

@@ -1,12 +1,16 @@
 import asyncio
 import json
+import re
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import ComponentJob, SessionLocal, Vulnerability, get_db
-from ..schemas import JobCreate, JobListOut, JobOut, RerunRequest
+from ..schemas import JobCreate, JobDocsOut, JobListOut, JobOut, RerunRequest
+from ..services import paths
+from ..services.aliases import parse_aliases
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
@@ -15,6 +19,46 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 ACTIVE_STATUSES = frozenset(
     {"pending", "discovering", "processing", "queued", "docker_building", "poc_running"}
 )
+
+_MAX_CLOSED_DOCS = 20
+_MAX_CLOSED_DOC_BYTES = 20 * 1024 * 1024
+_SAFE_DOC_NAME = re.compile(r"[^\w.\-()\u4e00-\u9fff]+", re.UNICODE)
+
+
+def _sanitize_doc_name(name: str | None, index: int) -> str:
+    raw = Path(name or "").name.strip() or f"doc-{index}"
+    cleaned = _SAFE_DOC_NAME.sub("_", raw).strip("._") or f"doc-{index}"
+    return cleaned[:180]
+
+
+def _list_job_docs(job_id: int) -> list[str]:
+    docs = paths.docs_dir(job_id)
+    return sorted(p.name for p in docs.iterdir() if p.is_file())
+
+
+def _enrich_vuln_out(out: JobOut, job: ComponentJob) -> JobOut:
+    out.discover_session = pipeline_manager.find_discover_session(
+        job_id=job.id,
+        phase_runs=list(job.phase_runs or []),
+    )
+    out.docs = _list_job_docs(job.id) if job.mode == "closed_source" else []
+    by_id = {r.id: r for r in job.vulnerabilities}
+    for v in out.vulnerabilities:
+        row = by_id.get(v.id)
+        phase_runs = list(row.phase_runs or []) if row else None
+        v.aliases = parse_aliases(row.aliases) if row else []
+        v.job_mode = job.mode
+        v.docker_session = pipeline_manager.find_docker_session(
+            job_id=v.job_id,
+            vuln_id=v.id,
+            phase_runs=phase_runs,
+        )
+        v.poc_session = pipeline_manager.find_poc_session(
+            job_id=v.job_id,
+            vuln_id=v.id,
+            phase_runs=phase_runs,
+        )
+    return out
 
 
 @router.get("", response_model=list[JobListOut])
@@ -26,6 +70,7 @@ def list_jobs(db: Session = Depends(get_db)):
             component=j.component,
             mode=j.mode or "natural_language",
             input_text=j.input_text,
+            target_url=j.target_url,
             status=j.status,
             error=j.error,
             created_at=j.created_at,
@@ -57,9 +102,78 @@ def create_job(body: JobCreate, db: Session = Depends(get_db)):
     return _job_detail(db, job.id)
 
 
+@router.post("/closed-source", response_model=JobOut)
+async def create_closed_source_job(
+    target_url: str = Form(..., min_length=1, max_length=1024),
+    input: str = Form(""),
+    component: str = Form(""),
+    files: list[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+):
+    """闭源漏洞添加：上传文档 + 靶场 URL + 可选提示词，随后判别并自动 poc。"""
+    url = target_url.strip()
+    if not url:
+        raise HTTPException(400, "target_url required")
+    hint = (input or "").strip()
+    label = (component or "").strip() or hint[:80] or url[:80]
+    uploads = [f for f in (files or []) if f is not None and (f.filename or "").strip()]
+    if len(uploads) > _MAX_CLOSED_DOCS:
+        raise HTTPException(400, f"最多上传 {_MAX_CLOSED_DOCS} 个文档")
+    if not uploads and not hint:
+        raise HTTPException(400, "请至少上传一份文档或填写提示词")
+
+    job = ComponentJob(
+        component=label[:256],
+        mode="closed_source",
+        input_text=hint or None,
+        target_url=url[:1024],
+        status="pending",
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    docs = paths.docs_dir(job.id)
+    saved = 0
+    used_names: set[str] = set()
+    for i, upload in enumerate(uploads, start=1):
+        name = _sanitize_doc_name(upload.filename, i)
+        if name in used_names:
+            stem = Path(name).stem
+            suffix = Path(name).suffix
+            name = f"{stem}-{i}{suffix}"
+        used_names.add(name)
+        dest = docs / name
+        data = await upload.read(_MAX_CLOSED_DOC_BYTES + 1)
+        if len(data) > _MAX_CLOSED_DOC_BYTES:
+            job.status = "failed"
+            job.error = f"文档过大：{name}（上限 {_MAX_CLOSED_DOC_BYTES // (1024 * 1024)}MB）"
+            db.commit()
+            raise HTTPException(400, job.error)
+        dest.write_bytes(data)
+        saved += 1
+
+    live_log.append(
+        job.id,
+        f"闭源任务已创建：靶场 {url}，文档 {saved} 份"
+        + ("，含用户提示词" if hint else ""),
+        source="system",
+    )
+    pipeline_manager.start_job(job.id)
+    return _job_detail(db, job.id)
+
+
 @router.get("/{job_id}", response_model=JobOut)
 def get_job(job_id: int, db: Session = Depends(get_db)):
     return _job_detail(db, job_id)
+
+
+@router.get("/{job_id}/docs", response_model=JobDocsOut)
+def get_job_docs(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(ComponentJob, job_id)
+    if not job:
+        raise HTTPException(404, "job not found")
+    return JobDocsOut(files=_list_job_docs(job_id))
 
 
 @router.get("/{job_id}/log")
@@ -93,8 +207,6 @@ async def stream_job(job_id: int, request: Request, db: Session = Depends(get_db
     async def event_generator():
         offset = 0
         last_status: str | None = None
-        # 保持推送直到客户端断开；任务可能在页面打开后才被 rerun / 自动模式拉起。
-        # 必须在断开 / 服务 reload 时退出，否则会拖住 uvicorn graceful shutdown。
         while True:
             if await request.is_disconnected():
                 break
@@ -170,22 +282,4 @@ def _job_detail(db: Session, job_id: int) -> JobOut:
     if not job:
         raise HTTPException(404, "job not found")
     out = JobOut.model_validate(job)
-    out.discover_session = pipeline_manager.find_discover_session(
-        job_id=job.id,
-        phase_runs=list(job.phase_runs or []),
-    )
-    by_id = {r.id: r for r in job.vulnerabilities}
-    for v in out.vulnerabilities:
-        row = by_id.get(v.id)
-        phase_runs = list(row.phase_runs or []) if row else None
-        v.docker_session = pipeline_manager.find_docker_session(
-            job_id=v.job_id,
-            vuln_id=v.id,
-            phase_runs=phase_runs,
-        )
-        v.poc_session = pipeline_manager.find_poc_session(
-            job_id=v.job_id,
-            vuln_id=v.id,
-            phase_runs=phase_runs,
-        )
-    return out
+    return _enrich_vuln_out(out, job)

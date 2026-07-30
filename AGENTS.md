@@ -48,7 +48,9 @@ AutoPoc/
 | `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
 | `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`、`exp/` |
 
-任务创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
+**开源任务**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
+
+**闭源任务**（`mode=closed_source`）：用户提供靶场 URL + 多份文档 + 可选提示词；Codex 判别并建档后，**任务内自动**对每条漏洞跑 `poc`（**无 docker / shell / 动态调试**）。正式 `identifier` 为系统生成的 `CS-{job_id}-{seq}`，用户可编辑 `aliases`。全局 `/auto` **排除**闭源漏洞。文档落在 `data/jobs/{id}/docs/`。
 
 ### 语言生态与动态调试
 
@@ -66,13 +68,16 @@ AutoPoc/
 ### 漏洞目录布局
 
 ```
-data/jobs/{job_id}/vulns/{vuln_id}/
-  docker/          # env.json；failure_reason.md（conclude 落盘，接续引用，completed 删除）
-  poc/             # result.json；failure_reason.md（同上）
-  nuclei/
-  exp/           # Enten：{组件名}/xxx.go + xxx.yml
-  report.md
-  live.events.jsonl
+data/jobs/{job_id}/
+  docs/            # 闭源任务上传文档
+  discover/
+  vulns/{vuln_id}/
+    docker/          # env.json；failure_reason.md（conclude 落盘，接续引用，completed 删除）
+    poc/             # result.json；failure_reason.md（同上）
+    nuclei/
+    exp/           # Enten：{组件名}/xxx.go + xxx.yml
+    report.md
+    live.events.jsonl
 ```
 
 ### 产物语言（强制）
@@ -145,7 +150,7 @@ frontend/src/
 ├── pages/
 │   ├── VulnsPage.tsx        # 漏洞列表（默认首页 /）
 │   ├── AutoPage.tsx         # 全局自动模式
-│   ├── JobsPage.tsx         # 任务列表（仅 discover/建档）
+│   ├── JobsPage.tsx         # 任务列表（开源收集 / 闭源添加）
 │   ├── JobDetailPage.tsx
 │   └── SettingsPage.tsx
 ├── lib/
@@ -181,8 +186,9 @@ frontend/src/
 | 文件 | 用途 |
 |------|------|
 | `discover.md` / `discover_nl.md` | 爬虫 / 自然语言发现 |
+| `discover_closed.md` | 闭源文档判别建档 |
 | `docker.md` | 搭靶场 |
-| `poc.md` | 复现与产物（含中文与 Enten 要求） |
+| `poc.md` / `poc_closed.md` | 开源靶场 / 闭源外部目标复现与产物 |
 | `*_resume.md` / `*_conclude.md` | 接续 / 强制收尾 |
 | `poc_resume_artifacts.md` / `poc_resume_reproduce.md` / `poc_resume_nuclei.md` | PoC 接续：先扫磁盘产物与 `result.json`，按缺口选提示词（缺产物 → 复现未 success → nuclei 未 hit） |
 | `hygiene.md` | 上下文卫生（勿读内部 log） |

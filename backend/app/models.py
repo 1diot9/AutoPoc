@@ -31,6 +31,8 @@ class ComponentJob(Base):
     component: Mapped[str] = mapped_column(String(256), nullable=False)
     mode: Mapped[str] = mapped_column(String(32), default="natural_language")
     input_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 闭源任务用户提供的靶场地址（开源任务为空）
+    target_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     # discover 完成后是否自动按优先级跑 docker + poc
     auto_mode: Mapped[bool] = mapped_column(Boolean, default=False)
     # 自动模式工作记录（JSON）：靶场 / PoC / 跳过项 / 停容器
@@ -64,6 +66,8 @@ class Vulnerability(Base):
     severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     affected_versions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 用户/Codex 别名（JSON 字符串数组），正式 identifier 仍由系统生成
+    aliases: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(64), default="discovered")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -236,6 +240,10 @@ def _migrate_component_jobs() -> None:
             )
         if "auto_summary" not in names:
             conn.execute(text("ALTER TABLE component_jobs ADD COLUMN auto_summary TEXT"))
+        if "target_url" not in names:
+            conn.execute(
+                text("ALTER TABLE component_jobs ADD COLUMN target_url VARCHAR(1024)")
+            )
         conn.commit()
 
 
@@ -256,6 +264,8 @@ def _migrate_vulnerabilities() -> None:
                     ") WHERE component IS NULL"
                 )
             )
+        if "aliases" not in names:
+            conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN aliases TEXT"))
         conn.commit()
 
 

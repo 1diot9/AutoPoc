@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 from ...config import ROOT_DIR, settings
 from ...models import Artifact, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
+from ..aliases import parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
 from .util import (
@@ -26,6 +28,21 @@ from .util import (
 
 
 class PocMixin:
+    @staticmethod
+    def _link_closed_docs(work, job_id: int) -> None:
+        """在 poc 工作目录放入 docs 相对符号链接，便于 Codex 读取用户文档。"""
+        docs_src = paths.docs_dir(job_id)
+        link = work / "docs"
+        if link.exists() or link.is_symlink():
+            return
+        try:
+            os.symlink(os.path.relpath(docs_src, work), link, target_is_directory=True)
+        except OSError:
+            # 回退：写一个指针文件
+            (work / "docs_path.txt").write_text(
+                str(docs_src.resolve()), encoding="utf-8"
+            )
+
     def _close_stale_poc_runs(
         self, db: Session, vuln: Vulnerability, salvage_session: str | None
     ) -> None:
@@ -123,6 +140,12 @@ class PocMixin:
                     "status": vuln.docker_env.status,
                     "notes": vuln.docker_env.compose_or_run_notes,
                 }
+            is_closed = bool(vuln.job and vuln.job.mode == "closed_source")
+            if is_closed:
+                env_meta.setdefault("accepted", True)
+                env_meta.setdefault("status", "external")
+                if vuln.job and vuln.job.target_url and not env_meta.get("target_url"):
+                    env_meta["target_url"] = vuln.job.target_url
             (work / "vuln.json").write_text(
                 json.dumps(
                     {
@@ -135,6 +158,8 @@ class PocMixin:
                         "source_url": vuln.source_url,
                         "affected_versions": vuln.affected_versions,
                         "component": vuln.component or vuln.job.component,
+                        "aliases": parse_aliases(vuln.aliases),
+                        "closed_source": is_closed,
                     },
                     indent=2,
                     ensure_ascii=False,
@@ -145,10 +170,13 @@ class PocMixin:
                 json.dumps(env_meta, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
+            if is_closed:
+                self._link_closed_docs(work, vuln.job_id)
+
             failure_ctx = format_failure_reason_context(work)
             if use_resume and session_id:
                 progress = assess_poc_progress(work, report, nuclei, exp)
-                resume_prompt = poc_resume_prompt_file(progress)
+                resume_prompt = poc_resume_prompt_file(progress, closed=is_closed)
                 progress_ctx = format_poc_progress_context(progress)
                 prompt = (
                     load_prompt(resume_prompt)
@@ -178,8 +206,9 @@ class PocMixin:
                     level="INFO",
                 )
             else:
+                main_prompt = "poc_closed.md" if is_closed else "poc.md"
                 prompt = (
-                    load_prompt("poc.md")
+                    load_prompt(main_prompt)
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` "
                     "(JSON already on disk; do not expect them inline)."
                     + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`,"
@@ -189,7 +218,7 @@ class PocMixin:
                 live_log.append_vuln(
                     vuln.job_id,
                     vuln.id,
-                    "启动 Codex POC",
+                    "启动 Codex POC（闭源外部靶场）" if is_closed else "启动 Codex POC",
                     source="codex",
                     level="INFO",
                 )
@@ -216,8 +245,9 @@ class PocMixin:
                     + "\n```\n"
                 )
 
+            conclude_name = "poc_closed_conclude.md" if is_closed else "poc_conclude.md"
             conclude_prompt = (
-                load_prompt("poc_conclude.md")
+                load_prompt(conclude_name)
                 + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`; exp dir: `{exp}`.\n"
             )
 

@@ -6,8 +6,9 @@ from typing import Any
 from sqlalchemy.orm import Session, joinedload
 
 from ...config import settings
-from ...models import ComponentJob, PhaseRun, SessionLocal, Vulnerability
+from ...models import ComponentJob, DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
+from ..aliases import dumps_aliases, parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..crawler_service import crawl_vulnerabilities, write_vulnerabilities_json
 from ..live_log import live_log
@@ -27,7 +28,7 @@ class DiscoverMixin:
         resume: bool | None = None,
         instruction: str | None = None,
     ) -> None:
-        """新建/重跑任务只收集漏洞；docker / poc 由全局自动模式或手动触发。"""
+        """新建/重跑任务收集漏洞；闭源任务随后自动跑 poc。"""
         with SessionLocal() as db:
             job = db.get(ComponentJob, job_id)
             if not job:
@@ -35,13 +36,24 @@ class DiscoverMixin:
             job.status = "discovering"
             job.error = None
             db.commit()
-            mode_label = "爬虫" if job.mode == "crawler" else "自然语言"
+            if job.mode == "crawler":
+                mode_label = "爬虫"
+            elif job.mode == "closed_source":
+                mode_label = "闭源判别"
+            else:
+                mode_label = "自然语言"
             live_log.append(
                 job_id, f"进入 discover 阶段（{mode_label}）", source="pipeline", level="INFO"
             )
+            is_closed = job.mode == "closed_source"
 
         ok = self._phase_discover(job_id, resume=resume, instruction=instruction)
         if not ok:
+            return
+
+        if is_closed:
+            # 闭源：判别完成后进入任务内自动 poc
+            self._run_closed_job_pocs(job_id)
             return
 
         with SessionLocal() as db:
@@ -81,6 +93,10 @@ class DiscoverMixin:
                 return False
             if job.mode == "crawler":
                 return self._phase_discover_crawler(db, job)
+            if job.mode == "closed_source":
+                return self._phase_discover_closed_source(
+                    db, job, resume=resume, instruction=instruction
+                )
             return self._phase_discover_natural_language(
                 db, job, resume=resume, instruction=instruction
             )
@@ -97,6 +113,7 @@ class DiscoverMixin:
                     "summary": v.summary,
                     "component": v.component,
                     "vuln_type": v.vuln_type,
+                    "aliases": parse_aliases(v.aliases),
                     "source_url": v.source_url,
                     "affected_versions": v.affected_versions,
                     "status": v.status,
@@ -385,6 +402,344 @@ class DiscoverMixin:
             session_id=result.session_id or session_id,
             default_component=default_component,
         )
+
+    def _phase_discover_closed_source(
+        self,
+        db: Session,
+        job: ComponentJob,
+        resume: bool | None = None,
+        instruction: str | None = None,
+    ) -> bool:
+        prior_session = self.find_discover_session(
+            job_id=job.id,
+            phase_runs=list(job.phase_runs or []),
+        )
+        use_resume = bool(prior_session) if resume is None else bool(resume)
+        session_id = prior_session if use_resume else None
+        if resume is True and not session_id:
+            live_log.append(
+                job.id,
+                "请求接续但无可用 Codex session，改为全新判别",
+                source="pipeline",
+                level="WARNING",
+            )
+            use_resume = False
+
+        self._close_stale_discover_runs(db, job, prior_session)
+
+        mode_label = "接续" if use_resume and session_id else "全新"
+        live_log.append(
+            job.id,
+            f"开始闭源 discover（{mode_label}）"
+            + (f" session={session_id}" if session_id else ""),
+            source="pipeline",
+            level="INFO",
+        )
+
+        work = paths.discover_dir(job.id)
+        docs = paths.docs_dir(job.id)
+        known = self._write_known_vulnerabilities(db, job, work)
+        if known:
+            live_log.append(
+                job.id,
+                f"已写入 known_vulnerabilities.json（本任务 {len(known)} 条），重跑仅追加新洞",
+                source="pipeline",
+                level="INFO",
+            )
+
+        log = paths.phase_log_path(work, "discover", 0)
+        run = self._create_phase_run(
+            db, phase="discover", job_id=job.id, vulnerability_id=None, log_path=log
+        )
+        log = paths.phase_log_path(work, "discover", run.id)
+        run.log_path = str(log)
+        if session_id:
+            run.codex_session = session_id
+        db.commit()
+        run_id = run.id
+
+        doc_names = sorted(p.name for p in docs.iterdir() if p.is_file())
+        input_path = work / "input.json"
+        input_path.write_text(
+            json.dumps(
+                {
+                    "mode": job.mode,
+                    "input": job.input_text or "",
+                    "component": job.component,
+                    "target_url": job.target_url,
+                    "docs": doc_names,
+                    "docs_dir": "../docs",
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        known_hint = (
+            "\nAlso read `known_vulnerabilities.json` — job-local entries are already "
+            "catalogued. Emit **new** issues only; never delete catalogued vulns.\n"
+            "Read all files under `../docs/` for evidence.\n"
+        )
+
+        if use_resume and session_id:
+            prompt = (
+                load_prompt("discover_closed_resume.md")
+                + f"\n\n## Input\nRead `{input_path.name}` if needed."
+                + known_hint
+                + "\nContinue writing `vulnerabilities.json`.\n"
+                + format_resume_instruction(instruction)
+            )
+            msg = f"接续 Codex 闭源 discover session={session_id}"
+            if (instruction or "").strip():
+                msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
+            live_log.append(job.id, msg, source="codex", level="INFO")
+        else:
+            prompt = (
+                load_prompt("discover_closed.md")
+                + f"\n\n## Input\nRead `{input_path.name}` "
+                "(JSON already on disk; do not expect it inline).\n"
+                + known_hint
+            )
+            live_log.append(
+                job.id, "启动 Codex 闭源漏洞判别…", source="codex", level="INFO"
+            )
+
+        conclude_prompt = (
+            load_prompt("discover_closed_conclude.md")
+            + f"\n\n## Input\nSee `{input_path.name}` on disk if needed.\n"
+            + known_hint
+        )
+
+        def persist_session(sid: str) -> None:
+            with SessionLocal() as sdb:
+                prow = sdb.get(PhaseRun, run_id)
+                if prow and not prow.codex_session:
+                    prow.codex_session = sid
+                    sdb.commit()
+
+        out_file = work / "vulnerabilities.json"
+
+        def needs_conclude(r: CodexResult) -> bool:
+            if getattr(r, "loop_aborted", False):
+                return True
+            payload = load_json_file(out_file)
+            if payload is not None and "vulnerabilities" in payload:
+                return False
+            return bool(r.session_id) and (
+                r.timed_out or r.returncode != 0 or payload is None
+            )
+
+        result = codex_runner.run(
+            prompt,
+            cwd=work,
+            timeout=settings.codex_timeout_discover,
+            log_path=log,
+            session_id=session_id if use_resume else None,
+            job_id=job.id,
+            stream_label="discover",
+            on_session=persist_session,
+            conclude_prompt=conclude_prompt,
+            conclude_timeout=settings.codex_timeout_conclude,
+            needs_conclude=needs_conclude,
+        )
+
+        vulns_data: list[dict[str, Any]] = []
+        payload = load_json_file(out_file)
+        default_component = job.component
+        if payload:
+            vulns_data = payload.get("vulnerabilities") or []
+            top_comp = payload.get("component")
+            if isinstance(top_comp, str) and top_comp.strip():
+                default_component = normalize_component_label(top_comp.strip()) or top_comp.strip()
+        if not vulns_data:
+            obj = first_json_from_result(result, "vulnerabilities")
+            vulns_data = obj.get("vulnerabilities") or []
+            top_comp = obj.get("component")
+            if isinstance(top_comp, str) and top_comp.strip():
+                default_component = normalize_component_label(top_comp.strip()) or top_comp.strip()
+
+        if result.returncode != 0 and not vulns_data:
+            hint = result.stderr_tail()
+            job.status = "failed"
+            job.error = (
+                f"closed-source discover failed (exit {result.returncode}"
+                + ("; timed out" if result.timed_out else "")
+                + ")"
+                + (f"\n{hint}" if hint else "")
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="failed",
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+                error=job.error,
+            )
+            return False
+
+        if not vulns_data and known:
+            live_log.append(
+                job.id,
+                "未发现新漏洞；已入库记录保持不变",
+                source="pipeline",
+                level="INFO",
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="succeeded",
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+            )
+            return True
+
+        if not vulns_data:
+            job.status = "failed"
+            job.error = "闭源判别未产出任何漏洞"
+            self._finish_phase_run(
+                db,
+                run,
+                status="failed",
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+                error=job.error,
+            )
+            live_log.append(job.id, job.error, source="pipeline", level="ERROR")
+            return False
+
+        return self._persist_closed_source_vulns(
+            db,
+            job,
+            run,
+            vulns_data,
+            exit_code=result.returncode,
+            session_id=result.session_id or session_id,
+            default_component=default_component,
+        )
+
+    def _next_closed_source_seq(self, db: Session, job_id: int) -> int:
+        prefix = f"CS-{job_id}-"
+        rows = (
+            db.query(Vulnerability.identifier)
+            .filter(Vulnerability.job_id == job_id)
+            .all()
+        )
+        max_seq = 0
+        for (ident,) in rows:
+            if not ident or not ident.startswith(prefix):
+                continue
+            tail = ident[len(prefix) :]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+        return max_seq + 1
+
+    def _persist_closed_source_vulns(
+        self,
+        db: Session,
+        job: ComponentJob,
+        run: PhaseRun,
+        vulns_data: list[dict[str, Any]],
+        *,
+        exit_code: int,
+        session_id: str | None,
+        default_component: str | None = None,
+    ) -> bool:
+        """系统命名 CS-{job}-{seq}；按标题去重；写入 external DockerEnv。"""
+        from ...vuln_types import resolve_vuln_type_and_severity
+
+        fallback_comp = normalize_component_label(default_component or job.component or "")
+        existing = (
+            db.query(Vulnerability)
+            .filter(Vulnerability.job_id == job.id)
+            .all()
+        )
+        known_titles = {
+            (v.title or "").strip().casefold() for v in existing if (v.title or "").strip()
+        }
+        known_alias_keys: set[str] = set()
+        for v in existing:
+            for a in parse_aliases(v.aliases):
+                known_alias_keys.add(a.casefold())
+
+        seq = self._next_closed_source_seq(db, job.id)
+        target_url = (job.target_url or "").strip() or None
+        added = 0
+        skipped = 0
+
+        for item in vulns_data:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip() or "untitled"
+            title_key = title.casefold()
+            aliases = parse_aliases(item.get("aliases"))
+            # Codex 若误填 identifier，并入别名
+            raw_ident = item.get("identifier")
+            if isinstance(raw_ident, str) and raw_ident.strip():
+                aliases = parse_aliases([*aliases, raw_ident.strip()])
+
+            if title_key in known_titles:
+                skipped += 1
+                continue
+            if aliases and any(a.casefold() in known_alias_keys for a in aliases):
+                skipped += 1
+                continue
+
+            vtype, severity = resolve_vuln_type_and_severity(item)
+            raw_comp = item.get("component")
+            component = normalize_component_label(
+                raw_comp if isinstance(raw_comp, str) else None
+            ) or fallback_comp
+            identifier = f"CS-{job.id}-{seq:03d}"
+            seq += 1
+            vuln = Vulnerability(
+                job_id=job.id,
+                identifier=identifier,
+                title=title,
+                summary=item.get("summary"),
+                component=component,
+                vuln_type=vtype,
+                severity=severity,
+                source_url=item.get("source_url"),
+                affected_versions=item.get("affected_versions"),
+                aliases=dumps_aliases(aliases),
+                status="target_ready",
+            )
+            db.add(vuln)
+            db.flush()
+            db.add(
+                DockerEnv(
+                    vulnerability_id=vuln.id,
+                    status="external",
+                    target_url=target_url,
+                    compose_or_run_notes="闭源外部靶场：由用户提供，无本地 Docker 容器。",
+                )
+            )
+            known_titles.add(title_key)
+            for a in aliases:
+                known_alias_keys.add(a.casefold())
+            added += 1
+
+        db.commit()
+        job_total = (
+            db.query(Vulnerability).filter(Vulnerability.job_id == job.id).count()
+        )
+        live_log.append(
+            job.id,
+            f"闭源 discover 入库：新增 {added} 条"
+            + (f"，跳过重复 {skipped} 条" if skipped else "")
+            + f"（本任务合计 {job_total} 条）",
+            source="pipeline",
+            level="INFO",
+        )
+        self._finish_phase_run(
+            db,
+            run,
+            status="succeeded",
+            exit_code=exit_code,
+            session_id=session_id,
+        )
+        return True
 
     def _persist_discover_vulns(
         self,

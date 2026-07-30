@@ -343,6 +343,12 @@ _POC_RESUME_PROMPTS: dict[str, str] = {
     "nuclei": "poc_resume_nuclei.md",
 }
 
+_POC_CLOSED_RESUME_PROMPTS: dict[str, str] = {
+    "artifacts": "poc_closed_resume_artifacts.md",
+    "reproduce": "poc_closed_resume_reproduce.md",
+    "nuclei": "poc_closed_resume_nuclei.md",
+}
+
 
 def assess_poc_progress(
     work: Path,
@@ -431,10 +437,11 @@ def format_poc_progress_context(progress: dict[str, Any]) -> str:
     )
 
 
-def poc_resume_prompt_file(progress: dict[str, Any]) -> str:
+def poc_resume_prompt_file(progress: dict[str, Any], *, closed: bool = False) -> str:
     """按完成度选择接续提示词文件名。"""
     focus = str(progress.get("focus") or "artifacts")
-    return _POC_RESUME_PROMPTS.get(focus, _POC_RESUME_PROMPTS["artifacts"])
+    table = _POC_CLOSED_RESUME_PROMPTS if closed else _POC_RESUME_PROMPTS
+    return table.get(focus, table["artifacts"])
 
 
 def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:

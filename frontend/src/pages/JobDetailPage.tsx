@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, isJobActive, modeLabel, type Job, type LogEvent } from '../api'
+import { api, isClosedSourceJob, isJobActive, modeLabel, type Job, type LogEvent } from '../api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -99,6 +99,7 @@ export default function JobDetailPage() {
 
   const canResumeDiscover =
     job.mode !== 'crawler' && Boolean(job.discover_session)
+  const closed = isClosedSourceJob(job.mode)
 
   return (
     <div className="space-y-4">
@@ -114,10 +115,25 @@ export default function JobDetailPage() {
             </div>
             <StatusBadge status={job.status} />
           </div>
+          {job.target_url && (
+            <p className="text-sm">
+              靶场：<span className="font-mono text-foreground">{job.target_url}</span>
+            </p>
+          )}
+          {closed && (job.docs?.length ?? 0) > 0 && (
+            <p className="text-sm text-muted-foreground">
+              文档：{job.docs!.join('、')}
+            </p>
+          )}
           {job.input_text && (
             <pre className="text-sm bg-muted rounded-lg p-3 overflow-auto max-h-40 whitespace-pre-wrap border">
               {job.input_text}
             </pre>
+          )}
+          {closed && (
+            <p className="text-sm text-muted-foreground">
+              闭源任务：无 Docker 靶场；判别完成后自动对每条漏洞跑 poc。
+            </p>
           )}
           <div className="flex items-center gap-3 flex-wrap">
             {canResumeDiscover ? (
@@ -145,10 +161,15 @@ export default function JobDetailPage() {
               </Button>
             )}
             <span className="text-sm text-muted-foreground">
-              漏洞数：{job.vulnerabilities.length}（重跑 discover 只追加新洞，已建档需在漏洞详情手动删除；批量处理请前往{' '}
-              <Link to="/auto" className="text-primary hover:underline">
-                自动模式
-              </Link>
+              漏洞数：{job.vulnerabilities.length}（重跑 discover 只追加新洞，已建档需在漏洞详情手动删除
+              {closed ? '；本任务内自动复现' : (
+                <>
+                  ；批量处理请前往{' '}
+                  <Link to="/auto" className="text-primary hover:underline">
+                    自动模式
+                  </Link>
+                </>
+              )}
               ）
             </span>
             {isJobActive(job.status) && (

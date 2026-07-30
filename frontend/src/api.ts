@@ -1,4 +1,4 @@
-export type JobMode = 'crawler' | 'natural_language'
+export type JobMode = 'crawler' | 'natural_language' | 'closed_source'
 
 export type DockerEnv = {
   id: number
@@ -83,6 +83,7 @@ export type Vulnerability = {
   severity: string | null
   source_url: string | null
   affected_versions: string | null
+  aliases?: string[]
   status: string
   error: string | null
   created_at: string
@@ -92,6 +93,7 @@ export type Vulnerability = {
   phase_runs: PhaseRun[]
   docker_session?: string | null
   poc_session?: string | null
+  job_mode?: string | null
 }
 
 /** 漏洞侧栏 / 自动模式列表用的轻量摘要 */
@@ -104,9 +106,11 @@ export type VulnerabilityListItem = {
   component: string | null
   vuln_type: string | null
   severity: string | null
+  aliases?: string[]
   status: string
   updated_at: string
   target_url: string | null
+  job_mode?: string | null
 }
 
 export type AutoCompletedEntry = {
@@ -155,6 +159,7 @@ export type Job = {
   component: string
   mode: JobMode | string
   input_text: string | null
+  target_url?: string | null
   status: string
   error: string | null
   created_at: string
@@ -162,6 +167,7 @@ export type Job = {
   vulnerabilities: Vulnerability[]
   phase_runs: PhaseRun[]
   discover_session?: string | null
+  docs?: string[]
 }
 
 export type JobListItem = {
@@ -169,6 +175,7 @@ export type JobListItem = {
   component: string
   mode: JobMode | string
   input_text: string | null
+  target_url?: string | null
   status: string
   error: string | null
   created_at: string
@@ -357,7 +364,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ mode, input }),
     }),
+  createClosedSourceJob: async (params: {
+    targetUrl: string
+    input?: string
+    component?: string
+    files: File[]
+  }) => {
+    const fd = new FormData()
+    fd.append('target_url', params.targetUrl)
+    if (params.input?.trim()) fd.append('input', params.input.trim())
+    if (params.component?.trim()) fd.append('component', params.component.trim())
+    for (const f of params.files) fd.append('files', f)
+    const res = await fetch('/api/jobs/closed-source', { method: 'POST', body: fd })
+    if (!res.ok) {
+      const text = await res.text()
+      try {
+        const json = JSON.parse(text)
+        if (json?.detail) throw new Error(String(json.detail))
+      } catch (e) {
+        if (e instanceof Error && e.message !== text) throw e
+      }
+      throw new Error(text || res.statusText)
+    }
+    return res.json() as Promise<Job>
+  },
   getJob: (id: number) => request<Job>(`/api/jobs/${id}`),
+  getJobDocs: (id: number) => request<{ files: string[] }>(`/api/jobs/${id}/docs`),
   getJobLog: (id: number, offset = 0) =>
     request<JobLogChunk>(`/api/jobs/${id}/log?offset=${offset}`),
   getJobEvents: (id: number, offset = 0) =>
@@ -388,6 +420,11 @@ export const api = {
       `/api/vulns?q=${encodeURIComponent(q.trim())}`,
     ).then((rows) => rows.slice(0, Math.max(1, Math.min(limit, 50)))),
   getVuln: (id: number) => request<Vulnerability>(`/api/vulns/${id}`),
+  patchVulnAliases: (id: number, aliases: string[]) =>
+    request<Vulnerability>(`/api/vulns/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ aliases }),
+    }),
   deleteVuln: (id: number) =>
     request<void>(`/api/vulns/${id}`, { method: 'DELETE' }),
   getVulnLog: (id: number, offset = 0) =>
@@ -607,9 +644,14 @@ export const api = {
 
 export function modeLabel(mode: string | null | undefined): string {
   if (mode === 'crawler') return '爬虫'
+  if (mode === 'closed_source') return '闭源添加'
   return '自然语言'
 }
 
 export function isJobActive(status: string): boolean {
   return /pending|discovering|processing|queued|docker|poc_running/i.test(status)
+}
+
+export function isClosedSourceJob(mode: string | null | undefined): boolean {
+  return mode === 'closed_source'
 }

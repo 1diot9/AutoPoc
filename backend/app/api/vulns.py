@@ -17,11 +17,13 @@ from ..schemas import (
     PocRunRequest,
     PocScriptMeta,
     RerunRequest,
+    VulnAliasesUpdate,
     VulnDownloadRequest,
     VulnerabilityListOut,
     VulnerabilityOut,
 )
 from ..services import poc_runner
+from ..services.aliases import dumps_aliases, parse_aliases
 from ..services.enten_exp import detect_app_slug, is_exp_file, list_exp_files, pack_relpath
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
@@ -174,6 +176,8 @@ def _load_vulns_with_artifacts(db: Session, vuln_ids: list[int] | None = None) -
 
 def _vuln_out(row: Vulnerability) -> VulnerabilityOut:
     out = VulnerabilityOut.model_validate(row)
+    out.aliases = parse_aliases(row.aliases)
+    out.job_mode = row.job.mode if row.job else None
     phase_runs = list(row.phase_runs or [])
     out.docker_session = pipeline_manager.find_docker_session(
         job_id=row.job_id,
@@ -192,14 +196,16 @@ def _vuln_out(row: Vulnerability) -> VulnerabilityOut:
 def list_vulns(
     q: str | None = Query(
         None,
-        description="自由文本模糊搜索，匹配 identifier / title / summary / component（与 MCP search_vulns 的 q 一致）",
+        description="自由文本模糊搜索，匹配 identifier / title / summary / component / aliases",
     ),
     db: Session = Depends(get_db),
 ):
     """列表接口只返回侧栏所需字段，避免对每条漏洞扫描 live.events / 序列化 phase_runs。"""
-    query = db.query(Vulnerability).options(joinedload(Vulnerability.docker_env))
+    query = db.query(Vulnerability).options(
+        joinedload(Vulnerability.docker_env),
+        joinedload(Vulnerability.job),
+    )
     if q and q.strip():
-        # 与 services.vuln_kb.search_vulns(q=…) 字段一致：ILIKE 子串模糊匹配
         term = f"%{q.strip()}%"
         query = query.filter(
             or_(
@@ -207,6 +213,7 @@ def list_vulns(
                 Vulnerability.title.ilike(term),
                 Vulnerability.summary.ilike(term),
                 Vulnerability.component.ilike(term),
+                Vulnerability.aliases.ilike(term),
             )
         )
     rows = query.order_by(Vulnerability.id.desc()).all()
@@ -220,9 +227,11 @@ def list_vulns(
             component=r.component,
             vuln_type=r.vuln_type,
             severity=r.severity,
+            aliases=parse_aliases(r.aliases),
             status=r.status,
             updated_at=r.updated_at,
             target_url=r.docker_env.target_url if r.docker_env else None,
+            job_mode=r.job.mode if r.job else None,
         )
         for r in rows
     ]
@@ -282,12 +291,49 @@ def get_vuln(vuln_id: int, db: Session = Depends(get_db)):
             joinedload(Vulnerability.docker_env),
             joinedload(Vulnerability.artifact),
             joinedload(Vulnerability.phase_runs),
+            joinedload(Vulnerability.job),
         )
         .filter(Vulnerability.id == vuln_id)
         .first()
     )
     if not row:
         raise HTTPException(404, "vulnerability not found")
+    return _vuln_out(row)
+
+
+@router.patch("/{vuln_id}", response_model=VulnerabilityOut)
+def patch_vuln(vuln_id: int, body: VulnAliasesUpdate, db: Session = Depends(get_db)):
+    row = (
+        db.query(Vulnerability)
+        .options(
+            joinedload(Vulnerability.docker_env),
+            joinedload(Vulnerability.artifact),
+            joinedload(Vulnerability.phase_runs),
+            joinedload(Vulnerability.job),
+        )
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+    cleaned = parse_aliases(body.aliases)
+    for a in cleaned:
+        if len(a) > 256:
+            raise HTTPException(400, "alias too long")
+    row.aliases = dumps_aliases(cleaned)
+    db.commit()
+    row = (
+        db.query(Vulnerability)
+        .options(
+            joinedload(Vulnerability.docker_env),
+            joinedload(Vulnerability.artifact),
+            joinedload(Vulnerability.phase_runs),
+            joinedload(Vulnerability.job),
+        )
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    assert row is not None
     return _vuln_out(row)
 
 
@@ -400,13 +446,20 @@ async def stream_vuln(vuln_id: int, request: Request, db: Session = Depends(get_
 
 @router.post("/{vuln_id}/rerun", response_model=VulnerabilityOut)
 def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
-    row = db.get(Vulnerability, vuln_id)
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.job))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
     if not row:
         raise HTTPException(404, "vulnerability not found")
     if body.phase == "discover":
         raise HTTPException(400, "use job rerun for discover")
     if body.phase not in ("docker", "poc"):
         raise HTTPException(400, "unsupported phase")
+    if body.phase == "docker" and row.job and row.job.mode == "closed_source":
+        raise HTTPException(400, "闭源漏洞无 Docker 靶场，请直接运行 poc")
     row.status = "queued"
     row.error = None
     db.commit()

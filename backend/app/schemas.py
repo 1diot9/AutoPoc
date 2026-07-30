@@ -1,12 +1,23 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class JobCreate(BaseModel):
     mode: Literal["crawler", "natural_language"] = "natural_language"
     input: str = Field(min_length=1, max_length=8000)
+
+
+class VulnAliasesUpdate(BaseModel):
+    aliases: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _coerce_aliases(cls, v: Any) -> list[str]:
+        from .services.aliases import parse_aliases
+
+        return parse_aliases(v)
 
 
 class DockerEnvOut(BaseModel):
@@ -75,6 +86,7 @@ class VulnerabilityOut(BaseModel):
     severity: str | None
     source_url: str | None
     affected_versions: str | None
+    aliases: list[str] = []
     status: str
     error: str | None
     created_at: datetime
@@ -84,8 +96,16 @@ class VulnerabilityOut(BaseModel):
     phase_runs: list[PhaseRunOut] = []
     docker_session: str | None = None
     poc_session: str | None = None
+    job_mode: str | None = None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _coerce_aliases(cls, v: Any) -> list[str]:
+        from .services.aliases import parse_aliases
+
+        return parse_aliases(v)
 
 
 class VulnerabilityListOut(BaseModel):
@@ -99,9 +119,11 @@ class VulnerabilityListOut(BaseModel):
     component: str | None = None
     vuln_type: str | None
     severity: str | None
+    aliases: list[str] = []
     status: str
     updated_at: datetime
     target_url: str | None = None
+    job_mode: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -111,6 +133,7 @@ class JobOut(BaseModel):
     component: str
     mode: str
     input_text: str | None
+    target_url: str | None = None
     status: str
     error: str | None
     created_at: datetime
@@ -118,6 +141,7 @@ class JobOut(BaseModel):
     vulnerabilities: list[VulnerabilityOut] = []
     phase_runs: list[PhaseRunOut] = []
     discover_session: str | None = None
+    docs: list[str] = []
 
     model_config = {"from_attributes": True}
 
@@ -127,6 +151,7 @@ class JobListOut(BaseModel):
     component: str
     mode: str
     input_text: str | None
+    target_url: str | None = None
     status: str
     error: str | None
     created_at: datetime
@@ -134,6 +159,10 @@ class JobListOut(BaseModel):
     vuln_count: int = 0
 
     model_config = {"from_attributes": True}
+
+
+class JobDocsOut(BaseModel):
+    files: list[str] = []
 
 
 class AutoStatusOut(BaseModel):

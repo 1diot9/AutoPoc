@@ -84,6 +84,11 @@ const VulnRow = memo(function VulnRow({
           <SeverityBadge severity={v.severity} />
         </div>
         <div className="text-xs text-muted-foreground line-clamp-1">{v.title}</div>
+        {(v.aliases?.length ?? 0) > 0 && (
+          <div className="text-xs text-muted-foreground/70 truncate mt-0.5">
+            别名 {v.aliases!.join(' / ')}
+          </div>
+        )}
         {v.target_url && (
           <div className="text-xs text-muted-foreground/70 truncate mt-0.5">{v.target_url}</div>
         )}

@@ -5,6 +5,7 @@ export const VULN_RUNNING_STATUSES = new Set([
   'queued',
   'docker_building',
   'docker_ready',
+  'target_ready',
   'poc_running',
 ])
 

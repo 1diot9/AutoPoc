@@ -31,6 +31,13 @@ def discover_dir(job_id: int) -> Path:
     return path
 
 
+def docs_dir(job_id: int) -> Path:
+    """闭源任务用户上传的漏洞文档目录。"""
+    path = job_dir(job_id) / "docs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def vuln_dir(job_id: int, vuln_id: int) -> Path:
     path = job_dir(job_id) / "vulns" / str(vuln_id)
     path.mkdir(parents=True, exist_ok=True)

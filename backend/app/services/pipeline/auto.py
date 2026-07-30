@@ -276,11 +276,17 @@ class AutoMixin:
                 .options(
                     joinedload(Vulnerability.docker_env),
                     joinedload(Vulnerability.artifact),
+                    joinedload(Vulnerability.job),
                 )
                 .filter(Vulnerability.status != "completed")
                 .all()
             )
-            pending = [v for v in vulns if v.id not in skip]
+            pending = [
+                v
+                for v in vulns
+                if v.id not in skip
+                and not (v.job and v.job.mode == "closed_source")
+            ]
             pending.sort(key=vuln_auto_sort_key)
             return [
                 {
