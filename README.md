@@ -57,7 +57,7 @@
 
 - 启动 / 停止：页面按钮，或 API `/api/auto/start`、`/api/auto/stop`；事件流 `/api/auto/events`
 - 状态：`running` / `stopping`；停止会取消活跃 Codex 进程
-- 失败可按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）接续
+- 失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：docker 接续、poc 新开（新开仍按磁盘完成度注入 focus 提示词）
 - 摘要与事件：`data/auto/summary.json`、`data/auto/live.events.jsonl`
 - 并发上限与手动 docker/poc **共用**设置中的「并发阶段数」
 
@@ -67,7 +67,7 @@
 | --- | --- | --- |
 | `AUTOPOC_CODEX_MODEL` | 空 | 指定 codex model |
 | `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | 1 | 并发 docker/poc 数（手动阶段与自动模式共用） |
-| `AUTOPOC_AUTO_MAX_RESUMES` | 3 | 自动模式失败后最多接续次数（不含首次） |
+| `AUTOPOC_AUTO_MAX_RESUMES` | 3 | 自动模式失败后最多重试次数（不含首次；docker 接续、poc 新开） |
 | `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | 1g | 默认容器内存 |
 | `AUTOPOC_MAX_CONTAINERS` | 5 | 最大 autopoc 容器数 |
 | `AUTOPOC_KB_MCP_HOST` | 127.0.0.1 | 漏洞库 MCP HTTP 绑定地址 |

@@ -1,11 +1,13 @@
-# Resume PoC — focus: missing artifacts
+# PoC focus: missing artifacts
 
-You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
+Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
+(new or resumed Codex session). On-disk files and the progress scan are authoritative —
+do not assume prior chat memory.
 
-## Resume focus (this turn)
+## Focus (this turn)
 Pipeline scanned disk and found **missing required artifacts** (see **Pipeline progress scan** below).
 **Priority this turn: write / fix the missing on-disk deliverables** listed as `MISSING`.
-Do **not** restart research from scratch. Reuse prior findings, files, and conclusions in this session.
+Do **not** restart research from scratch. Reuse prior findings and files already on disk.
 Only dig deeper into exploit research if you cannot complete a missing artifact from what you already know.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).

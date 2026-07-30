@@ -1,6 +1,6 @@
-# Resume PoC work (compat entry)
+# PoC focus work (compat entry)
 
-Pipeline selects a **focus-specific** resume prompt at runtime:
+Pipeline selects a **focus-specific** prompt at runtime (resume **or** fresh session with prior on-disk work):
 
 | Focus | Prompt file | When |
 |-------|-------------|------|
@@ -10,11 +10,12 @@ Pipeline selects a **focus-specific** resume prompt at runtime:
 
 If this file is loaded directly, treat it as the **artifacts** focus (same goals as `poc_resume_artifacts.md`).
 
-You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
+Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
+(new or resumed Codex session). On-disk files are authoritative — do not assume prior chat memory.
 
 ## Context
 - A previous turn already researched and/or partially reproduced this issue.
-- Do **not** restart from scratch. Reuse prior findings, files, and conclusions in this session.
+- Do **not** restart from scratch. Reuse prior findings and files already on disk.
 - Prefer the **Pipeline progress scan** section (if present) over re-litigating inventory.
 - If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
 

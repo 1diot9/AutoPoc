@@ -69,7 +69,8 @@ class ClosedSourceMixin:
             max_resumes = max(0, int(settings.auto_max_resumes))
             attempts = 0
             for resume_idx in range(0, 1 + max_resumes):
-                resume: bool | None = True if resume_idx > 0 else None
+                # 始终新开 session，避免接续死循环；完成度由 _phase_poc 注入
+                resume = False
                 attempts += 1
                 with SessionLocal() as db:
                     sem = self._semaphore(db)
@@ -81,7 +82,7 @@ class ClosedSourceMixin:
                     break
                 live_log.append(
                     job_id,
-                    f"{ident} poc 失败，准备接续 ({resume_idx + 1}/{max_resumes})",
+                    f"{ident} poc 失败，准备新开重试 ({resume_idx + 1}/{max_resumes})",
                     source="pipeline",
                     level="WARNING",
                 )

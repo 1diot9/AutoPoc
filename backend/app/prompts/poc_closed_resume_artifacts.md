@@ -1,6 +1,7 @@
-# Resume closed-source PoC — missing artifacts
+# Closed-source PoC focus: missing artifacts
 
-Continue an interrupted closed-source PoC session (`vuln.json` / `env.json`).
+Continue closed-source PoC work (`vuln.json` / `env.json`; new or resumed session).
+On-disk files and the progress scan are authoritative — do not assume prior chat memory.
 
 ## Constraints (unchanged)
 - External `target_url` only; **no** Docker / shell / debug MCP.

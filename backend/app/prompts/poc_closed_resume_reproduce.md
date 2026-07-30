@@ -1,6 +1,7 @@
-# Resume closed-source PoC — reproduction
+# Closed-source PoC focus: reproduction
 
-Continue an interrupted closed-source PoC session.
+Continue closed-source PoC work (new or resumed session).
+On-disk files and the progress scan are authoritative — do not assume prior chat memory.
 
 ## Constraints
 - External `target_url` only; **no** Docker / shell / debug MCP.

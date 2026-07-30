@@ -22,6 +22,7 @@ from .util import (
     format_poc_progress_context,
     format_resume_instruction,
     load_poc_result_meta,
+    poc_has_prior_work,
     poc_incomplete_reason,
     poc_is_completed,
     poc_resume_prompt_file,
@@ -175,12 +176,19 @@ class PocMixin:
                 self._link_closed_docs(work, vuln.job_id)
 
             failure_ctx = format_failure_reason_context(work)
-            if use_resume and session_id:
-                progress = assess_poc_progress(work, report, nuclei, exp)
-                resume_prompt = poc_resume_prompt_file(progress, closed=is_closed)
-                progress_ctx = format_poc_progress_context(progress)
+            progress = assess_poc_progress(work, report, nuclei, exp)
+            is_session_resume = bool(use_resume and session_id)
+            # 接续，或新开但磁盘已有产物/失败记录：按完成度注入 focus 提示词
+            use_focus_prompt = is_session_resume or poc_has_prior_work(
+                progress, work
+            )
+            if use_focus_prompt:
+                focus_prompt = poc_resume_prompt_file(progress, closed=is_closed)
+                progress_ctx = format_poc_progress_context(
+                    progress, fresh_session=not is_session_resume
+                )
                 prompt = (
-                    load_prompt(resume_prompt)
+                    load_prompt(focus_prompt)
                     + progress_ctx
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
                     + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`,"
@@ -191,12 +199,20 @@ class PocMixin:
                 focus = progress.get("focus") or "artifacts"
                 missing = progress.get("missing_artifacts") or []
                 missing_hint = f"缺少={','.join(missing)}" if missing else "产物齐全"
-                msg = (
-                    f"接续 Codex POC session={session_id} "
-                    f"focus={focus}（{resume_prompt}；{missing_hint}；"
-                    f"repro={progress.get('reproduction_result')}；"
-                    f"nuclei={progress.get('nuclei_result')}）"
-                )
+                if is_session_resume:
+                    msg = (
+                        f"接续 Codex POC session={session_id} "
+                        f"focus={focus}（{focus_prompt}；{missing_hint}；"
+                        f"repro={progress.get('reproduction_result')}；"
+                        f"nuclei={progress.get('nuclei_result')}）"
+                    )
+                else:
+                    msg = (
+                        f"新开 Codex POC（按完成度 focus={focus}；{focus_prompt}；"
+                        f"{missing_hint}；"
+                        f"repro={progress.get('reproduction_result')}；"
+                        f"nuclei={progress.get('nuclei_result')}）"
+                    )
                 if (instruction or "").strip():
                     msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
                 live_log.append_vuln(

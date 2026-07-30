@@ -223,7 +223,9 @@ class AutoMixin:
         identifier: str,
     ) -> tuple[bool, int]:
         """
-        首次自动接续（有 session 则续）；失败后最多强制接续 max_resumes 次。
+        docker：首次自动接续（有 session 则续），失败后最多强制接续 max_resumes 次。
+        poc：始终新开 session（避免接续死循环）；失败后最多新开重试 max_resumes 次；
+        磁盘完成度仍由 `_phase_poc` 注入 focus 提示词。
         返回 (是否成功, 总尝试次数)。
         """
         with SessionLocal() as db:
@@ -234,11 +236,18 @@ class AutoMixin:
             if self._auto_stop.is_set():
                 return False, attempts
             attempts += 1
-            resume: bool | None = True if resume_idx > 0 else None
-            label = "接续" if resume else "首次"
+            if phase == "poc":
+                # 始终新开，不接续旧 session
+                resume: bool | None = False
+                if resume_idx == 0:
+                    label = "新开"
+                else:
+                    label = f"新开重试（第 {resume_idx}/{max_resumes} 次）"
+            else:
+                resume = True if resume_idx > 0 else None
+                label = "接续" if resume else "首次"
             self._auto_log(
-                f"{identifier} {phase} {label}"
-                + (f"（第 {resume_idx}/{max_resumes} 次接续）" if resume else ""),
+                f"{identifier} {phase} {label}",
                 job_id=job_id,
                 vuln_id=vuln_id,
             )
@@ -258,8 +267,10 @@ class AutoMixin:
 
             if resume_idx >= max_resumes:
                 break
+            retry_verb = "新开重试" if phase == "poc" else "接续"
             self._auto_log(
-                f"{identifier} {phase} 失败，准备接续 ({resume_idx + 1}/{max_resumes})",
+                f"{identifier} {phase} 失败，准备{retry_verb} "
+                f"({resume_idx + 1}/{max_resumes})",
                 job_id=job_id,
                 vuln_id=vuln_id,
                 level="WARNING",
@@ -398,7 +409,7 @@ class AutoMixin:
                 if vuln:
                     vuln.status = "skipped"
                     vuln.error = (
-                        f"自动模式：poc 失败，已接续 {max_resumes} 次后跳过"
+                        f"自动模式：poc 失败，已新开重试 {max_resumes} 次后跳过"
                         + (f"；原错误：{vuln.error}" if vuln.error else "")
                     )
                     db.commit()
@@ -481,7 +492,8 @@ class AutoMixin:
         known_ids.update(int(item["vuln_id"]) for item in initial)
         self._auto_log(
             f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
-            f"（严重度优先，其次 CVE 新鲜度；失败最多接续 {max_resumes} 次；"
+            f"（严重度优先，其次 CVE 新鲜度；docker 失败最多接续 {max_resumes} 次，"
+            f"poc 失败最多新开重试 {max_resumes} 次；"
             f"运行中新增漏洞会自动纳入）"
         )
         for i, item in enumerate(initial, start=1):

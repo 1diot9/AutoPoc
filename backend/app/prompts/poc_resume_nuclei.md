@@ -1,8 +1,10 @@
-# Resume PoC — focus: nuclei hit
+# PoC focus: nuclei hit
 
-You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
+Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
+(new or resumed Codex session). On-disk files and the progress scan are authoritative —
+do not assume prior chat memory.
 
-## Resume focus (this turn)
+## Focus (this turn)
 Pipeline scanned disk: **artifacts are on disk** and `reproduction_result` is already **`success`**, but
 `nuclei_result` is **not** `hit` (see **Pipeline progress scan** below).
 **Priority this turn: make Nuclei detect the issue (`nuclei_result=hit`)**, then refresh `result.json`.

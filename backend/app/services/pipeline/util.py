@@ -401,8 +401,23 @@ def assess_poc_progress(
     }
 
 
-def format_poc_progress_context(progress: dict[str, Any]) -> str:
-    """把接续前扫描结果注入 prompt，供 agent 按缺口推进。"""
+def poc_has_prior_work(progress: dict[str, Any], work: Path) -> bool:
+    """磁盘上是否已有可延续的 PoC 产物或失败记录（新开会话也可按缺口选提示词）。"""
+    if any(
+        progress.get(k)
+        for k in ("has_report", "has_poc", "has_nuclei", "has_exp")
+    ):
+        return True
+    if progress.get("result_json_path"):
+        return True
+    fr = work / "failure_reason.md"
+    return fr.exists() and fr.stat().st_size > 0
+
+
+def format_poc_progress_context(
+    progress: dict[str, Any], *, fresh_session: bool = False
+) -> str:
+    """把启动前扫描结果注入 prompt，供 agent 按缺口推进（接续或新开均可）。"""
     def _yn(ok: bool) -> str:
         return "present" if ok else "MISSING"
 
@@ -416,9 +431,19 @@ def format_poc_progress_context(progress: dict[str, Any]) -> str:
         "nuclei": "Reproduction already success — get nuclei_result=hit (fix/self-test templates).",
     }.get(focus, "")
 
+    session_note = ""
+    if fresh_session:
+        session_note = (
+            "This is a **new** Codex session (not chat-resume). "
+            "Prior conversational context is gone — rely on on-disk files "
+            "(`report.md`, PoC, nuclei, exp, `result.json`, `failure_reason.md`) "
+            "and this scan; do not assume chat memory.\n\n"
+        )
+
     return (
-        "\n\n## Pipeline progress scan (authoritative at resume start)\n"
-        "This inventory was scanned by the pipeline before this resume turn. "
+        "\n\n## Pipeline progress scan (authoritative at session start)\n"
+        + session_note
+        + "This inventory was scanned by the pipeline before this turn. "
         "Treat it as the starting point; only re-check files if you suspect drift.\n\n"
         "### Artifacts on disk\n"
         f"- report.md: {_yn(bool(progress.get('has_report')))}\n"
@@ -432,13 +457,13 @@ def format_poc_progress_context(progress: dict[str, Any]) -> str:
         "(need `success` for completed)\n"
         f"- nuclei_result: `{progress.get('nuclei_result')}` "
         "(need `hit` for completed)\n\n"
-        f"### Resume focus for this turn: **{focus}**\n"
+        f"### Focus for this turn: **{focus}**\n"
         f"{focus_hint}\n"
     )
 
 
 def poc_resume_prompt_file(progress: dict[str, Any], *, closed: bool = False) -> str:
-    """按完成度选择接续提示词文件名。"""
+    """按完成度选择 focus 提示词文件名（接续与新开共用）。"""
     focus = str(progress.get("focus") or "artifacts")
     table = _POC_CLOSED_RESUME_PROMPTS if closed else _POC_RESUME_PROMPTS
     return table.get(focus, table["artifacts"])

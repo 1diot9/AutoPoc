@@ -106,7 +106,7 @@ data/jobs/{job_id}/
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
-- 停止时应取消活跃 Codex 进程；失败可按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）接续。
+- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词，避免接续死循环上下文）。
 
 ---
 
@@ -190,7 +190,7 @@ frontend/src/
 | `docker.md` | 搭靶场 |
 | `poc.md` / `poc_closed.md` | 开源靶场 / 闭源外部目标复现与产物 |
 | `*_resume.md` / `*_conclude.md` | 接续 / 强制收尾 |
-| `poc_resume_artifacts.md` / `poc_resume_reproduce.md` / `poc_resume_nuclei.md` | PoC 接续：先扫磁盘产物与 `result.json`，按缺口选提示词（缺产物 → 复现未 success → nuclei 未 hit） |
+| `poc_resume_artifacts.md` / `poc_resume_reproduce.md` / `poc_resume_nuclei.md` | PoC 按完成度选提示词（接续或新开有产物时）：先扫磁盘与 `result.json`（缺产物 → 复现未 success → nuclei 未 hit） |
 | `hygiene.md` | 上下文卫生（勿读内部 log） |
 
 ---

@@ -1,12 +1,14 @@
-# Resume PoC — focus: reproduction
+# PoC focus: reproduction
 
-You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
+Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
+(new or resumed Codex session). On-disk files and the progress scan are authoritative —
+do not assume prior chat memory.
 
-## Resume focus (this turn)
+## Focus (this turn)
 Pipeline scanned disk: **required artifacts are already on disk** (report / PoC / nuclei / Enten), but
 `reproduction_result` is **not** `success` (see **Pipeline progress scan** below).
 **Priority this turn: make reproduction succeed against the lab**, then refresh `result.json`.
-Do **not** rewrite artifacts from scratch. Reuse and minimally fix existing scripts/templates.
+Do **not** rewrite artifacts from scratch. Reuse and minimally fix existing scripts/templates on disk.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
 
