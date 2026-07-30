@@ -184,6 +184,7 @@ frontend/src/
 | `docker.md` | 搭靶场 |
 | `poc.md` | 复现与产物（含中文与 Enten 要求） |
 | `*_resume.md` / `*_conclude.md` | 接续 / 强制收尾 |
+| `poc_resume_artifacts.md` / `poc_resume_reproduce.md` / `poc_resume_nuclei.md` | PoC 接续：先扫磁盘产物与 `result.json`，按缺口选提示词（缺产物 → 复现未 success → nuclei 未 hit） |
 | `hygiene.md` | 上下文卫生（勿读内部 log） |
 
 ---

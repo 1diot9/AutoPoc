@@ -1,0 +1,60 @@
+# Resume PoC — focus: missing artifacts
+
+You are continuing an interrupted AutoPoc PoC session for the vulnerability in `vuln.json` / `env.json`.
+
+## Resume focus (this turn)
+Pipeline scanned disk and found **missing required artifacts** (see **Pipeline progress scan** below).
+**Priority this turn: write / fix the missing on-disk deliverables** listed as `MISSING`.
+Do **not** restart research from scratch. Reuse prior findings, files, and conclusions in this session.
+Only dig deeper into exploit research if you cannot complete a missing artifact from what you already know.
+
+If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+
+## Goals (artifacts first)
+1. Fill every `MISSING` item from the progress scan:
+   - `../report.md`（**全文中文**）
+   - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）；文件名规则：有 CVE 用 `cve_{年}_{编号}.py`（如 `cve_2023_46604.py`），无 CVE 用 `{组件名}_{描述}.py`，**禁用** `exploit.py` / `poc.py` 等通用名
+   - `../nuclei/*.yaml`；命名：`{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`
+   - `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`（Enten 一对一双文件，`{app}` = component / info.app；`<module>` 与 PoC 文件名主干一致）
+2. After artifacts exist, smoke-test against the lab (`target_url` / host ports in `env.json`) if not yet proven.
+3. **Update `result.json` before finishing** — set honest `reproduction_result` and `nuclei_result` from **current** evidence.
+4. Remote debugging MCPs remain available if helpful (match `runtime` / debug ports in `env.json`):
+   - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)
+5. If `autopoc-vuln-kb` is available and you still need reference, use `search_vulns` / `get_artifact` (paginate); you may `run_poc` against **this lab only**.
+
+## PoC — generic verification script (mandatory)
+- PoC is a **generic verification script** (CLI target args), **not** container-lab-only.
+- **Must be Python** (`.py`). Rename away from `exploit.py` / `poc.py` if needed.
+- Prefer stdlib + minimal deps; document deps in `README.md`.
+- Do **not** hardcode lab host/ports or require `docker exec`.
+
+## Language (mandatory)
+- `../report.md` must be Chinese throughout.
+- PoC `-h` / `--help`, user-facing messages, and code comments must be Chinese.
+
+## Enten exp (deep exploitation)
+- Spec: `templates/enten-format.md`; skeleton: `templates/examples/enten/`.
+- Paired `.go` + `.yml` under `../exp/{app}/`. For RCE / deserialization / SSTI / etc., include custom base64 bytecode/payload attack; `cmd` alone is insufficient.
+
+## result.json schema
+```json
+{
+  "accepted": true,
+  "reproduction_result": "success|fail|unknown",
+  "nuclei_result": "hit|miss|skipped|unknown",
+  "nuclei_output": "short excerpt or empty",
+  "report_path": "../report.md",
+  "poc_path": ".",
+  "nuclei_path": "../nuclei",
+  "exp_path": "../exp",
+  "notes": "key observations"
+}
+```
+
+## Rules
+- Prefer continuing the prior approach unless it is clearly wrong.
+- If a **User direction** section is present below, follow it preferentially while still completing Goals.
+- If the lab container is down, bring it back only if needed.
+- Pipeline **completed** requires full suite + `reproduction_result=success` + `nuclei_result=hit`.
+- If you later receive a **conclude-phase** instruction, it overrides keep-working rules immediately.
+- Print confirmation after updating `result.json` (call out final `reproduction_result` and `nuclei_result`).

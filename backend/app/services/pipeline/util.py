@@ -317,28 +317,124 @@ def poc_incomplete_reason(
     result_meta: dict[str, Any] | None,
 ) -> str:
     """生成未达 completed 条件的简短原因（用于 vuln.error）。"""
+    progress = assess_poc_progress(work, report, nuclei, exp, result_meta)
+    parts: list[str] = []
+    if progress["missing_artifacts"]:
+        parts.append("缺少 " + "/".join(progress["missing_artifacts"]))
+    if (
+        find_poc_result_json(work) is None
+        and progress["reproduction_result"] == "missing"
+        and progress["nuclei_result"] == "missing"
+    ):
+        parts.append("缺少 result.json（poc/ 或漏洞根目录）")
+    if progress["reproduction_result"] != "success":
+        parts.append(
+            f"reproduction_result={progress['reproduction_result']}（需要 success）"
+        )
+    if progress["nuclei_result"] != "hit":
+        parts.append(f"nuclei_result={progress['nuclei_result']}（需要 hit）")
+    return "；".join(parts)
+
+
+# 接续 focus：先补产物 → 再复现 → 再 nuclei
+_POC_RESUME_PROMPTS: dict[str, str] = {
+    "artifacts": "poc_resume_artifacts.md",
+    "reproduce": "poc_resume_reproduce.md",
+    "nuclei": "poc_resume_nuclei.md",
+}
+
+
+def assess_poc_progress(
+    work: Path,
+    report: Path,
+    nuclei: Path,
+    exp: Path,
+    result_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """接续前扫描产物落盘与 result.json 复现/nuclei 状态。"""
+    has_report = report.exists() and report.stat().st_size > 0
+    has_poc = poc_has_poc_files(work)
+    has_nuclei = poc_has_nuclei_templates(nuclei)
+    has_exp = poc_has_enten_pair(exp)
     missing: list[str] = []
-    if not (report.exists() and report.stat().st_size > 0):
+    if not has_report:
         missing.append("report.md")
-    if not poc_has_poc_files(work):
+    if not has_poc:
         missing.append("poc")
-    if not poc_has_nuclei_templates(nuclei):
+    if not has_nuclei:
         missing.append("nuclei/*.yaml")
-    if not poc_has_enten_pair(exp):
+    if not has_exp:
         missing.append("exp(.go+.yml)")
-    meta = result_meta or {}
+
+    meta = result_meta if result_meta is not None else load_poc_result_meta(work)
+    result_path = find_poc_result_json(work)
     repro = str(meta.get("reproduction_result") or "").strip().lower() or "missing"
     nuclei_r = str(meta.get("nuclei_result") or "").strip().lower() or "missing"
-    parts: list[str] = []
-    if missing:
-        parts.append("缺少 " + "/".join(missing))
-    if find_poc_result_json(work) is None and repro == "missing" and nuclei_r == "missing":
-        parts.append("缺少 result.json（poc/ 或漏洞根目录）")
-    if repro != "success":
-        parts.append(f"reproduction_result={repro}（需要 success）")
-    if nuclei_r != "hit":
-        parts.append(f"nuclei_result={nuclei_r}（需要 hit）")
-    return "；".join(parts)
+
+    suite_complete = not missing
+    if not suite_complete:
+        focus = "artifacts"
+    elif repro != "success":
+        focus = "reproduce"
+    else:
+        # 产物齐全且复现已 success：接续重心转到 nuclei hit（含已 hit 的校验刷新）
+        focus = "nuclei"
+
+    return {
+        "has_report": has_report,
+        "has_poc": has_poc,
+        "has_nuclei": has_nuclei,
+        "has_exp": has_exp,
+        "missing_artifacts": missing,
+        "suite_complete": suite_complete,
+        "result_json_path": str(result_path) if result_path else None,
+        "reproduction_result": repro,
+        "nuclei_result": nuclei_r,
+        "focus": focus,
+        "prompt_file": _POC_RESUME_PROMPTS[focus],
+    }
+
+
+def format_poc_progress_context(progress: dict[str, Any]) -> str:
+    """把接续前扫描结果注入 prompt，供 agent 按缺口推进。"""
+    def _yn(ok: bool) -> str:
+        return "present" if ok else "MISSING"
+
+    missing = progress.get("missing_artifacts") or []
+    missing_line = ", ".join(missing) if missing else "(none)"
+    result_path = progress.get("result_json_path") or "MISSING"
+    focus = progress.get("focus") or "artifacts"
+    focus_hint = {
+        "artifacts": "Complete missing on-disk artifacts first (report / PoC / nuclei / Enten).",
+        "reproduce": "Artifacts exist — re-run / fix reproduction until reproduction_result=success.",
+        "nuclei": "Reproduction already success — get nuclei_result=hit (fix/self-test templates).",
+    }.get(focus, "")
+
+    return (
+        "\n\n## Pipeline progress scan (authoritative at resume start)\n"
+        "This inventory was scanned by the pipeline before this resume turn. "
+        "Treat it as the starting point; only re-check files if you suspect drift.\n\n"
+        "### Artifacts on disk\n"
+        f"- report.md: {_yn(bool(progress.get('has_report')))}\n"
+        f"- poc scripts: {_yn(bool(progress.get('has_poc')))}\n"
+        f"- nuclei/*.yaml: {_yn(bool(progress.get('has_nuclei')))}\n"
+        f"- exp (.go+.yml pair): {_yn(bool(progress.get('has_exp')))}\n"
+        f"- missing: {missing_line}\n\n"
+        "### result.json\n"
+        f"- path: `{result_path}`\n"
+        f"- reproduction_result: `{progress.get('reproduction_result')}` "
+        "(need `success` for completed)\n"
+        f"- nuclei_result: `{progress.get('nuclei_result')}` "
+        "(need `hit` for completed)\n\n"
+        f"### Resume focus for this turn: **{focus}**\n"
+        f"{focus_hint}\n"
+    )
+
+
+def poc_resume_prompt_file(progress: dict[str, Any]) -> str:
+    """按完成度选择接续提示词文件名。"""
+    focus = str(progress.get("focus") or "artifacts")
+    return _POC_RESUME_PROMPTS.get(focus, _POC_RESUME_PROMPTS["artifacts"])
 
 
 def poc_has_real_outputs(work: Path, report: Path, nuclei: Path) -> bool:

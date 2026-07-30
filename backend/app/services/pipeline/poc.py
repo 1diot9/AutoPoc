@@ -12,13 +12,16 @@ from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
 from .util import (
+    assess_poc_progress,
     ensure_failure_reason,
     first_json_from_result,
     format_failure_reason_context,
+    format_poc_progress_context,
     format_resume_instruction,
     load_poc_result_meta,
     poc_incomplete_reason,
     poc_is_completed,
+    poc_resume_prompt_file,
 )
 
 
@@ -144,15 +147,27 @@ class PocMixin:
 
             failure_ctx = format_failure_reason_context(work)
             if use_resume and session_id:
+                progress = assess_poc_progress(work, report, nuclei, exp)
+                resume_prompt = poc_resume_prompt_file(progress)
+                progress_ctx = format_poc_progress_context(progress)
                 prompt = (
-                    load_prompt("poc_resume.md")
+                    load_prompt(resume_prompt)
+                    + progress_ctx
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
                     + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`,"
                     + f" and Enten exp under `{exp}`.\n"
                     + failure_ctx
                     + format_resume_instruction(instruction)
                 )
-                msg = f"接续 Codex POC session={session_id}"
+                focus = progress.get("focus") or "artifacts"
+                missing = progress.get("missing_artifacts") or []
+                missing_hint = f"缺少={','.join(missing)}" if missing else "产物齐全"
+                msg = (
+                    f"接续 Codex POC session={session_id} "
+                    f"focus={focus}（{resume_prompt}；{missing_hint}；"
+                    f"repro={progress.get('reproduction_result')}；"
+                    f"nuclei={progress.get('nuclei_result')}）"
+                )
                 if (instruction or "").strip():
                     msg += f"（用户指令：{(instruction or '').strip()[:200]}）"
                 live_log.append_vuln(
