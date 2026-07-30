@@ -24,6 +24,38 @@ def normalize_vuln_identifier(identifier: str | None) -> str:
     return (identifier or "").strip().upper() or "UNKNOWN"
 
 
+_NAME_SAFE_RE = re.compile(r"[^a-z0-9]+")
+
+
+def lab_name_slug(identifier: str | None, vuln_id: int | None = None) -> str:
+    """Docker 名称用的短 slug：CVE → cve-2024-42681；其它 → 小写连字符；空则 v{id}。"""
+    cve = extract_cve_id(identifier)
+    raw = (cve or identifier or "").strip().lower()
+    slug = _NAME_SAFE_RE.sub("-", raw).strip("-")
+    if not slug:
+        slug = f"v{vuln_id}" if vuln_id is not None else "lab"
+    # Docker 名称宜短；保留前缀空间给 -mysql 等后缀
+    return slug[:48].rstrip("-")
+
+
+def lab_container_naming(identifier: str | None, vuln_id: int | None = None) -> dict[str, str]:
+    """统一靶场容器命名约定，写入 vuln.json 供 docker 阶段强制使用。
+
+    - 主服务：``autopoc-{slug}``
+    - 附属：``autopoc-{slug}-{service}``（mysql / postgres / redis …）
+    - compose project：``autopoc-{slug}``
+    """
+    slug = lab_name_slug(identifier, vuln_id)
+    prefix = f"autopoc-{slug}"
+    return {
+        "slug": slug,
+        "prefix": prefix,
+        "app": prefix,
+        "sidecar_pattern": f"{prefix}-{{service}}",
+        "compose_project": prefix,
+    }
+
+
 def extract_cve_id(text: str | None) -> str | None:
     """从 identifier / 文本中提取首个 CVE-YYYY-NNNN，统一大写；无则返回 None。"""
     if not text:

@@ -209,13 +209,31 @@ def patch_docker_env(vuln_id: int, body: DockerEnvPatch, db: Session = Depends(g
 
 @router.post("/vulns/{vuln_id}/stop", response_model=DockerEnvOut)
 def stop_container(vuln_id: int, db: Session = Depends(get_db)):
-    env = _env_for_vuln(db, vuln_id)
-    if not env.container_id:
+    """停止该漏洞全部相关容器（主服务 + MySQL/Postgres 等附属）。"""
+    vuln = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.docker_env))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not vuln or not vuln.docker_env:
+        raise HTTPException(404, "docker env not found")
+    env = vuln.docker_env
+    if not env.container_id and not vuln.identifier:
         raise HTTPException(400, "no container_id")
     try:
-        env.status = docker_service.stop(env.container_id)
+        results = docker_service.stop_for_vuln(
+            identifier=vuln.identifier,
+            primary_container_id=env.container_id,
+        )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(500, str(exc)) from exc
+    if env.container_id:
+        env.status = docker_service.container_status(env.container_id)
+    elif results:
+        env.status = results[0].get("status") or "absent"
+    else:
+        env.status = "absent"
     db.commit()
     db.refresh(env)
     return DockerEnvOut.model_validate(env)

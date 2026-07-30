@@ -17,6 +17,18 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 6. Health-check that the service port responds.
 7. Write / update `env.json` describing the final lab.
 
+## Container naming (mandatory)
+
+Follow `vuln.json` → `naming` exactly (same rules as a fresh build):
+
+| Role | Name |
+|------|------|
+| Main / app | `naming.app` (e.g. `autopoc-cve-2024-42681`) |
+| Sidecar | `naming.prefix-<service>` (e.g. `autopoc-cve-2024-42681-mysql`) |
+| Compose project | `naming.compose_project` |
+
+If an older container uses a non-standard name but is still usable, you may keep it for this resume; **any newly created** container must use `naming.*`. Prefer renaming via recreate when practical. `env.json` → `container_name` must be the app container (`naming.app` when newly created).
+
 ## env.json schema
 ```json
 {
@@ -24,7 +36,7 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
   "runtime": "java|nodejs",
   "image": "repo:tag",
   "container_id": "...",
-  "container_name": "autopoc-...",
+  "container_name": "autopoc-cve-YYYY-NNNN",
   "host_port": 18080,
   "container_port": 8080,
   "jdwp_host_port": 15005,
@@ -42,7 +54,8 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - If no User direction is given, continue unfinished work as before.
 - Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary.
-- Label the container `autopoc=1` and `autopoc.vuln=<identifier>`.
+- Label **every** lab container (app + MySQL/Postgres/Redis sidecars) with `autopoc=1` and `autopoc.vuln=<identifier>`. Unlabeled sidecars are not cleaned up by auto mode and will exhaust the quota.
+- Prefer `docker compose` for multi-container labs; apply the same labels on all services; set explicit `container_name` per naming table.
 - Use host port bindings on 127.0.0.1 when possible.
 - Memory/CPU limits: follow `limits.json` if present.
 - If Docker start fails, still write `env.json` with `"accepted": false` and error in `notes`.

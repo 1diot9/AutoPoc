@@ -128,7 +128,7 @@ class AutoMixin:
             return False
 
     def _stop_vuln_container(self, job_id: int, vuln_id: int) -> dict[str, Any] | None:
-        """自动模式完成后关闭该漏洞容器，释放槽位。"""
+        """自动模式完成后关闭该漏洞全部相关容器（主服务 + DB 等附属），释放槽位。"""
         with SessionLocal() as db:
             vuln = (
                 db.query(Vulnerability)
@@ -136,27 +136,66 @@ class AutoMixin:
                 .filter(Vulnerability.id == vuln_id)
                 .first()
             )
-            if not vuln or not vuln.docker_env or not vuln.docker_env.container_id:
+            if not vuln:
                 return None
             env = vuln.docker_env
-            cid = env.container_id
-            name = env.container_name
+            cid = env.container_id if env else None
+            name = env.container_name if env else None
             ident = vuln.identifier
+            if not cid and not ident:
+                return None
             try:
-                status = docker_service.stop(cid)
-                env.status = status
-                db.commit()
+                results = docker_service.stop_for_vuln(
+                    identifier=ident,
+                    primary_container_id=cid,
+                )
+                if not results:
+                    return None
+                if env and cid:
+                    env.status = docker_service.container_status(cid)
+                    db.commit()
+
+                stopped = [
+                    r for r in results if r.get("status") not in ("error", "skipped")
+                ]
+                errors = [r for r in results if r.get("error")]
+                names = ", ".join(
+                    (r.get("name") or (r.get("id") or "")[:12]) for r in stopped
+                ) or (name or (cid or "")[:12] or ident)
                 self._auto_log(
-                    f"已停止容器 {name or cid[:12]}（{ident}）",
+                    f"已停止 {len(stopped)} 个相关容器（{ident}）：{names}",
                     job_id=job_id,
                     vuln_id=vuln_id,
                 )
+                if errors:
+                    detail = "; ".join(
+                        f"{r.get('name') or (r.get('id') or '')[:12]}: {r.get('error')}"
+                        for r in errors
+                    )
+                    self._auto_log(
+                        f"部分容器停止失败 {ident}: {detail}",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                        level="WARNING",
+                    )
+                primary_status = None
+                for r in results:
+                    rid = str(r.get("id") or "")
+                    if cid and (
+                        rid == cid
+                        or rid.startswith(cid)
+                        or cid.startswith(rid[:12])
+                    ):
+                        primary_status = r.get("status")
+                        break
                 return {
                     "vuln_id": vuln_id,
                     "identifier": ident,
                     "container_id": cid,
                     "container_name": name,
-                    "status": status,
+                    "status": primary_status or (stopped[0].get("status") if stopped else "stopped"),
+                    "stopped": stopped,
+                    "errors": errors or None,
                 }
             except Exception as exc:  # noqa: BLE001
                 self._auto_log(

@@ -12,7 +12,12 @@ from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
-from .util import first_json_from_result, format_resume_instruction, load_json_file
+from .util import (
+    first_json_from_result,
+    format_resume_instruction,
+    lab_container_naming,
+    load_json_file,
+)
 
 
 class DockerMixin:
@@ -91,6 +96,7 @@ class DockerMixin:
             db.commit()
             run_id = run.id
 
+            naming = lab_container_naming(vuln.identifier, vuln.id)
             (work / "vuln.json").write_text(
                 json.dumps(
                     {
@@ -103,6 +109,7 @@ class DockerMixin:
                         "source_url": vuln.source_url,
                         "affected_versions": vuln.affected_versions,
                         "component": vuln.component or vuln.job.component,
+                        "naming": naming,
                     },
                     indent=2,
                     ensure_ascii=False,

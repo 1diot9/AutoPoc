@@ -7,6 +7,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports).
 3. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
 4. You may run a single `docker ps` / inspect to fill accurate ids/ports if a container was already started earlier in this session.
+5. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.
 
 ## env.json schema
 ```json
@@ -15,7 +16,7 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
   "runtime": "java|nodejs",
   "image": "repo:tag",
   "container_id": "...",
-  "container_name": "autopoc-...",
+  "container_name": "autopoc-cve-YYYY-NNNN",
   "host_port": 18080,
   "container_port": 8080,
   "jdwp_host_port": 15005,
@@ -27,6 +28,8 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
   "status": "running|exited|absent"
 }
 ```
+
+`container_name` should be the app container. Prefer `vuln.json` → `naming.app` when that container exists; otherwise record the actual running name.
 
 If nothing usable was created, set `"accepted": false`, `"status": "absent"`, and put the error in `notes`.
 

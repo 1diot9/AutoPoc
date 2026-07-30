@@ -13,6 +13,22 @@ You are helping AutoPoc stand up the smallest Docker environment that can reprod
 6. Health-check that the service port responds.
 7. Write `env.json` describing what you created.
 
+## Container naming (mandatory)
+
+Read `vuln.json` → `naming` and use it **exactly**. Do not invent other styles (`autopoc-110`, `autopoc-n8n-…`, `autopoc-mysql-136`, `autopoc-xxljob-mysql`, etc.).
+
+| Role | Name | Source |
+|------|------|--------|
+| Main / app | `naming.app` | e.g. `autopoc-cve-2024-42681` |
+| Sidecar (DB etc.) | `naming.prefix` + `-` + short service | e.g. `autopoc-cve-2024-42681-mysql` |
+| Compose project (`-p`) | `naming.compose_project` | same as `naming.prefix` |
+
+Rules:
+- `docker run --name` / compose `container_name:` must match the table above.
+- Sidecar `{service}` is a short lowercase role only: `mysql`, `postgres`, `mariadb`, `redis`, `mongo`, … — never put the CVE or vuln id only in the sidecar suffix.
+- For compose: set `name: <naming.compose_project>` (or `-p`) **and** explicit `container_name` on every service so replicas do not become `…-n8n-1`.
+- Put `naming.app` into `env.json` → `container_name` (the vulnerable app, not the DB).
+
 ## env.json schema
 ```json
 {
@@ -20,7 +36,7 @@ You are helping AutoPoc stand up the smallest Docker environment that can reprod
   "runtime": "java|nodejs",
   "image": "repo:tag",
   "container_id": "...",
-  "container_name": "autopoc-...",
+  "container_name": "autopoc-cve-YYYY-NNNN",
   "host_port": 18080,
   "container_port": 8080,
   "jdwp_host_port": 15005,
@@ -39,7 +55,8 @@ Notes on debug ports:
 - Always prefer binding debug ports to `127.0.0.1` on the host.
 
 ## Rules
-- Label the container `autopoc=1` and `autopoc.vuln=<identifier>`.
+- Label **every** container in the lab — the vulnerable app **and** any sidecars (MySQL, Postgres, Redis, etc.) — with `autopoc=1` and `autopoc.vuln=<identifier>` (exact value from `vuln.json`). Auto mode stops containers by this label; unlabeled DB containers will leak and exhaust the container quota.
+- Prefer `docker compose` for multi-container labs; set the same labels on **all** services (compose `labels:`).
 - Use host port bindings on 127.0.0.1 when possible.
 - Do not attack anything outside this lab.
 - Memory/CPU limits: follow `limits.json` if present.

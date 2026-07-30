@@ -159,6 +159,127 @@ class DockerService:
                 results.append({"id": cid, "status": "error", "error": str(exc)})
         return results
 
+    def list_containers_for_vuln(
+        self,
+        *,
+        identifier: str | None = None,
+        primary_container_id: str | None = None,
+    ) -> list[Container]:
+        """收集某漏洞相关的全部容器（主服务 + 附属 DB/compose 等）。
+
+        来源：
+        1. label ``autopoc=1`` + ``autopoc.vuln=<identifier>``
+        2. 显式 ``primary_container_id``（env.json 记录的主容器）
+        3. 与已收集容器同属一个 ``com.docker.compose.project`` 的容器
+           （仅 ``autopoc=1`` 或名称以 ``autopoc`` 开头，避免误伤外部项目）
+
+        不做共享网络扩展：多套靶场常共用 ``autopoc-net``，会误收其它漏洞的容器。
+        """
+        by_id: dict[str, Container] = {}
+
+        def _add(c: Container | None) -> None:
+            if c is None:
+                return
+            by_id[c.id] = c
+
+        if identifier:
+            labeled = self.client.containers.list(
+                all=True,
+                filters={
+                    "label": [
+                        "autopoc=1",
+                        f"autopoc.vuln={identifier}",
+                    ]
+                },
+            )
+            for c in labeled:
+                _add(c)
+
+        if primary_container_id:
+            _add(self.get_container(primary_container_id))
+
+        # Compose 项目整组：n8n + postgres 等
+        compose_projects: set[str] = set()
+        for c in list(by_id.values()):
+            labels = c.labels or {}
+            project = labels.get("com.docker.compose.project")
+            if project:
+                compose_projects.add(project)
+        for project in compose_projects:
+            for c in self.client.containers.list(
+                all=True,
+                filters={"label": f"com.docker.compose.project={project}"},
+            ):
+                labels = c.labels or {}
+                if labels.get("autopoc") == "1" or (c.name or "").startswith("autopoc"):
+                    _add(c)
+
+        return list(by_id.values())
+
+    def stop_for_vuln(
+        self,
+        *,
+        identifier: str | None = None,
+        primary_container_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """停止某漏洞相关的全部容器（含 MySQL/Postgres 等附属容器）。"""
+        containers = self.list_containers_for_vuln(
+            identifier=identifier,
+            primary_container_id=primary_container_id,
+        )
+        if not containers and primary_container_id:
+            # 主容器已不存在时仍返回可追踪结果
+            return [
+                {
+                    "id": primary_container_id,
+                    "name": None,
+                    "status": "absent",
+                    "error": "not found",
+                }
+            ]
+
+        results: list[dict[str, Any]] = []
+        # 先停非 compose 依赖方无关；统一按名称排序保证日志稳定
+        containers.sort(key=lambda c: (c.name or "", c.id))
+        for c in containers:
+            try:
+                labels = c.labels or {}
+                if labels.get("autopoc") != "1" and not (c.name or "").startswith("autopoc"):
+                    results.append(
+                        {
+                            "id": c.id,
+                            "name": c.name,
+                            "status": "skipped",
+                            "error": "not an autopoc container",
+                        }
+                    )
+                    continue
+                if c.status == "running":
+                    c.stop(timeout=10)
+                    c.reload()
+                results.append(
+                    {
+                        "id": c.id,
+                        "name": c.name,
+                        "status": c.status,
+                        "error": None,
+                    }
+                )
+            except NotFound:
+                results.append(
+                    {"id": c.id, "name": getattr(c, "name", None), "status": "absent", "error": "not found"}
+                )
+            except Exception as exc:  # noqa: BLE001
+                results.append(
+                    {
+                        "id": c.id,
+                        "name": getattr(c, "name", None),
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+        return results
+
     def remove(self, container_id: str, force: bool = True) -> None:
         c = self.get_container(container_id)
         if c is not None:
