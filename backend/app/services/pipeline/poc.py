@@ -240,6 +240,13 @@ class PocMixin:
                     level="INFO",
                 )
 
+            java_tools = ROOT_DIR / "tools" / "java"
+            if java_tools.is_dir():
+                prompt += (
+                    f"\nHost-side Java reproduction tools directory: `{java_tools}` "
+                    "(prefer `JNDIInject-*.jar` for JNDI/LDAP; see prompt `tools/java` section).\n"
+                )
+
             enten_format = ROOT_DIR / "templates" / "enten-format.md"
             if enten_format.exists():
                 prompt += (

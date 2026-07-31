@@ -16,10 +16,11 @@ If `failure_reason.md` exists, **read it** and prioritize fixing those blockers 
 1. Re-read existing PoC / report / `failure_reason.md` to understand what already failed.
 2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Use the matching debug MCP when helpful:
    - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)
-3. Fix the **generic Python PoC** only as needed so it reliably verifies the vuln via CLI target args (still Chinese help/comments; no lab-hardcoded targets).
-4. Once reproduction is confirmed, set `reproduction_result=success` in `result.json` with factual notes.
-5. If time allows and reproduction is solid, self-test nuclei and move `nuclei_result` toward `hit`; otherwise leave an honest nuclei status.
-6. Do **not** delete working Enten/nuclei/report files unless they are clearly wrong; prefer surgical edits.
+3. For Java JNDI / LDAP-callback vulns, prefer host tools under AutoPoc `tools/java/` (absolute path in **Context files**), especially `JNDIInject-1.3-SNAPSHOT.jar` (`java -jar … -i <IP_REACHABLE_FROM_LAB> -l 1389 -p 8080`; `-u` for LDAP routes). Do not download alternate JNDI servers if this jar works.
+4. Fix the **generic Python PoC** only as needed so it reliably verifies the vuln via CLI target args (still Chinese help/comments; no lab-hardcoded targets).
+5. Once reproduction is confirmed, set `reproduction_result=success` in `result.json` with factual notes.
+6. If time allows and reproduction is solid, self-test nuclei and move `nuclei_result` toward `hit`; otherwise leave an honest nuclei status.
+7. Do **not** delete working Enten/nuclei/report files unless they are clearly wrong; prefer surgical edits.
 
 ## Language (mandatory)
 - Keep `../report.md` Chinese; if you update report evidence, write those sections in Chinese.

@@ -7,6 +7,7 @@ On-disk files and the progress scan are authoritative — do not assume prior ch
 - External `target_url` only; **no** Docker / shell / debug MCP.
 - Read `./docs/` or `../../../docs/` when helpful.
 - If `failure_reason.md` exists, address it preferentially.
+- JNDI / LDAP callback (when needed and target can reach this host): prefer AutoPoc `tools/java/` (absolute path in **Context files**).
 
 ## Focus: artifacts
 Finish the full suite on disk:

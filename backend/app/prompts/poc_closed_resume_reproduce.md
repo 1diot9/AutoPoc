@@ -6,6 +6,7 @@ On-disk files and the progress scan are authoritative — do not assume prior ch
 ## Constraints
 - External `target_url` only; **no** Docker / shell / debug MCP.
 - Suite files may already exist; focus on getting a real **success** reproduction against `target_url`.
+- If JNDI / LDAP callback is required and the target can reach this host, prefer AutoPoc `tools/java/` (absolute path in **Context files**), e.g. `JNDIInject-1.3-SNAPSHOT.jar`.
 - Update `result.json` honestly.
 
 Completed still needs suite + `reproduction_result=success` + `nuclei_result=hit`.

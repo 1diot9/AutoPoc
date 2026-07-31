@@ -44,6 +44,17 @@ These are configured on this host. Pick by the lab runtime:
 
 Use debugging to confirm sink reachability, payload decoding, and impact — not as a substitute for a generic Python PoC.
 
+## Host-side Java tools (`tools/java/`)
+For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`, Log4Shell-style lookups, LDAP-backed gadget chains), prefer the bundled helpers under AutoPoc repo `tools/java/` — do **not** download random JNDIExploit / marshalsec mid-run when these suffice.
+
+- Absolute path is injected under **Context files** when present (cwd is deep under `data/jobs/…`; use that path, not a guess).
+- Primary tool: `JNDIInject-1.3-SNAPSHOT.jar` (LDAP + HTTP payload server).
+- Start (example): `java -jar <tools/java>/JNDIInject-1.3-SNAPSHOT.jar -i <IP_REACHABLE_FROM_LAB> -l 1389 -p 8080`
+  - `-i` / LDAP URLs must use an address the **lab container can reach** (often `host.docker.internal` on Docker Desktop, or the host IP on the docker bridge — not `127.0.0.1` from inside the container unless you know that works).
+  - `-h` / `--help` for flags; `-u` / `--usage` for supported LDAP query routes.
+- Use these servers only to reproduce against **this** lab; tear down when done if you started long-running listeners.
+- Deliverable PoC remains a **generic Python** verifier (CLI target). Do **not** ship the jar / host LDAP server as the PoC artifact; document any required attacker-side listener in `poc/README.md` if needed.
+
 ## Goals
 1. Prefer AutoPoc KB (`autopoc-vuln-kb`) similar completed cases, then search for a public PoC (GitHub, advisories, writeups). Prefer adapting a known PoC over inventing one.
 2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Never scan or attack other hosts.

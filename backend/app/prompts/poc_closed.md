@@ -20,6 +20,11 @@ Before inventing a PoC, **query the local AutoPoc completed knowledge base** (wh
 
 If the MCP is unavailable, rely on the user docs and careful black-box testing of the authorized target.
 
+## Host-side Java tools (`tools/java/`)
+When the closed-source case needs an attacker-controlled JNDI / LDAP listener (and the authorized `target_url` can callback to this host), prefer AutoPoc `tools/java/` — absolute path is injected under **Context files** when present.
+- Primary: `JNDIInject-1.3-SNAPSHOT.jar` — `java -jar … -i <IP_REACHABLE_FROM_TARGET> -l 1389 -p 8080` (`-u` for LDAP routes).
+- Do not download alternate JNDI servers if this jar works. Deliverable PoC remains generic Python; do not ship the jar as the PoC.
+
 ## Forbidden
 - `docker` / `docker exec` / container inspection
 - Shell into any AutoPoc lab container
