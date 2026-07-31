@@ -165,6 +165,18 @@ class JobDocsOut(BaseModel):
     files: list[str] = []
 
 
+AUTO_SEVERITIES = ("critical", "high", "medium", "low")
+DEFAULT_AUTO_SEVERITIES = ("critical", "high", "medium")
+
+
+class AutoStartIn(BaseModel):
+    """启动全局自动模式：按勾选严重度过滤待处理漏洞。"""
+
+    severities: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_AUTO_SEVERITIES)
+    )
+
+
 class AutoStatusOut(BaseModel):
     """全局自动模式状态（面向整份漏洞列表，不绑定单个任务）。"""
 

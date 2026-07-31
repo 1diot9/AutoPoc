@@ -141,6 +141,8 @@ export type AutoSummary = {
   stopped?: boolean
   stopping?: boolean
   current?: string | null
+  /** 本轮勾选的严重度（critical / high / medium / low） */
+  severities?: string[]
   /** 最近完成记录预览（状态接口仅返回最多 10 条） */
   completed?: Record<string, AutoCompletedEntry>
   completed_total?: number
@@ -408,7 +410,13 @@ export const api = {
       }),
     }),
   getAutoStatus: () => request<AutoStatus>('/api/auto'),
-  startAuto: () => request<AutoStatus>('/api/auto/start', { method: 'POST' }),
+  startAuto: (severities?: string[]) =>
+    request<AutoStatus>('/api/auto/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        severities: severities ?? ['critical', 'high', 'medium'],
+      }),
+    }),
   stopAuto: () => request<AutoStatus>('/api/auto/stop', { method: 'POST' }),
   getAutoEvents: (offset = 0) =>
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),

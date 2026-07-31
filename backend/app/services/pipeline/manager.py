@@ -29,6 +29,7 @@ class PipelineManager(
         self._threads: dict[str, threading.Thread] = {}
         self._sem: threading.Semaphore | None = None
         self._auto_stop = threading.Event()
+        self._auto_severities: list[str] = ["critical", "high", "medium"]
 
     def _get_limits(self, db: Session) -> AppSettings:
         row = db.query(AppSettings).first()
@@ -71,13 +72,15 @@ class PipelineManager(
             self._threads[key] = t
         t.start()
 
-    def start_auto_pipeline(self) -> bool:
+    def start_auto_pipeline(self, severities: list[str] | None = None) -> bool:
         """对全局漏洞列表启动自动 docker/poc。若已在跑则返回 False。"""
         key = "global-auto"
         with self._lock:
             existing = self._threads.get(key)
             if existing is not None and existing.is_alive():
                 return False
+            if severities is not None:
+                self._auto_severities = list(severities)
             self._auto_stop.clear()
             t = threading.Thread(
                 target=self._run_auto_pipeline,

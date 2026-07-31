@@ -1,12 +1,22 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..models import Vulnerability, get_db
-from ..schemas import AutoCompletedListOut, AutoStatusOut
+from ..schemas import (
+    AUTO_SEVERITIES,
+    AutoCompletedListOut,
+    AutoStartIn,
+    AutoStatusOut,
+)
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
 
 router = APIRouter(prefix="/api/auto", tags=["auto"])
+
+
+def _normalize_severities(raw: list[str] | None) -> list[str]:
+    allowed = {str(s).strip().lower() for s in (raw or []) if str(s).strip()}
+    return [sev for sev in AUTO_SEVERITIES if sev in allowed]
 
 
 @router.get("", response_model=AutoStatusOut)
@@ -46,19 +56,31 @@ def list_auto_completed(
     return AutoCompletedListOut(**pipeline_manager.list_auto_completed(offset=offset, limit=limit))
 
 @router.post("/start", response_model=AutoStatusOut)
-def start_auto(db: Session = Depends(get_db)):
+def start_auto(body: AutoStartIn, db: Session = Depends(get_db)):
     """对全局漏洞列表启动自动模式（严重度优先，其次 CVE 新鲜度；运行中新增漏洞也会纳入）。"""
     if pipeline_manager.is_auto_running():
         raise HTTPException(409, "全局自动模式已在运行")
-    pending = (
+    severities = _normalize_severities(body.severities)
+    if not severities:
+        raise HTTPException(400, "请至少勾选一个严重度")
+    sev_set = set(severities)
+    vulns = (
         db.query(Vulnerability)
+        .options(joinedload(Vulnerability.job))
         .filter(Vulnerability.status != "completed")
-        .count()
+        .all()
+    )
+    pending = sum(
+        1
+        for v in vulns
+        if not (v.job and v.job.mode == "closed_source")
+        and (v.severity or "").strip().lower() in sev_set
     )
     if pending == 0:
-        raise HTTPException(400, "没有待处理漏洞（全部已 completed）")
-    live_log.append_auto("手动启动全局自动模式", source="system")
-    if not pipeline_manager.start_auto_pipeline():
+        raise HTTPException(400, "没有符合勾选严重度的待处理漏洞")
+    labels = "、".join(severities)
+    live_log.append_auto(f"手动启动全局自动模式（严重度：{labels}）", source="system")
+    if not pipeline_manager.start_auto_pipeline(severities=severities):
         raise HTTPException(409, "全局自动模式已在运行")
     return get_auto_status()
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   api,
@@ -11,10 +11,19 @@ import LiveLogPanel from '@/components/LiveLogPanel'
 import { Button } from '@/components/ui/button'
 import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
+import { SEVERITY_LABELS } from '@/lib/vuln'
 import { cn, formatDateTime } from '@/lib/utils'
 
 const COMPLETED_PAGE_SIZE = 10
+
+const SEVERITY_OPTIONS = (['critical', 'high', 'medium', 'low'] as const).map((value) => ({
+  value,
+  label: SEVERITY_LABELS[value],
+}))
+
+const DEFAULT_SEVERITIES = new Set(['critical', 'high', 'medium'])
 
 export default function AutoPage() {
   const [auto, setAuto] = useState<AutoStatus | null>(null)
@@ -27,6 +36,9 @@ export default function AutoPage() {
   const [dockerDone, setDockerDone] = useState(0)
   const [pocDone, setPocDone] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [selectedSeverities, setSelectedSeverities] = useState<Set<string>>(
+    () => new Set(DEFAULT_SEVERITIES),
+  )
   const completedLimitRef = useRef(COMPLETED_PAGE_SIZE)
 
   const refreshCompleted = useCallback(async (limit?: number) => {
@@ -68,6 +80,17 @@ export default function AutoPage() {
   const running = Boolean(auto?.running)
   const stopping = Boolean(auto?.stopping || auto?.summary?.stopping)
 
+  const summarySeverityKey = (auto?.summary?.severities || [])
+    .map((s) => s.toLowerCase())
+    .sort()
+    .join(',')
+
+  // 运行中同步展示本轮实际勾选的严重度
+  useEffect(() => {
+    if (!running || !summarySeverityKey) return
+    setSelectedSeverities(new Set(summarySeverityKey.split(',')))
+  }, [running, summarySeverityKey])
+
   useEffect(() => {
     let cancelled = false
     let offset = 0
@@ -92,8 +115,18 @@ export default function AutoPage() {
     }
   }, [running, auto?.summary?.current])
 
-  const pendingCount = vulns.filter((v) => v.status !== 'completed').length
+  const pendingCount = useMemo(
+    () =>
+      vulns.filter(
+        (v) =>
+          v.status !== 'completed' &&
+          v.job_mode !== 'closed_source' &&
+          selectedSeverities.has((v.severity || '').toLowerCase()),
+      ).length,
+    [vulns, selectedSeverities],
+  )
   const hasMore = completedItems.length < completedTotal
+  const severitySelected = selectedSeverities.size > 0
 
   const statusLabel = stopping
     ? '停止中…'
@@ -105,13 +138,27 @@ export default function AutoPage() {
           ? '空闲'
           : '未启动'
 
+  const toggleSeverity = (value: string, checked: boolean) => {
+    if (running) return
+    setSelectedSeverities((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(value)
+      else next.delete(value)
+      return next
+    })
+  }
+
   const onStart = async () => {
+    if (!severitySelected) {
+      setError('请至少勾选一个严重度')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
       setEvents([])
       completedLimitRef.current = COMPLETED_PAGE_SIZE
-      setAuto(await api.startAuto())
+      setAuto(await api.startAuto([...selectedSeverities]))
       await refresh()
     } catch (e) {
       setError(String(e))
@@ -166,7 +213,7 @@ export default function AutoPage() {
         <CardHeader>
           <CardTitle>自动模式</CardTitle>
           <CardDescription>
-            对全局漏洞列表按严重度优先、其次 CVE 新鲜度构建 Docker 并编写 PoC；并发度与设置中的「并发阶段数」一致；运行中新增的漏洞会自动纳入；docker 失败最多接续 3 次、poc 失败最多新开重试 3 次，每个漏洞完成后关闭容器。
+            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC；默认只处理严重 / 高危 / 中危；并发度与设置中的「并发阶段数」一致；运行中新增的同级漏洞会自动纳入；docker 失败最多接续 3 次、poc 失败最多新开重试 3 次，每个漏洞完成后关闭容器。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -184,6 +231,34 @@ export default function AutoPage() {
             </span>
           </div>
 
+          <div className="space-y-2">
+            <div className="text-sm text-muted-foreground">处理严重度</div>
+            <div className="flex flex-wrap gap-4">
+              {SEVERITY_OPTIONS.map((opt) => {
+                const checked = selectedSeverities.has(opt.value)
+                const id = `auto-sev-${opt.value}`
+                return (
+                  <label
+                    key={opt.value}
+                    htmlFor={id}
+                    className={cn(
+                      'flex items-center gap-2 text-sm',
+                      running ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+                    )}
+                  >
+                    <Checkbox
+                      id={id}
+                      checked={checked}
+                      disabled={running || stopping}
+                      onCheckedChange={(next) => toggleSeverity(opt.value, next === true)}
+                    />
+                    {opt.label}
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+
           <div className="flex flex-wrap gap-2">
             {running ? (
               <Button
@@ -194,7 +269,10 @@ export default function AutoPage() {
                 {stopping ? '停止中…' : busy ? '请求中…' : '停止'}
               </Button>
             ) : (
-              <Button disabled={busy || pendingCount === 0} onClick={onStart}>
+              <Button
+                disabled={busy || pendingCount === 0 || !severitySelected}
+                onClick={onStart}
+              >
                 {busy ? '启动中…' : '启动自动模式'}
               </Button>
             )}
@@ -203,13 +281,16 @@ export default function AutoPage() {
             </Link>
           </div>
 
-          {pendingCount === 0 && !running && (
+          {!severitySelected && !running && (
+            <p className="text-sm text-muted-foreground">请至少勾选一个严重度。</p>
+          )}
+          {severitySelected && pendingCount === 0 && !running && (
             <p className="text-sm text-muted-foreground">
-              没有待处理漏洞。请先在{' '}
+              没有符合勾选严重度的待处理漏洞。请先在{' '}
               <Link to="/jobs" className="text-primary hover:underline">
                 任务列表
               </Link>{' '}
-              收集漏洞。
+              收集漏洞，或调整严重度勾选。
             </p>
           )}
           {error && <p className="text-sm text-destructive">{error}</p>}

@@ -281,6 +281,11 @@ class AutoMixin:
     def _list_pending_auto_vulns(self, *, exclude_ids: set[int] | None = None) -> list[dict[str, Any]]:
         """从全局漏洞列表动态取待处理项（非 completed，且未在本轮尝试过）。"""
         skip = exclude_ids or set()
+        sev_allow = {
+            str(s).strip().lower()
+            for s in (getattr(self, "_auto_severities", None) or [])
+            if str(s).strip()
+        }
         with SessionLocal() as db:
             vulns = (
                 db.query(Vulnerability)
@@ -297,6 +302,7 @@ class AutoMixin:
                 for v in vulns
                 if v.id not in skip
                 and not (v.job and v.job.mode == "closed_source")
+                and (not sev_allow or (v.severity or "").strip().lower() in sev_allow)
             ]
             pending.sort(key=vuln_auto_sort_key)
             return [
@@ -426,6 +432,15 @@ class AutoMixin:
         max_resumes = max(0, int(settings.auto_max_resumes))
         live_log.clear_auto_log()
 
+        severities = [
+            str(s).strip().lower()
+            for s in (getattr(self, "_auto_severities", None) or ["critical", "high", "medium"])
+            if str(s).strip()
+        ]
+        if not severities:
+            severities = ["critical", "high", "medium"]
+        self._auto_severities = severities
+
         # 保留历史已完成记录，本轮继续追加
         prev = self.get_auto_summary() or {}
         completed: dict[str, dict[str, Any]] = {}
@@ -479,6 +494,7 @@ class AutoMixin:
                 "stopped": stopped,
                 "stopping": stopping,
                 "current": current,
+                "severities": list(severities),
                 "completed": completed_copy,
             }
         def persist_current() -> None:
@@ -490,9 +506,11 @@ class AutoMixin:
         concurrency = self._auto_concurrency()
         initial = self._list_pending_auto_vulns()
         known_ids.update(int(item["vuln_id"]) for item in initial)
+        sev_label = "、".join(severities)
         self._auto_log(
             f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
-            f"（严重度优先，其次 CVE 新鲜度；docker 失败最多接续 {max_resumes} 次，"
+            f"（严重度：{sev_label}；严重度优先，其次 CVE 新鲜度；"
+            f"docker 失败最多接续 {max_resumes} 次，"
             f"poc 失败最多新开重试 {max_resumes} 次；"
             f"运行中新增漏洞会自动纳入）"
         )

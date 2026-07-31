@@ -105,9 +105,10 @@ data/jobs/{job_id}/
 ## 自动模式
 
 - **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。
+- **严重度过滤**：启动时可勾选 `critical` / `high` / `medium` / `low`；默认只处理严重、高危、中危；写入 `summary.severities`，排队只纳入勾选级别。
 - **并发**：按设置 `max_concurrent_vuln_phases`（「并发阶段数」）并行处理多条漏洞；与手动 docker/poc 共用同一信号量。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
-- **API**：`/api/auto/start`、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
+- **API**：`/api/auto/start`（可选 body `{ severities }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
 - 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词，避免接续死循环上下文）。
 
