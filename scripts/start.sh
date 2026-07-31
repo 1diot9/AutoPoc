@@ -65,7 +65,7 @@ for port in 8000 5173; do
   fi
 done
 
-echo "正在启动 AutoPoc（host=$HOST）…"
+echo "正在启动 AutoPoc（host=${HOST}）…"
 
 # 后端
 cd "$ROOT/backend"
@@ -113,7 +113,7 @@ if [[ "$HOST" == "0.0.0.0" ]]; then
 fi
 
 echo ""
-echo "AutoPoc 已启动（绑定 $HOST）"
+echo "AutoPoc 已启动（绑定 ${HOST}）"
 echo "  API:  http://${DISPLAY_HOST}:8000"
 echo "  UI:   http://${DISPLAY_HOST}:5173"
 if [[ "$HOST" == "0.0.0.0" ]]; then
