@@ -8,7 +8,8 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 3. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
 4. You may run a single `docker ps` / inspect to fill accurate ids/ports if a container was already started earlier in this session.
 5. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.
-6. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy running lab, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
+6. If compose files still contain `restart: always` / `yes` / `unless-stopped` / `on-failure`, rewrite to `restart: "no"` (or omit) before finishing — do not leave auto-restart enabled.
+7. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy running lab, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
 
 ## env.json schema
 ```json

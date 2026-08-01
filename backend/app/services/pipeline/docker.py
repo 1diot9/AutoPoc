@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from typing import Any
 
 from sqlalchemy.orm import joinedload
@@ -10,6 +11,7 @@ from ...config import settings
 from ...models import DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
+from ..docker_observer import DockerObserverConfig
 from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
 from .util import (
@@ -21,8 +23,60 @@ from .util import (
     load_json_file,
 )
 
+_CONTAINER_SLOT_POLL_SECONDS = 60
+
 
 class DockerMixin:
+    def _wait_for_container_slot(
+        self,
+        *,
+        job_id: int,
+        vuln_id: int,
+        identifier: str,
+        max_containers: int,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
+        """Block until running autopoc containers < max_containers. False if cancelled."""
+        logged_wait = False
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            running, _ = docker_service.count_running()
+            if running < max_containers:
+                if logged_wait:
+                    live_log.append_vuln(
+                        job_id,
+                        vuln_id,
+                        f"容器配额已释放（运行中 {running}/{max_containers}），继续 docker",
+                        source="pipeline",
+                        level="INFO",
+                    )
+                return True
+            if not logged_wait:
+                live_log.append_vuln(
+                    job_id,
+                    vuln_id,
+                    f"容器配额不足（运行中 {running}/{max_containers}），"
+                    f"等待释放后重试（每 {_CONTAINER_SLOT_POLL_SECONDS}s 轮询）"
+                    f" — {identifier}",
+                    source="pipeline",
+                    level="WARNING",
+                )
+                logged_wait = True
+            else:
+                live_log.append_vuln(
+                    job_id,
+                    vuln_id,
+                    f"仍在等待容器配额（运行中 {running}/{max_containers}）",
+                    source="pipeline",
+                    level="INFO",
+                )
+            deadline = time.time() + _CONTAINER_SLOT_POLL_SECONDS
+            while time.time() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
+                time.sleep(1.0)
+
     def _phase_docker(
         self,
         vuln_id: int,
@@ -43,15 +97,14 @@ class DockerMixin:
             if not vuln:
                 return False
             limits = self._get_limits(db)
-            running, _ = docker_service.count_running()
-            if running >= limits.max_containers:
-                vuln.status = "failed"
-                vuln.error = f"max containers reached ({limits.max_containers})"
-                db.commit()
-                return False
-
+            max_containers = int(limits.max_containers)
+            job_id = int(vuln.job_id)
+            identifier = str(vuln.identifier)
+            memory = limits.default_container_memory
+            cpus = limits.default_container_cpus
+            component = vuln.component or (vuln.job.component if vuln.job else None)
             prior_session = self.find_docker_session(
-                job_id=vuln.job_id,
+                job_id=job_id,
                 vuln_id=vuln.id,
                 phase_runs=list(vuln.phase_runs or []),
             )
@@ -59,13 +112,53 @@ class DockerMixin:
             session_id = prior_session if use_resume else None
             if resume is True and not session_id:
                 live_log.append_vuln(
-                    vuln.job_id,
+                    job_id,
                     vuln.id,
                     "请求接续但无可用 Codex session，改为全新构建",
                     source="pipeline",
                     level="WARNING",
                 )
                 use_resume = False
+            vuln_snapshot = {
+                "id": vuln.id,
+                "identifier": identifier,
+                "title": vuln.title,
+                "summary": vuln.summary,
+                "vuln_type": vuln.vuln_type,
+                "severity": vuln.severity,
+                "source_url": vuln.source_url,
+                "affected_versions": vuln.affected_versions,
+                "component": component,
+            }
+
+        if not self._wait_for_container_slot(
+            job_id=job_id,
+            vuln_id=vuln_id,
+            identifier=identifier,
+            max_containers=max_containers,
+            cancel_event=cancel_event,
+        ):
+            with SessionLocal() as db:
+                vuln = db.get(Vulnerability, vuln_id)
+                if vuln:
+                    vuln.status = "failed"
+                    vuln.error = "已取消（自动模式停止）"
+                    db.commit()
+            return False
+
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(
+                    joinedload(Vulnerability.job),
+                    joinedload(Vulnerability.phase_runs),
+                    joinedload(Vulnerability.docker_env),
+                )
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            if not vuln:
+                return False
 
             self._close_stale_phase_runs(db, vuln, "docker", prior_session)
 
@@ -74,7 +167,7 @@ class DockerMixin:
             db.commit()
             mode_label = "接续" if use_resume and session_id else "全新"
             live_log.append_vuln(
-                vuln.job_id,
+                job_id,
                 vuln.id,
                 f"开始 docker 阶段（{mode_label}）"
                 + (f" session={session_id}" if session_id else ""),
@@ -82,12 +175,12 @@ class DockerMixin:
                 level="INFO",
             )
 
-            work = paths.docker_dir(vuln.job_id, vuln.id)
+            work = paths.docker_dir(job_id, vuln.id)
             log = paths.phase_log_path(work, "docker", 0)
             run = self._create_phase_run(
                 db,
                 phase="docker",
-                job_id=vuln.job_id,
+                job_id=job_id,
                 vulnerability_id=vuln.id,
                 log_path=log,
             )
@@ -98,21 +191,10 @@ class DockerMixin:
             db.commit()
             run_id = run.id
 
-            naming = lab_container_naming(vuln.identifier, vuln.id)
+            naming = lab_container_naming(identifier, vuln.id)
             (work / "vuln.json").write_text(
                 json.dumps(
-                    {
-                        "id": vuln.id,
-                        "identifier": vuln.identifier,
-                        "title": vuln.title,
-                        "summary": vuln.summary,
-                        "vuln_type": vuln.vuln_type,
-                        "severity": vuln.severity,
-                        "source_url": vuln.source_url,
-                        "affected_versions": vuln.affected_versions,
-                        "component": vuln.component or vuln.job.component,
-                        "naming": naming,
-                    },
+                    {**vuln_snapshot, "naming": naming},
                     indent=2,
                     ensure_ascii=False,
                 ),
@@ -121,9 +203,9 @@ class DockerMixin:
             (work / "limits.json").write_text(
                 json.dumps(
                     {
-                        "memory": limits.default_container_memory,
-                        "cpus": limits.default_container_cpus,
-                        "max_containers": limits.max_containers,
+                        "memory": memory,
+                        "cpus": cpus,
+                        "max_containers": max_containers,
                     },
                     indent=2,
                 ),
@@ -143,7 +225,7 @@ class DockerMixin:
                     + user_dir
                 )
                 live_log.append_vuln(
-                    vuln.job_id,
+                    job_id,
                     vuln.id,
                     f"接续 Codex Docker session={session_id}{instr_note}",
                     source="codex",
@@ -158,7 +240,7 @@ class DockerMixin:
                     + user_dir
                 )
                 live_log.append_vuln(
-                    vuln.job_id,
+                    job_id,
                     vuln.id,
                     f"启动 Codex 构建 Docker{instr_note}",
                     source="codex",
@@ -167,6 +249,11 @@ class DockerMixin:
 
             conclude_prompt = load_prompt("docker_conclude.md") + "\n"
             env_file = work / "env.json"
+            observer_cfg = DockerObserverConfig(
+                enabled=True,
+                max_interrupts=3,
+                work_dir=work,
+            )
 
             def persist_session(sid: str) -> None:
                 with SessionLocal() as sdb:
@@ -191,14 +278,15 @@ class DockerMixin:
                 timeout=settings.codex_timeout_docker,
                 log_path=log,
                 session_id=session_id if use_resume else None,
-                job_id=vuln.job_id,
+                job_id=job_id,
                 vuln_id=vuln.id,
-                stream_label=f"docker:{vuln.identifier}",
+                stream_label=f"docker:{identifier}",
                 on_session=persist_session,
                 conclude_prompt=conclude_prompt,
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
                 cancel_event=cancel_event,
+                observer=observer_cfg,
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
@@ -239,8 +327,8 @@ class DockerMixin:
             docker_env.target_url = env_meta.get("target_url") or build_target_url(
                 docker_env.host_port
             )
-            docker_env.memory_limit = limits.default_container_memory
-            docker_env.cpu_limit = limits.default_container_cpus
+            docker_env.memory_limit = memory
+            docker_env.cpu_limit = cpus
             docker_env.compose_or_run_notes = env_meta.get("notes")
             if docker_env.container_id:
                 docker_env.status = docker_service.container_status(docker_env.container_id)
@@ -253,7 +341,7 @@ class DockerMixin:
                 # docker 成功：本阶段失败原因已过时；vuln completed 时还会清 poc 侧
                 if paths.clear_failure_reason(work):
                     live_log.append_vuln(
-                        vuln.job_id,
+                        job_id,
                         vuln.id,
                         "已删除 docker/failure_reason.md（靶场就绪）",
                         source="pipeline",

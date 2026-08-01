@@ -59,6 +59,7 @@ If an older container uses a non-standard name but is still usable, you may keep
 - Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary.
 - Label **every** lab container (app + MySQL/Postgres/Redis sidecars) with `autopoc=1` and `autopoc.vuln=<identifier>`. Unlabeled sidecars are not cleaned up by auto mode and will exhaust the quota.
 - Prefer `docker compose` for multi-container labs; apply the same labels on all services; set explicit `container_name` per naming table.
+- **Compose restart (mandatory):** never set `restart: always` / `yes` / `true` / `unless-stopped` / `on-failure`. Omit `restart` or use `restart: "no"` only. If an existing compose file has a forbidden policy, rewrite it and recreate containers.
 - Use host port bindings on 127.0.0.1 when possible.
 - Memory/CPU limits: follow `limits.json` if present.
 - If Docker start fails, still write `env.json` with `"accepted": false` and error in `notes`.

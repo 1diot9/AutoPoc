@@ -43,3 +43,5 @@ or
 ```
 
 Be conservative: prefer `continue` when unsure. Interrupt only when the window shows repeated failure without strategy change, wrong-scope work (e.g. closed-source deep docker), or clear abandonment of the focus gap.
+
+Note: forbidden compose `restart:` policies (`always` / `yes` / `unless-stopped` / `on-failure`) are handled by a **separate file-level guard** (auto-rewrite + interrupt). Do not duplicate that check in your LLM decision.

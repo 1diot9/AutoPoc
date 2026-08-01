@@ -122,6 +122,7 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
 
 ## Rules
 - Keep PoC minimal and documented: **generic Python `.py` verifier** (CLI target args) + Chinese help text / comments as required above. Do not ship a container-only script.
+- If you edit `../docker/` compose files, never set `restart: always` / `yes` / `unless-stopped` / `on-failure` — use `restart: "no"` or omit (Observer will rewrite/forbid auto-restart).
 - Pipeline marks the vuln **completed** only when **all** of these hold:
   - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`
   - `reproduction_result` = `success`

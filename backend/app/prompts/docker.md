@@ -65,6 +65,7 @@ Notes on debug ports:
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - Label **every** container in the lab — the vulnerable app **and** any sidecars (MySQL, Postgres, Redis, etc.) — with `autopoc=1` and `autopoc.vuln=<identifier>` (exact value from `vuln.json`). Auto mode stops containers by this label; unlabeled DB containers will leak and exhaust the container quota.
 - Prefer `docker compose` for multi-container labs; set the same labels on **all** services (compose `labels:`).
+- **Compose restart (mandatory):** never set `restart: always` / `yes` / `true` / `unless-stopped` / `on-failure`. Omit `restart` or use `restart: "no"` only. Auto-restart survives `docker stop` across Docker daemon restarts and exhausts the container quota.
 - Use host port bindings on 127.0.0.1 when possible.
 - Do not attack anything outside this lab.
 - Memory/CPU limits: follow `limits.json` if present.

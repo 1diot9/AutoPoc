@@ -538,6 +538,11 @@ class PocObserverRuntime:
             return
         if getattr(self.state, "abort_event", None) is not None and self.state.abort_event.is_set():
             return
+
+        # File-level: forbidden compose restart — fix + interrupt (no LLM)
+        if self._maybe_interrupt_compose_restart(raw):
+            return
+
         sealed = self.tracker.feed(raw)
         if sealed is None:
             return
@@ -565,6 +570,59 @@ class PocObserverRuntime:
             args=(verdict, list(self.tracker.window_brief())),
             daemon=True,
         ).start()
+
+    def _maybe_interrupt_compose_restart(self, raw: dict[str, Any]) -> bool:
+        """Deterministic compose restart guard during PoC (may recreate labs)."""
+        work = self.config.work_dir
+        if work is None:
+            return False
+        if raw.get("type") != "item.completed":
+            return False
+        item = raw.get("item") or {}
+        if not isinstance(item, dict):
+            return False
+        if item.get("type") not in ("file_change", "command_execution", "agent_message"):
+            return False
+
+        from .compose_restart import (
+            find_restart_violations,
+            fix_compose_restart_policies,
+            format_observer_correction,
+        )
+
+        violations = find_restart_violations(work)
+        if not violations:
+            return False
+
+        with self._lock:
+            # cooldown_until_turn==0 means never interrupted via this path yet
+            if self._cooldown_until_turn and self.tracker.turn_count <= self._cooldown_until_turn:
+                return False
+
+        fixed = fix_compose_restart_policies(work)
+        if getattr(self.state, "abort_event", None) is not None and self.state.abort_event.is_set():
+            return False
+        if getattr(self.state, "proc_exited", False):
+            return False
+
+        paths = ", ".join(sorted({str(v.path.name) for v in violations}))
+        self._emit(
+            f"Observer 文件纠偏：禁止的 compose restart（{paths}）"
+            + (f"；已改写 {len(fixed)} 个文件" if fixed else ""),
+        )
+        msg = format_observer_correction(
+            work_dir=work, violations=violations, fixed=fixed
+        )
+        self.state.observer_aborted = True
+        self.state.observer_reason = "compose restart policy forbidden"
+        self.state.observer_message = msg
+        with self._lock:
+            self._cooldown_until_turn = (
+                self.tracker.turn_count + max(0, self.config.cooldown_turns)
+            )
+            self.interrupts_remaining = max(0, self.interrupts_remaining - 1)
+        self.state.abort_event.set()
+        return True
 
     def _review(self, verdict: ObserverVerdict, window_brief: list[dict[str, Any]]) -> None:
         try:

@@ -13,11 +13,15 @@ from typing import Any, Callable
 
 from ..config import settings
 from .commentary_watchdog import CommentaryLoopWatchdog
+from .docker_observer import DockerObserverConfig, DockerObserverRuntime
 from .live_log import live_log, simplify_codex_event
 from .poc_observer import PocObserverConfig, PocObserverRuntime
 
 SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]{8,})", re.IGNORECASE)
 _STDERR_DIAG_LIMIT = 500
+
+ObserverConfig = PocObserverConfig | DockerObserverConfig
+ObserverRuntime = PocObserverRuntime | DockerObserverRuntime
 
 
 @dataclass
@@ -270,7 +274,7 @@ def _pump_jsonl(
     on_event: Callable[[dict[str, Any]], None] | None,
     on_session: Callable[[str], None] | None,
     watchdog: CommentaryLoopWatchdog | None = None,
-    observer: PocObserverRuntime | None = None,
+    observer: ObserverRuntime | None = None,
 ) -> None:
     try:
         for line in iter(stream.readline, ""):
@@ -388,7 +392,7 @@ class CodexRunner:
         conclude_timeout: int | None = None,
         needs_conclude: Callable[[CodexResult], bool] | None = None,
         cancel_event: threading.Event | None = None,
-        observer: PocObserverConfig | None = None,
+        observer: ObserverConfig | None = None,
     ) -> CodexResult:
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
@@ -595,7 +599,7 @@ class CodexRunner:
         on_session: Callable[[str], None] | None = None,
         stream_label: str = "codex",
         cancel_event: threading.Event | None = None,
-        observer: PocObserverConfig | None = None,
+        observer: ObserverConfig | None = None,
         observer_interrupts_remaining: int = 0,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
@@ -618,14 +622,22 @@ class CodexRunner:
                 max_stale_agent_messages=settings.codex_loop_max_stale_agent_messages,
                 max_near_duplicate_messages=settings.codex_loop_max_near_duplicate_messages,
             )
-        observer_runtime: PocObserverRuntime | None = None
+        observer_runtime: ObserverRuntime | None = None
         if observer is not None and observer.enabled and observer_interrupts_remaining > 0:
-            observer_runtime = PocObserverRuntime(
-                observer,
-                state,
-                on_event=on_event,
-                interrupts_remaining=observer_interrupts_remaining,
-            )
+            if isinstance(observer, DockerObserverConfig):
+                observer_runtime = DockerObserverRuntime(
+                    observer,
+                    state,
+                    on_event=on_event,
+                    interrupts_remaining=observer_interrupts_remaining,
+                )
+            else:
+                observer_runtime = PocObserverRuntime(
+                    observer,
+                    state,
+                    on_event=on_event,
+                    interrupts_remaining=observer_interrupts_remaining,
+                )
 
         def _on_session(sid: str) -> None:
             if sid and not state.found_session:
