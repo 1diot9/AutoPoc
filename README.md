@@ -103,7 +103,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 - `report.md`：**全文中文**（CVE/组件专有名词可保留英文）
 - PoC：**Python（`.py`）通用验证脚本**（CLI 指定目标，不写死本机/容器地址）；`-h`、用户可见提示、注释、`poc/README.md` 用中文
-- Nuclei：`nuclei/*.yaml`（`info` 可不强制中文）
+- Nuclei：`nuclei/*.yaml`（`info` 可不强制中文；**先搜公开 nuclei-templates 再自建**）
 - Enten exp：`exp/{组件名}/<module>.go` + 同名 `.yml`（深度利用；下载 zip 适配 Enten `modules/exps/`）
 - **`poc` 标 `completed` 硬条件**：磁盘上齐套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则 `failed`
 

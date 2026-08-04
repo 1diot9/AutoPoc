@@ -13,7 +13,7 @@ On-disk files and the progress scan are authoritative — do not assume prior ch
 Finish the full suite on disk:
 - `../report.md`（中文）
 - generic Python PoC + Chinese README
-- `../nuclei/*.yaml`
+- `../nuclei/*.yaml`（先搜公开 nuclei-templates，再自建）
 - `../exp/{app}/` paired `.go`+`.yml`
 - honest `result.json`
 

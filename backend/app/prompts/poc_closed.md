@@ -13,7 +13,7 @@ If `failure_reason.md` exists from a prior failed attempt, **read it** and addre
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when available):
 
-1. `search_vulns` with `component` / `vuln_type` / `q`.
+1. `search_vulns` with `component` / `q` (severity defaults to critical).
 2. Optionally `run_nuclei` on candidates against this job's `target_url` only.
 3. `get_vuln` / `get_artifact` for reference techniques.
 4. Treat historical artifacts as **reference only** — do not copy verbatim; adapt a new PoC.
@@ -40,6 +40,12 @@ When the closed-source case needs an attacker-controlled JNDI / LDAP listener (a
    - `../exp/{app}/*.go` + `../exp/{app}/*.yml` — Enten paired module
 3. If `nuclei` CLI exists, self-test against `target_url` and record outcome.
 4. Write `result.json`.
+
+## Nuclei rules (search public first, then author)
+1. **Search** for a public template ([projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates), local `nuclei-templates` / `nuclei -tl`, other reputable sources) by CVE / component before writing one.
+2. If found: **adapt** into `../nuclei/` with naming `{component}-{cve-id}.yaml` (or `{component}-{description}.yaml`); keep attribution; align with confirmed PoC against `target_url`.
+3. **Only if** no usable public template exists (or public ones miss after honest self-test): author a new template from confirmed request/response signals.
+4. Set `nuclei_result=hit` only with real match evidence on the authorized target.
 
 ## PoC — generic verification script (mandatory)
 - **Role**: generic verification script — CLI-specified target, **not** hard-coded to one lab host (accept URL / host args).

@@ -16,7 +16,7 @@ If `failure_reason.md` exists, **read it** and prioritize fixing those blockers 
 1. Fill every `MISSING` item from the progress scan:
    - `../report.md`（**全文中文**）
    - runnable **generic Python verification script** (`.py`，CLI 传目标，不绑定靶场) under `./` plus short `README.md`（**README、`-h`/`--help`、代码注释用中文**）；文件名规则：有 CVE 用 `cve_{年}_{编号}.py`（如 `cve_2023_46604.py`），无 CVE 用 `{组件名}_{描述}.py`，**禁用** `exploit.py` / `poc.py` 等通用名
-   - `../nuclei/*.yaml`；命名：`{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`
+   - `../nuclei/*.yaml`：**先搜公开规则**（[nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) / 本地 `nuclei -tl`），适配落入目录；无可用公开规则再自建。命名：`{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`
    - `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`（Enten 一对一双文件，`{app}` = component / info.app；`<module>` 与 PoC 文件名主干一致）
 2. After artifacts exist, smoke-test against the lab (`target_url` / host ports in `env.json`) if not yet proven.
 3. **Update `result.json` before finishing** — set honest `reproduction_result` and `nuclei_result` from **current** evidence.

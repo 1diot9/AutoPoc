@@ -13,12 +13,16 @@ Do **not** restart PoC research or rewrite Enten/report from scratch unless temp
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
 
 ## Goals (nuclei first)
-1. Inspect existing `../nuclei/*.yaml` and align matchers with the **confirmed** PoC request/response (paths, methods, payloads, status/body signals).
-2. Self-test with `nuclei` CLI against the lab (`target_url` / host ports in `env.json`) when available.
-3. Fix templates until you get a real **hit**; record a short excerpt in `nuclei_output`.
-4. Update `result.json`: keep `reproduction_result=success` only if still true; set `nuclei_result=hit` only with evidence from this turn.
-5. Touch PoC / Enten / report only if needed for matcher fidelity or Chinese/path consistency — keep changes minimal.
-6. Naming: `{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`.
+1. **Prefer public templates before rewriting from scratch:**
+   - Search [projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (and local `nuclei-templates` / `nuclei -tl` if available) by CVE / component / known template id.
+   - If a public template fits: copy/adapt into `../nuclei/` with AutoPoc naming; keep references; tweak only what this lab needs.
+   - If existing on-disk templates already came from a public source, fix/adapt those rather than inventing a parallel rule.
+2. If no usable public template exists (or public ones miss after honest self-test), author/fix from the **confirmed** PoC request/response (paths, methods, payloads, status/body signals).
+3. Self-test with `nuclei` CLI against the lab (`target_url` / host ports in `env.json`) when available.
+4. Iterate until you get a real **hit**; record a short excerpt in `nuclei_output`.
+5. Update `result.json`: keep `reproduction_result=success` only if still true; set `nuclei_result=hit` only with evidence from this turn.
+6. Touch PoC / Enten / report only if needed for matcher fidelity or Chinese/path consistency — keep changes minimal.
+7. Naming: `{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`.
 
 ## Language (mandatory)
 - Do not convert report/PoC to English. Nuclei `info` fields may stay English.
@@ -39,6 +43,7 @@ If `failure_reason.md` exists, **read it** and prioritize fixing those blockers 
 ```
 
 ## Rules
+- Prefer **public template → adapt → self-test**; invent a new YAML only after search fails or public rules cannot hit this lab.
 - Prefer fixing matchers / payloads over inventing a new exploit path.
 - If a **User direction** section is present below, follow it preferentially while still completing Goals.
 - If the lab is down, bring it back only as needed for nuclei self-test.

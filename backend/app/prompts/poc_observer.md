@@ -10,7 +10,7 @@ Depending on open-source lab vs closed-source external target, the agent must st
 
 1. `report.md` — Chinese vulnerability report
 2. Generic **Python** PoC (CLI target; not lab-bound) + Chinese README/help/comments
-3. `nuclei/*.yaml` templates
+3. `nuclei/*.yaml` templates（先搜公开 nuclei-templates，再自建）
 4. Enten paired `exp/{app}/*.go` + `*.yml`
 5. `result.json` with `reproduction_result=success` and `nuclei_result=hit` for pipeline `completed`
 

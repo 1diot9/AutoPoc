@@ -69,6 +69,12 @@ poc/
 
 ## nuclei/*.yaml
 
+**编写优先级（强制）：**
+1. **先网络/本地搜索**是否已有公开可用的 Nuclei 规则（优先 [projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates)；其次本机 `nuclei -tl` / `~/nuclei-templates` 等缓存；也可参考其它可信公开源）。
+2. 若找到合适模板：复制并**轻量适配**到本漏洞的 `nuclei/` 目录（路径、端口、matcher 与已确认 PoC 对齐；保留 `info.reference` / 原作者信息）。
+3. **仅当**搜不到可用公开规则，或公开规则在靶场/授权目标上自测无法命中时，再根据已确认的 PoC 请求/响应**新建**规则。
+4. 用 `nuclei` CLI 对靶场（或闭源任务的 `target_url`）自测；`nuclei_result=hit` 必须有真实命中证据。
+
 **Nuclei 文件命名规则：**
 - 有 CVE 编号：`{组件名}-{cve-id}.yaml`，全小写连字符（如 `activemq-cve-2023-46604.yaml`）
 - 无 CVE 编号：`{组件名}-{漏洞描述}.yaml`（如 `n8n-python-sandbox-escape.yaml`）

@@ -62,7 +62,7 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
 4. Produce these artifacts under the working directory:
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
    - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files); lab is only for self-test
-   - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue
+   - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue (**search public templates first**, then author — see Nuclei rules)
    - `../exp/{app}/*.go` + `../exp/{app}/*.yml` — Enten format exploit module (paired files under component dir)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
@@ -114,7 +114,18 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
 }
 ```
 
-## Nuclei rules
+## Nuclei rules (search public first, then author)
+**Priority order — do not invent a template until public options are exhausted:**
+
+1. **Search for a public Nuclei template** matching this CVE / component / vuln type:
+   - Official / community: [projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (GitHub code search by CVE id, component, or known template `id`)
+   - Local cache if present: `nuclei -tl` / `~/nuclei-templates` / `$HOME/.local/nuclei-templates` (or whatever path your `nuclei` install uses)
+   - Other reputable public sources (advisory-linked templates, well-known mirrors) — prefer ProjectDiscovery over random one-offs
+2. If a suitable public template exists: **copy / lightly adapt** it into `../nuclei/` under AutoPoc naming (below). Align paths/ports/matchers with the **confirmed** PoC against this lab; keep attribution in `info.author` / `info.reference` when adapting.
+3. **Only if no usable public template is found** (or public ones miss this lab after honest self-test): write a new template from confirmed PoC request/response signals.
+4. Self-test with `nuclei` CLI against this lab; set `nuclei_result=hit` only with real match evidence.
+
+Format constraints:
 - Valid YAML with `id` and `info`.
 - **File naming**: `{component}-{cve-id}.yaml` (all lowercase hyphen, e.g. `activemq-cve-2023-46604.yaml`); no CVE → `{component}-{description}.yaml` (e.g. `n8n-python-sandbox-escape.yaml`); multiple yamls → add suffix (`-detect`, `-rce`). Do **not** use uppercase CVE (`CVE-2023.yaml`) or component-less names.
 - Use `http`, `tcp`, `javascript`, or other matching protocol sections — do not force HTTP for non-HTTP services.

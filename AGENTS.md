@@ -87,7 +87,7 @@ data/jobs/{job_id}/
 
 - `report.md`：**全文中文**（CVE/组件专有名词可保留英文）。
 - PoC：**必须用 Python（`.py`）编写**；定位为**通用验证脚本**（CLI 指定目标，不绑定容器靶场 / 不写死本机地址）；`-h` / `--help`、用户可见提示、代码注释、`poc/README.md` **均用中文**；标识符可用英文。不要以 shell/Go/Java/Node 等作为主交付物。
-- Nuclei `info` 字段可不强制中文。
+- Nuclei `info` 字段可不强制中文；**编写顺序**：先搜公开可用规则（优先 projectdiscovery/nuclei-templates），适配落入 `nuclei/`；无可用公开规则再自建（见 `templates/artifact-format.md`）。
 - 规范见 `templates/artifact-format.md`；提示词见 `backend/app/prompts/poc*.md`。
 
 ### Enten exp
