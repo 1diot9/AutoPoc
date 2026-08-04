@@ -1,4 +1,4 @@
-"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）；可执行 PoC。"""
+"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）；网页一键复现可调 run_poc。"""
 
 from __future__ import annotations
 

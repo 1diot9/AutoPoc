@@ -23,7 +23,7 @@ If `failure_reason.md` exists, **read it** and prioritize fixing those blockers 
 4. Remote debugging MCPs remain available if helpful (match `runtime` / debug ports in `env.json`):
    - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)
 5. Java JNDI / LDAP-callback work: prefer AutoPoc `tools/java/` (absolute path in **Context files**), e.g. `JNDIInject-1.3-SNAPSHOT.jar` — do not download alternate JNDI servers if this jar works. PoC deliverable stays generic Python.
-6. If `autopoc-vuln-kb` is available and you still need reference, use `search_vulns` / `get_artifact` (paginate); you may `run_poc` against **this lab only**.
+6. If `autopoc-vuln-kb` is available and you still need reference, use `search_vulns` / `run_nuclei` (this lab only) / `get_artifact` (paginate); adapt — do not copy verbatim.
 
 ## PoC — generic verification script (mandatory)
 - PoC is a **generic verification script** (CLI target args), **not** container-lab-only.

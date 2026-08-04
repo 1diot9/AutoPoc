@@ -172,7 +172,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 ## Agent 漏洞库 MCP（`autopoc-vuln-kb`）
 
-供 Codex / Cursor 等查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp，并可在本机执行库中 Python PoC / Nuclei 模板。全文经 MCP 拉取（可分页），不暴露本机绝对路径。
+供 Codex / Cursor 等在**已确定组件/类型**后查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp：先检索，再 `run_nuclei` 筛命中，再拉产物作参考并自行适配 PoC。指纹识别与编写 Nuclei 模板属于项目其它能力/流水线，不在本 MCP。全文经 MCP 拉取（可分页），不暴露本机绝对路径；**不提供** `run_poc`。
 
 **本机 stdio**
 
@@ -210,12 +210,10 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 | 工具 | 用途 |
 |------|------|
 | `search_vulns` | 检索（默认 completed） |
-| `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本 |
-| `get_poc_meta` | 可运行 `.py`、参数、建议靶场 URL |
-| `run_poc` | 本机执行 PoC |
-| `run_nuclei` | 批量模板扫描（单次最多 10 条模板规则） |
+| `run_nuclei` | 对候选批量跑库内模板（单次最多 10 条规则；模板由流水线产出） |
+| `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本（报告 / PoC 等） |
 
-仅对已授权目标使用。PoC 超时默认 120s；nuclei 整批默认 300s。
+定位：定组件后查库 → Nuclei 筛命中 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s。
 
 ---
 

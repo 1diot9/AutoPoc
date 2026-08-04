@@ -36,27 +36,18 @@ from ..services.vuln_kb import VulnKbError
 INSTRUCTIONS = """\
 AutoPoc vulnerability knowledge base (completed artifacts by default).
 
-Query workflow:
-1. search_vulns — find candidates (component / vuln_type / CVE / q)
-2. get_vuln — metadata + relative file lists (no absolute paths)
-3. list_artifact_files — list files under report|poc|nuclei|exp
-4. get_artifact — read file text; use offset/next_offset for full content
+Role: after the target type/component is already known (fingerprinting is NOT this MCP),
+look up related vulns, filter with nuclei templates, then read reports/PoCs to adapt
+a deliverable for the real environment. Do not invent fingerprints here.
 
-PoC execution workflow (authorized targets / labs only):
-1. get_poc_meta(vuln_id) — list runnable .py scripts, argparse params, suggested lab URL
-2. run_poc(vuln_id, script=…, args={…}) — execute on this host; returns stdout/stderr/exit_code
-   - Prefer filling `args` by parameter `name` from get_poc_meta
-   - If parse_ok=false, pass raw CLI tokens via `extra_args` (e.g. ["-u", "http://…"])
-   - Omit `script` to use default_script (exploit.py / poc.py / …)
-
-Nuclei scan workflow (authorized targets / labs only):
-1. search_vulns — pick candidates with nuclei templates (prefer limit≤10)
-2. run_nuclei(vuln_ids=[…], target="http://…") — batch scan; max 10 template rules per call
-   - If template_count would exceed 10, reduce vuln_ids and retry
+Workflow:
+1. search_vulns — candidates by component / vuln_type / CVE / q
+2. run_nuclei(vuln_ids, target) — which templates hit (max 10 rules per call)
+3. get_vuln / list_artifact_files / get_artifact — read hit entries' report & PoC
+4. Write an adapted PoC yourself; do not copy historical artifacts verbatim
 
 Never rely on host filesystem paths. Always fetch content via get_artifact.
-Do not copy historical PoCs verbatim as the current deliverable.
-Only run PoCs / nuclei against targets you are authorized to test.
+Only run nuclei against targets you are authorized to test.
 """
 
 
@@ -226,82 +217,6 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
                     offset=offset,
                     max_chars=max_chars,
                     full=full,
-                )
-            )
-        except VulnKbError as exc:
-            return _err(exc)
-
-    @mcp.tool()
-    def get_poc_meta(
-        vuln_id: Annotated[
-            int,
-            Field(description="漏洞库内部数字 ID"),
-        ],
-    ) -> str:
-        """列出可运行的 Python PoC 脚本、argparse 参数元数据，以及靶场建议 URL（无绝对路径）。执行前先调此工具。"""
-        try:
-            return _json(vuln_kb.get_poc_meta(vuln_id=vuln_id))
-        except VulnKbError as exc:
-            return _err(exc)
-
-    @mcp.tool()
-    def run_poc(
-        vuln_id: Annotated[
-            int,
-            Field(description="漏洞库内部数字 ID"),
-        ],
-        script: Annotated[
-            str | None,
-            Field(
-                description="poc/ 下相对路径，如 exploit.py；省略则用 get_poc_meta.default_script",
-            ),
-        ] = None,
-        args: Annotated[
-            dict[str, Any] | None,
-            Field(
-                description=(
-                    "按 get_poc_meta 中 args[].name 填写的参数字典，"
-                    "如 {\"url\": \"http://127.0.0.1:8080\", \"cmd\": \"id\"}；"
-                    "bool 用 true/false"
-                ),
-            ),
-        ] = None,
-        extra_args: Annotated[
-            list[str] | None,
-            Field(
-                description=(
-                    "追加原始 CLI 参数（parse_ok=false 或需透传时用），"
-                    "如 [\"-u\", \"http://target:8080\"]；最多 64 项"
-                ),
-            ),
-        ] = None,
-        timeout: Annotated[
-            int | None,
-            Field(
-                description="执行超时秒数，默认 AUTOPOC_POC_RUN_TIMEOUT（通常 120），范围 1–600",
-                ge=1,
-                le=600,
-            ),
-        ] = None,
-        max_output_chars: Annotated[
-            int,
-            Field(
-                description="stdout/stderr 各自最多返回字符数，默认 50000",
-                ge=1000,
-                le=200000,
-            ),
-        ] = 50000,
-    ) -> str:
-        """在本机执行漏洞库中的 Python PoC。仅对已授权目标使用；返回 command/stdout/stderr/exit_code。"""
-        try:
-            return _json(
-                vuln_kb.run_poc(
-                    vuln_id=vuln_id,
-                    script=script,
-                    args=args,
-                    extra_args=extra_args,
-                    timeout=timeout,
-                    max_output_chars=max_output_chars,
                 )
             )
         except VulnKbError as exc:

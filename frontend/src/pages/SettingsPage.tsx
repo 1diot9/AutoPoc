@@ -445,7 +445,7 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle className="text-base">PoC 代理池</CardTitle>
           <CardDescription>
-            开启后，网页一键复现与 MCP <code className="text-xs">run_poc</code> 将通过代理出口。
+            开启后，网页一键复现将通过代理出口。
             支持 HTTP/HTTPS 与 SOCKS5；本机地址（localhost / 127.0.0.1）默认不走代理。
           </CardDescription>
         </CardHeader>
@@ -550,9 +550,9 @@ export default function SettingsPage() {
             <StatusBadge status={running ? 'running' : 'stopped'} />
           </div>
           <CardDescription>
-            以 HTTP（Streamable HTTP）对外提供 completed 漏洞查询、PoC 执行与 Nuclei 批量扫描（
+            以 HTTP（Streamable HTTP）对外提供 completed 漏洞查询与 Nuclei 批量扫描（
             <code className="text-xs">run_nuclei</code>，单次最多 10 条模板），供 Cursor / Codex 等 Agent
-            使用。全文经 MCP 拉取，不暴露本机路径。
+            查库、筛命中后拉取报告与 PoC 参考。全文经 MCP 拉取，不暴露本机路径；不做指纹、不执行 PoC。
           </CardDescription>
         </CardHeader>
         <CardContent>

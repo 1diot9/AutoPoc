@@ -14,9 +14,9 @@ If `failure_reason.md` exists from a prior failed attempt, **read it** and addre
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when available):
 
 1. `search_vulns` with `component` / `vuln_type` / `q`.
-2. `get_vuln` / `get_artifact` for reference techniques.
-3. Treat historical artifacts as **reference only** — do not copy verbatim.
-4. You may run a historical PoC **only** against this job's `target_url` via `run_poc` if appropriate.
+2. Optionally `run_nuclei` on candidates against this job's `target_url` only.
+3. `get_vuln` / `get_artifact` for reference techniques.
+4. Treat historical artifacts as **reference only** — do not copy verbatim; adapt a new PoC.
 
 If the MCP is unavailable, rely on the user docs and careful black-box testing of the authorized target.
 
