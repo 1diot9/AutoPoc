@@ -211,7 +211,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 |------|------|
 | `search_vulns` | 检索（固定 completed；严重度默认 critical） |
 | `run_nuclei` | 启动后台扫描（立刻返回 `job_id`；单次最多 10 条漏洞） |
-| `get_nuclei_result` | 轮询扫描任务；完成一条 `results` 就多一条 |
+| `get_nuclei_result` | 轮询扫描任务；运行中仅 `status=running`，完成后才返回 `results` |
 | `get_poc_meta` | 可运行 `.py` 与精简 CLI（`flag` / `required` / `arg_type` / `help`） |
 | `run_poc` | 启动后台 PoC（立刻返回 `job_id`；args 为 CLI flag 键，如 `{"--url":"http://x","--check":true}`） |
 | `get_poc_result` | 轮询 PoC 任务；`status=running\|done\|failed`，完成后含 command/exit_code/stdout/stderr |

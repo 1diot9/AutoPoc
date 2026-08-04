@@ -43,7 +43,7 @@ a deliverable for the real environment. Do not invent fingerprints here.
 Workflow:
 1. search_vulns — candidates by component / q (status fixed to completed; severity defaults to critical)
 2. run_nuclei(vuln_ids, target) — starts background scan, returns job_id immediately
-3. get_nuclei_result(job_id) — poll; results only include vuln identity + hit (no raw nuclei dump)
+3. get_nuclei_result(job_id) — poll; while running returns only status=running; results only after done/failed (vuln identity + hit, no raw dump)
 4. get_poc_meta(vuln_id) — list runnable .py scripts and CLI flags (flag/required/arg_type/help)
 5. run_poc(vuln_id, args) — starts background PoC, returns job_id; args keys MUST be CLI flags
    (e.g. {"--url":"http://victim","--check":true}); only against authorized targets
@@ -289,7 +289,7 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             Field(description="run_nuclei 返回的 job_id"),
         ],
     ) -> str:
-        """查询异步 nuclei 任务。status=running|done|failed；results 仅含 vuln_id/identifier/title/hit 等摘要。"""
+        """查询异步 nuclei 任务。运行中仅返回 status=running；done|failed 时才含 results（vuln_id/identifier/title/hit）。"""
         try:
             return _json(vuln_kb.get_nuclei_result(job_id=job_id))
         except VulnKbError as exc:

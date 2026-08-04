@@ -69,7 +69,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 |------|-----------|------|
 | [`search_vulns`](#1-search_vulns) | 同步 | 检索 completed 条目 |
 | [`run_nuclei`](#2-run_nuclei) | 异步启动 | 后台 Nuclei 扫描 |
-| [`get_nuclei_result`](#3-get_nuclei_result) | 同步查询 | 轮询扫描进度与命中 |
+| [`get_nuclei_result`](#3-get_nuclei_result) | 同步查询 | 轮询；运行中仅 status，完成后返回命中 |
 | [`get_poc_meta`](#4-get_poc_meta) | 同步 | 可运行 `.py` 与 CLI flag |
 | [`run_poc`](#5-run_poc) | 异步启动 | 后台执行 PoC |
 | [`get_poc_result`](#6-get_poc_result) | 同步查询 | 轮询 PoC 结果 |
@@ -203,7 +203,8 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 ## 3. `get_nuclei_result`
 
 查询异步 Nuclei 任务。`status`：`running` | `done` | `failed`。  
-`results` **仅含**漏洞身份与是否命中（无原始 nuclei dump）。完成一条，`results` 就多一条。
+**未全部完成时只返回** `job_id` + `status=running`（不含 `results` / 进度字段），避免轮询反复输出增量结果。  
+`status=done|failed` 时才返回完整快照；`results` **仅含**漏洞身份与是否命中（无原始 nuclei dump）。
 
 ### 参数
 
@@ -219,25 +220,12 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 }
 ```
 
-### 示例输出（运行中，已完成 1/2）
+### 示例输出（运行中）
 
 ```json
 {
   "job_id": "a1b2c3d4e5f6789012345678abcdef01",
-  "status": "running",
-  "target": ["http://127.0.0.1:8090"],
-  "total": 2,
-  "completed": 1,
-  "hit_count": 1,
-  "results": [
-    {
-      "vuln_id": 365,
-      "identifier": "CVE-2024-21683",
-      "title": "Confluence Data Center & Server 认证 RCE",
-      "hit": true
-    }
-  ],
-  "error": null
+  "status": "running"
 }
 ```
 

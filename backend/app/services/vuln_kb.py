@@ -1109,7 +1109,7 @@ def run_nuclei(
     max_output_chars: int = DEFAULT_NUCLEI_OUTPUT_CHARS,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """启动异步 nuclei 扫描；立刻返回 job_id。逐条完成后可经 get_nuclei_result 增量读取。"""
+    """启动异步 nuclei 扫描；立刻返回 job_id。全部完成后经 get_nuclei_result 读取。"""
     own_session = db is None
     if own_session:
         db = SessionLocal()
@@ -1167,7 +1167,11 @@ def run_nuclei(
 
 
 def get_nuclei_result(*, job_id: str) -> dict[str, Any]:
-    """查询异步 nuclei 任务；results 仅含漏洞身份与是否命中。"""
+    """查询异步 nuclei 任务。
+
+    未全部完成时仅返回 status=running（无 results），避免轮询重复输出增量结果；
+    status=done|failed 时才返回完整 results（漏洞身份与是否命中）。
+    """
     jid = str(job_id or "").strip()
     if not jid:
         raise VulnKbError("job_id is required", code="bad_request")
@@ -1176,4 +1180,10 @@ def get_nuclei_result(*, job_id: str) -> dict[str, Any]:
         job = _nuclei_jobs.get(jid)
         if not job:
             raise VulnKbError("nuclei job not found or expired", code="not_found")
+        status = str(job.get("status") or "")
+        if status in ("pending", "running"):
+            return {
+                "job_id": job["job_id"],
+                "status": "running",
+            }
         return _nuclei_job_public(job)
