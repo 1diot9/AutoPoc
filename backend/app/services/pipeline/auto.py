@@ -188,6 +188,37 @@ class AutoMixin:
                     ):
                         primary_status = r.get("status")
                         break
+                # 停靶场后轻量回收悬空镜像（完整 unused/构建缓存交给定时与手动）
+                try:
+                    from ..image_cleaner import normalize_mode, run_cleanup
+                    from ...models import AppSettings
+
+                    row = db.query(AppSettings).first()
+                    mode = normalize_mode(
+                        getattr(row, "docker_image_prune_mode", None) if row else None
+                    )
+                    if mode != "off":
+                        prune = run_cleanup(
+                            mode="dangling",
+                            prune_build_cache=False,
+                            remove_stopped=False,
+                        )
+                        if prune.get("images_deleted"):
+                            self._auto_log(
+                                (
+                                    f"镜像清理：删除 {prune.get('images_deleted', 0)} 个悬空镜像"
+                                    f" · 释放 {prune.get('freed_mb', 0)} MB"
+                                ),
+                                job_id=job_id,
+                                vuln_id=vuln_id,
+                            )
+                except Exception as prune_exc:  # noqa: BLE001
+                    self._auto_log(
+                        f"镜像清理跳过：{prune_exc}",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                        level="WARNING",
+                    )
                 return {
                     "vuln_id": vuln_id,
                     "identifier": ident,

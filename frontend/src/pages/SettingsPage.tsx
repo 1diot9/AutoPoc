@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type BackupFile, type BackupStatus, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type DockerImagePruneResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,6 +7,13 @@ import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { StatusBadge } from '@/components/StatusBadge'
 import { cn } from '@/lib/utils'
 
@@ -16,6 +23,7 @@ const NAV_ITEMS = [
   { id: 'proxy', label: 'PoC 代理池' },
   { id: 'mcp', label: '漏洞库 MCP' },
   { id: 'log', label: '日志清理' },
+  { id: 'images', label: '镜像清理' },
   { id: 'migration', label: '跨机器迁移' },
 ] as const
 
@@ -651,6 +659,32 @@ export default function SettingsPage() {
         )}
       </div>
 
+      {/* ── 镜像清理 ──────────────────────────────────────────────── */}
+      <div id="section-images">
+        {settings && (
+          <ImageCleanCard
+            mode={settings.docker_image_prune_mode ?? 'unused'}
+            pruneBuildCache={settings.docker_image_prune_build_cache ?? true}
+            intervalHours={settings.docker_image_prune_interval_hours ?? 24}
+            removeStopped={settings.docker_image_prune_remove_stopped ?? false}
+            onModeChange={(v) => setSettings({ ...settings, docker_image_prune_mode: v })}
+            onBuildCacheChange={(v) =>
+              setSettings({ ...settings, docker_image_prune_build_cache: v })
+            }
+            onIntervalChange={(v) =>
+              setSettings({ ...settings, docker_image_prune_interval_hours: v })
+            }
+            onRemoveStoppedChange={(v) =>
+              setSettings({ ...settings, docker_image_prune_remove_stopped: v })
+            }
+            onSave={save}
+            saveBusy={busy}
+            saved={saved}
+            saveError={error}
+          />
+        )}
+      </div>
+
       {/* ── 跨机器迁移 ────────────────────────────────────────────── */}
       <div id="section-migration">
         <MigrationCard />
@@ -750,6 +784,234 @@ function LogCleanCard({
               {cleanResult.cutoff && (
                 <p className="text-xs text-muted-foreground">
                   截止时间：{new Date(cleanResult.cutoff).toLocaleString('zh-CN')}
+                </p>
+              )}
+            </div>
+          )}
+
+          {cleanResult?.skipped && (
+            <p className="text-sm text-muted-foreground">
+              已跳过：{cleanResult.reason}
+            </p>
+          )}
+
+          {cleanError && <p className="text-sm text-destructive">{cleanError}</p>}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+
+function ImageCleanCard({
+  mode,
+  pruneBuildCache,
+  intervalHours,
+  removeStopped: autoRemoveStopped,
+  onModeChange,
+  onBuildCacheChange,
+  onIntervalChange,
+  onRemoveStoppedChange,
+  onSave,
+  saveBusy,
+  saved,
+  saveError,
+}: {
+  mode: 'off' | 'dangling' | 'unused'
+  pruneBuildCache: boolean
+  intervalHours: number
+  removeStopped: boolean
+  onModeChange: (v: 'off' | 'dangling' | 'unused') => void
+  onBuildCacheChange: (v: boolean) => void
+  onIntervalChange: (v: number) => void
+  onRemoveStoppedChange: (v: boolean) => void
+  onSave: () => Promise<void>
+  saveBusy: boolean
+  saved: boolean
+  saveError: string | null
+}) {
+  const [cleaning, setCleaning] = useState(false)
+  const [cleanResult, setCleanResult] = useState<DockerImagePruneResult | null>(null)
+  const [cleanError, setCleanError] = useState<string | null>(null)
+  const [manualMode, setManualMode] = useState<'dangling' | 'unused'>('unused')
+  const [removeStopped, setRemoveStopped] = useState(true)
+  const [manualBuildCache, setManualBuildCache] = useState(true)
+
+  const handleClean = async () => {
+    setCleaning(true)
+    setCleanResult(null)
+    setCleanError(null)
+    try {
+      const result = await api.pruneDockerImages({
+        mode: manualMode,
+        prune_build_cache: manualBuildCache,
+        remove_stopped: removeStopped,
+      })
+      setCleanResult(result)
+    } catch (e) {
+      setCleanError(String(e))
+    } finally {
+      setCleaning(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">镜像清理</CardTitle>
+        <CardDescription>
+          定期回收 Docker 未使用镜像与构建缓存。靶场镜像体积大时建议用「全部未使用镜像」，
+          并视情况勾选删除已停止容器；仅清悬空镜像通常不够。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="grid gap-4 sm:grid-cols-2 max-w-xl">
+          <div className="space-y-1.5">
+            <Label htmlFor="image-prune-mode">自动清理模式</Label>
+            <Select
+              value={mode}
+              onValueChange={(value) => {
+                if (value == null) return
+                onModeChange(value as 'off' | 'dangling' | 'unused')
+              }}
+            >
+              <SelectTrigger id="image-prune-mode" className="w-full">
+                <SelectValue>
+                  {mode === 'off'
+                    ? '关闭'
+                    : mode === 'dangling'
+                      ? '仅悬空镜像'
+                      : '全部未使用镜像（推荐）'}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                <SelectItem value="off">关闭</SelectItem>
+                <SelectItem value="dangling">仅悬空镜像</SelectItem>
+                <SelectItem value="unused">全部未使用镜像（推荐）</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="image-prune-interval">清理周期（小时）</Label>
+            <Input
+              id="image-prune-interval"
+              type="number"
+              min={1}
+              max={720}
+              value={intervalHours}
+              onChange={(e) => onIntervalChange(Number(e.target.value))}
+              disabled={mode === 'off'}
+            />
+            <p className="text-xs text-muted-foreground">
+              1–720；保存后按新周期生效（默认 24）。设为关闭则不自动清理。
+            </p>
+          </div>
+        </div>
+
+        <p className="text-xs text-muted-foreground -mt-2">
+          「未使用」不会删除仍被容器（含已停止）引用的镜像；需要释放靶场镜像时请勾选下方删除已停容器。
+          自动模式结束后仍会额外轻量清理悬空镜像。
+        </p>
+
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <Checkbox
+              checked={pruneBuildCache}
+              onCheckedChange={(v) => onBuildCacheChange(v === true)}
+              disabled={mode === 'off'}
+            />
+            自动清理时一并清理构建缓存
+          </label>
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <Checkbox
+              checked={autoRemoveStopped}
+              onCheckedChange={(v) => onRemoveStoppedChange(v === true)}
+              disabled={mode === 'off'}
+            />
+            自动清理时先删除已停止的靶场容器（便于回收镜像；运行中不受影响）
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={() => void onSave()} disabled={saveBusy} size="sm">
+            {saveBusy ? '保存中…' : '保存设置'}
+          </Button>
+          {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+          {saveError && <span className="text-sm text-destructive">{saveError}</span>}
+        </div>
+
+        <Separator />
+
+        <div className="space-y-3">
+          <p className="text-sm font-medium">手动清理</p>
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="space-y-1">
+              <Label htmlFor="manual-image-mode" className="text-xs text-muted-foreground">
+                清理范围
+              </Label>
+              <Select
+                value={manualMode}
+                onValueChange={(value) => {
+                  if (value == null) return
+                  setManualMode(value as 'dangling' | 'unused')
+                }}
+              >
+                <SelectTrigger id="manual-image-mode" size="sm" className="w-48">
+                  <SelectValue>
+                    {manualMode === 'unused' ? '全部未使用镜像' : '仅悬空镜像'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                  <SelectItem value="dangling">仅悬空镜像</SelectItem>
+                  <SelectItem value="unused">全部未使用镜像</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <label className="flex items-center gap-2 text-sm cursor-pointer mt-5">
+              <Checkbox
+                checked={manualBuildCache}
+                onCheckedChange={(v) => setManualBuildCache(v === true)}
+              />
+              构建缓存
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer mt-5">
+              <Checkbox
+                checked={removeStopped}
+                onCheckedChange={(v) => setRemoveStopped(v === true)}
+              />
+              先删除已停止靶场容器
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            建议对当前约百 GB 级占用使用「全部未使用 + 删除已停容器 + 构建缓存」。
+          </p>
+          <Button
+            variant="outline"
+            onClick={() => void handleClean()}
+            disabled={cleaning}
+          >
+            {cleaning ? '清理中…' : '立即清理'}
+          </Button>
+
+          {cleanResult && !cleanResult.skipped && (
+            <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm space-y-1">
+              <p className="font-medium text-green-400">清理完成</p>
+              <p className="text-xs text-muted-foreground">
+                镜像：{cleanResult.images_deleted} 个 &nbsp;·&nbsp;
+                构建缓存条目：{cleanResult.build_cache_deleted} &nbsp;·&nbsp;
+                已停容器：{cleanResult.containers_removed} &nbsp;·&nbsp;
+                释放：{cleanResult.freed_mb} MB
+              </p>
+              {cleanResult.before && cleanResult.after && (
+                <p className="text-xs text-muted-foreground">
+                  镜像总量：{cleanResult.before.total_gb} GB → {cleanResult.after.total_gb} GB
+                  （{cleanResult.after.image_count} 个镜像，悬空 {cleanResult.after.dangling_count}）
+                </p>
+              )}
+              {cleanResult.errors.length > 0 && (
+                <p className="text-xs text-amber-400">
+                  部分错误：{cleanResult.errors.join('；')}
                 </p>
               )}
             </div>

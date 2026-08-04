@@ -32,7 +32,10 @@ def on_startup() -> None:
     _sync_kb_mcp_config()
     _sync_backup_scheduler()
     from .services.log_cleaner import start_background_cleaner
+    from .services.image_cleaner import start_background_cleaner as start_image_cleaner
+
     start_background_cleaner()
+    start_image_cleaner()
 
 
 @app.on_event("shutdown")
@@ -40,6 +43,7 @@ def on_shutdown() -> None:
     from .api.migration import backup_scheduler
     from .services.kb_mcp_manager import kb_mcp_manager
     from .services.log_cleaner import stop_background_cleaner
+    from .services.image_cleaner import stop_background_cleaner as stop_image_cleaner
 
     try:
         kb_mcp_manager.stop()
@@ -50,6 +54,7 @@ def on_shutdown() -> None:
     except Exception:  # noqa: BLE001
         pass
     stop_background_cleaner()
+    stop_image_cleaner()
 
 
 def _sync_backup_scheduler() -> None:

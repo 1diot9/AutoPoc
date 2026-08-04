@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { RefreshCw, Square } from 'lucide-react'
-import { api, type DockerContainer } from '../api'
+import { RefreshCw, Square, Trash2 } from 'lucide-react'
+import { api, type DockerContainer, type DockerImagePruneResult, type DockerImageUsage } from '../api'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -21,6 +21,8 @@ export default function ContainersPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [imageUsage, setImageUsage] = useState<DockerImageUsage | null>(null)
+  const [pruneResult, setPruneResult] = useState<DockerImagePruneResult | null>(null)
 
   const refresh = async () => {
     const list = await api.listContainers(runningOnly)
@@ -31,9 +33,20 @@ export default function ContainersPage() {
     })
   }
 
+  const refreshUsage = async () => {
+    try {
+      setImageUsage(await api.getDockerImageUsage())
+    } catch {
+      setImageUsage(null)
+    }
+  }
+
   useEffect(() => {
     refresh().catch((e) => setError(String(e)))
-    const t = setInterval(() => refresh().catch(() => undefined), 5000)
+    refreshUsage().catch(() => undefined)
+    const t = setInterval(() => {
+      refresh().catch(() => undefined)
+    }, 5000)
     return () => clearInterval(t)
   }, [runningOnly])
 
@@ -118,6 +131,33 @@ export default function ContainersPage() {
     }
   }
 
+  const pruneImages = async () => {
+    if (
+      !window.confirm(
+        '清理未使用镜像、构建缓存，并删除已停止的靶场容器？\n运行中的容器不受影响；更细粒度选项请到「设置 → 镜像清理」。',
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    setError(null)
+    setPruneResult(null)
+    try {
+      const result = await api.pruneDockerImages({
+        mode: 'unused',
+        prune_build_cache: true,
+        remove_stopped: true,
+      })
+      setPruneResult(result)
+      await refreshUsage()
+      await refresh()
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -126,6 +166,9 @@ export default function ContainersPage() {
           <p className="text-sm text-muted-foreground mt-1">
             本项目靶场容器（label <code className="text-xs">autopoc=1</code>）
             {runningOnly ? ` · 运行中 ${runningCount}` : ` · 共 ${containers.length}，运行中 ${runningCount}`}
+            {imageUsage
+              ? ` · 镜像 ${imageUsage.image_count} 个 / ${imageUsage.total_gb} GB（悬空 ${imageUsage.dangling_count}）`
+              : ''}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -147,13 +190,28 @@ export default function ContainersPage() {
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => refresh().catch((e) => setError(String(e)))}
+            onClick={() => {
+              refresh().catch((e) => setError(String(e)))
+              refreshUsage().catch(() => undefined)
+            }}
           >
             <RefreshCw className="size-3.5" />
             刷新
           </Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void pruneImages()}>
+            <Trash2 className="size-3.5" />
+            清理镜像
+          </Button>
         </div>
       </div>
+
+      {pruneResult && !pruneResult.skipped && (
+        <p className="text-sm text-green-400">
+          镜像清理完成：删除 {pruneResult.images_deleted} 个镜像 · 构建缓存{' '}
+          {pruneResult.build_cache_deleted} · 释放 {pruneResult.freed_mb} MB
+          {pruneResult.errors.length > 0 ? `（部分错误：${pruneResult.errors.join('；')}）` : ''}
+        </p>
+      )}
 
       <Card>
         <CardHeader>

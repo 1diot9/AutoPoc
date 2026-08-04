@@ -177,6 +177,11 @@ class AppSettings(Base):
     poc_proxy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # 日志保留天数（0 = 不自动清理）
     log_retention_days: Mapped[int] = mapped_column(Integer, default=0)
+    # Docker 镜像自动清理：off | dangling | unused
+    docker_image_prune_mode: Mapped[str] = mapped_column(String(32), default="unused")
+    docker_image_prune_build_cache: Mapped[bool] = mapped_column(Boolean, default=True)
+    docker_image_prune_interval_hours: Mapped[int] = mapped_column(Integer, default=24)
+    docker_image_prune_remove_stopped: Mapped[bool] = mapped_column(Boolean, default=False)
     # 定时备份
     backup_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     backup_interval_hours: Mapped[int] = mapped_column(Integer, default=24)
@@ -334,6 +339,34 @@ def _migrate_app_settings() -> None:
         if "log_retention_days" not in names:
             conn.execute(
                 text("ALTER TABLE app_settings ADD COLUMN log_retention_days INTEGER DEFAULT 0")
+            )
+        if "docker_image_prune_mode" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_image_prune_mode "
+                    "VARCHAR(32) DEFAULT 'unused'"
+                )
+            )
+        if "docker_image_prune_build_cache" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_image_prune_build_cache "
+                    "BOOLEAN DEFAULT 1"
+                )
+            )
+        if "docker_image_prune_interval_hours" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_image_prune_interval_hours "
+                    "INTEGER DEFAULT 24"
+                )
+            )
+        if "docker_image_prune_remove_stopped" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_image_prune_remove_stopped "
+                    "BOOLEAN DEFAULT 0"
+                )
             )
         if "backup_enabled" not in names:
             conn.execute(

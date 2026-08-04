@@ -6,11 +6,15 @@ from ..models import DockerEnv, Vulnerability, get_db
 from ..schemas import (
     DockerContainerOut,
     DockerEnvOut,
+    DockerImagePruneRequest,
+    DockerImagePruneResult,
+    DockerImageUsageOut,
     DockerStopBatchOut,
     DockerStopItemOut,
     DockerStopRequest,
 )
 from ..services.docker_service import build_target_url, docker_service
+from ..services.image_cleaner import normalize_mode, run_cleanup
 
 router = APIRouter(prefix="/api/docker", tags=["docker"])
 
@@ -140,6 +144,39 @@ def stop_container_by_id(container_id: str, db: Session = Depends(get_db)):
         raise HTTPException(500, str(exc)) from exc
     _sync_env_statuses(db, [container_id])
     return DockerStopItemOut(id=container_id, status=status)
+
+
+@router.get("/images/usage", response_model=DockerImageUsageOut)
+def images_usage():
+    if not docker_service.ping():
+        raise HTTPException(503, "docker unavailable")
+    try:
+        return DockerImageUsageOut.model_validate(docker_service.image_disk_usage())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"docker error: {exc}") from exc
+
+
+@router.post("/images/prune", response_model=DockerImagePruneResult)
+def prune_images(body: DockerImagePruneRequest | None = None):
+    """手动清理 Docker 镜像 / 构建缓存。
+
+    默认只清悬空镜像；``unused`` 可清全部未引用镜像。
+    ``remove_stopped=true`` 时先删已停止的 autopoc 容器，便于回收对应镜像。
+    """
+    body = body or DockerImagePruneRequest()
+    raw = (body.mode or "unused").strip().lower()
+    if raw not in ("dangling", "unused", "off", ""):
+        raise HTTPException(400, "mode 须为 dangling 或 unused")
+    mode = normalize_mode(raw)
+    if mode == "off":
+        # 手动接口不允许传 off：视为 unused
+        mode = "unused"
+    result = run_cleanup(
+        mode=mode,
+        prune_build_cache=bool(body.prune_build_cache),
+        remove_stopped=bool(body.remove_stopped),
+    )
+    return DockerImagePruneResult.model_validate(result)
 
 
 @router.get("/vulns/{vuln_id}", response_model=DockerEnvOut)

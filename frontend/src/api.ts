@@ -205,6 +205,10 @@ export type AppSettings = {
   kb_mcp_token: string
   poc_proxy_enabled: boolean
   log_retention_days: number
+  docker_image_prune_mode: 'off' | 'dangling' | 'unused'
+  docker_image_prune_build_cache: boolean
+  docker_image_prune_interval_hours: number
+  docker_image_prune_remove_stopped: boolean
   backup_enabled: boolean
   backup_interval_hours: number
   backup_keep: number
@@ -241,6 +245,28 @@ export type LogCleanResult = {
   cutoff: string | null
   skipped: boolean
   reason: string | null
+}
+
+export type DockerImageUsage = {
+  image_count: number
+  dangling_count: number
+  total_bytes: number
+  total_mb: number
+  total_gb: number
+}
+
+export type DockerImagePruneResult = {
+  mode: string
+  skipped: boolean
+  reason: string | null
+  images_deleted: number
+  containers_removed: number
+  build_cache_deleted: number
+  freed_bytes: number
+  freed_mb: number
+  before: DockerImageUsage | null
+  after: DockerImageUsage | null
+  errors: string[]
 }
 
 export type PocProxy = {
@@ -569,6 +595,16 @@ export const api = {
     request<DockerStopBatch>('/api/docker/containers/stop', {
       method: 'POST',
       body: JSON.stringify({ ids }),
+    }),
+  getDockerImageUsage: () => request<DockerImageUsage>('/api/docker/images/usage'),
+  pruneDockerImages: (body?: {
+    mode?: 'dangling' | 'unused'
+    prune_build_cache?: boolean
+    remove_stopped?: boolean
+  }) =>
+    request<DockerImagePruneResult>('/api/docker/images/prune', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
     }),
   stats: () => request<HostStats>('/api/system/stats'),
   getSettings: () => request<AppSettings>('/api/system/settings'),

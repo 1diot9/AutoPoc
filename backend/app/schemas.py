@@ -211,6 +211,10 @@ class SettingsOut(BaseModel):
     kb_mcp_token: str = ""
     poc_proxy_enabled: bool = False
     log_retention_days: int = 0
+    docker_image_prune_mode: str = "unused"
+    docker_image_prune_build_cache: bool = True
+    docker_image_prune_interval_hours: int = 24
+    docker_image_prune_remove_stopped: bool = False
     backup_enabled: bool = False
     backup_interval_hours: int = 24
     backup_keep: int = 7
@@ -233,6 +237,10 @@ class SettingsUpdate(BaseModel):
     kb_mcp_token: str | None = None
     poc_proxy_enabled: bool | None = None
     log_retention_days: int | None = None
+    docker_image_prune_mode: str | None = None
+    docker_image_prune_build_cache: bool | None = None
+    docker_image_prune_interval_hours: int | None = None
+    docker_image_prune_remove_stopped: bool | None = None
     backup_enabled: bool | None = None
     backup_interval_hours: int | None = None
     backup_keep: int | None = None
@@ -307,6 +315,42 @@ class LogCleanResult(BaseModel):
     cutoff: str | None = None
     skipped: bool = False
     reason: str | None = None
+
+
+class DockerImageUsageOut(BaseModel):
+    image_count: int = 0
+    dangling_count: int = 0
+    total_bytes: int = 0
+    total_mb: float = 0.0
+    total_gb: float = 0.0
+
+
+class DockerImagePruneRequest(BaseModel):
+    """手动清理镜像。
+
+    mode：
+      - dangling：仅悬空镜像
+      - unused：所有未被容器引用的镜像
+    remove_stopped：先删除已停止的 autopoc 容器，便于 unused 回收其镜像
+    """
+
+    mode: str = "unused"
+    prune_build_cache: bool = True
+    remove_stopped: bool = False
+
+
+class DockerImagePruneResult(BaseModel):
+    mode: str = "dangling"
+    skipped: bool = False
+    reason: str | None = None
+    images_deleted: int = 0
+    containers_removed: int = 0
+    build_cache_deleted: int = 0
+    freed_bytes: int = 0
+    freed_mb: float = 0.0
+    before: DockerImageUsageOut | None = None
+    after: DockerImageUsageOut | None = None
+    errors: list[str] = []
 
 
 class HostStatsOut(BaseModel):

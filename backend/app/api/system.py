@@ -80,6 +80,20 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         n = int(data["poc_observer_cooldown_turns"])
         if n < 0 or n > 20:
             raise HTTPException(400, "poc_observer_cooldown_turns 必须在 0–20")
+    if "docker_image_prune_mode" in data and data["docker_image_prune_mode"] is not None:
+        from ..services.image_cleaner import normalize_mode
+
+        raw = str(data["docker_image_prune_mode"]).strip().lower()
+        if raw not in ("off", "dangling", "unused"):
+            raise HTTPException(400, "docker_image_prune_mode 须为 off / dangling / unused")
+        data["docker_image_prune_mode"] = normalize_mode(raw)
+    if "docker_image_prune_interval_hours" in data and data["docker_image_prune_interval_hours"] is not None:
+        from ..services.image_cleaner import clamp_interval_hours
+
+        hours = int(data["docker_image_prune_interval_hours"])
+        if hours < 1 or hours > 720:
+            raise HTTPException(400, "docker_image_prune_interval_hours 必须在 1–720")
+        data["docker_image_prune_interval_hours"] = clamp_interval_hours(hours)
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()

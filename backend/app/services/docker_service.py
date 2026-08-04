@@ -329,6 +329,76 @@ class DockerService:
         image, _logs = self.client.images.build(path=path, tag=tag, rm=True)
         return tag if image.tags else image.id
 
+    def prune_images(self, *, dangling_only: bool = True) -> dict[str, Any]:
+        """清理未使用镜像。
+
+        dangling_only=True  → 仅悬空镜像（``<none>:<none>``）
+        dangling_only=False → 所有未被任何容器引用的镜像（含带 tag）
+        """
+        result = self.client.images.prune(filters={"dangling": dangling_only})
+        deleted = result.get("ImagesDeleted") or []
+        reclaimed = int(result.get("SpaceReclaimed") or 0)
+        return {
+            "deleted_count": len(deleted),
+            "deleted": deleted,
+            "space_reclaimed": reclaimed,
+        }
+
+    def prune_build_cache(self) -> dict[str, Any]:
+        """清理 Docker 构建缓存（builder cache）。"""
+        result = self.client.api.prune_builds()
+        caches = result.get("CachesDeleted") or []
+        reclaimed = int(result.get("SpaceReclaimed") or 0)
+        return {
+            "deleted_count": len(caches),
+            "space_reclaimed": reclaimed,
+        }
+
+    def remove_stopped_autopoc_containers(self) -> dict[str, Any]:
+        """强制删除已停止的 autopoc 容器，便于后续回收其镜像。
+
+        仅处理非 running 状态且带 ``autopoc=1`` 的容器。
+        """
+        removed: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+        for c in self.client.containers.list(all=True, filters={"label": "autopoc=1"}):
+            if c.status == "running":
+                continue
+            try:
+                name = c.name or c.short_id
+                cid = c.id
+                c.remove(force=True)
+                removed.append({"id": cid, "name": name})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(
+                    {
+                        "id": getattr(c, "id", "") or "",
+                        "name": getattr(c, "name", "") or "",
+                        "error": str(exc),
+                    }
+                )
+        return {"removed_count": len(removed), "removed": removed, "errors": errors}
+
+    def image_disk_usage(self) -> dict[str, Any]:
+        """汇总本机 Docker 镜像占用（供清理前后对照）。"""
+        images = self.client.images.list(all=True)
+        total_bytes = 0
+        dangling = 0
+        for img in images:
+            # VirtualSize 在新版可能缺失，回退 Size
+            attrs = img.attrs or {}
+            size = int(attrs.get("Size") or 0)
+            total_bytes += size
+            if not img.tags:
+                dangling += 1
+        return {
+            "image_count": len(images),
+            "dangling_count": dangling,
+            "total_bytes": total_bytes,
+            "total_mb": round(total_bytes / (1024 * 1024), 2),
+            "total_gb": round(total_bytes / (1024**3), 2),
+        }
+
     def exec_create_interactive(self, container_id: str, cmd: list[str] | None = None):
         api = self.client.api
         c = self.client.containers.get(container_id)
