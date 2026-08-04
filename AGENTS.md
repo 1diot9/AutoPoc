@@ -66,7 +66,7 @@ AutoPoc/
 - **容器命名**（强制）：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`（如 `-mysql` / `-postgres`）；`slug` 优先为小写 CVE（`cve-2024-42681`），否则为 identifier 规范化结果。docker 阶段会把约定写入 `vuln.json` → `naming`。
 - PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；交付物仍是通用 Python PoC。
 - **Java 宿主工具**（`tools/java/`）：JNDI / LDAP 回连等复现优先用仓库内工具（如 `JNDIInject-*.jar`），勿临时下载同类工具；提示词见 `poc.md` / `poc_resume_*.md`，流水线会注入该目录绝对路径。
-- **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；`search_vulns` → `run_nuclei`（筛命中；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_vuln` / `list_artifact_files` → `get_artifact`（读报告与 PoC，自行适配；**无** `run_poc`）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
+- **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；`search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；完成一条 results 就多一条；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
 
 ### 漏洞目录布局
 

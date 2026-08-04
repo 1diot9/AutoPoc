@@ -34,20 +34,25 @@ from ..services import vuln_kb
 from ..services.vuln_kb import VulnKbError
 
 INSTRUCTIONS = """\
-AutoPoc vulnerability knowledge base (completed artifacts by default).
+AutoPoc vulnerability knowledge base (completed artifacts only).
 
 Role: after the target type/component is already known (fingerprinting is NOT this MCP),
 look up related vulns, filter with nuclei templates, then read reports/PoCs to adapt
 a deliverable for the real environment. Do not invent fingerprints here.
 
 Workflow:
-1. search_vulns — candidates by component / vuln_type / CVE / q
-2. run_nuclei(vuln_ids, target) — which templates hit (max 10 rules per call)
-3. get_vuln / list_artifact_files / get_artifact — read hit entries' report & PoC
-4. Write an adapted PoC yourself; do not copy historical artifacts verbatim
+1. search_vulns — candidates by component / q (status fixed to completed; severity defaults to critical)
+2. run_nuclei(vuln_ids, target) — starts background scan, returns job_id immediately
+3. get_nuclei_result(job_id) — poll; results only include vuln identity + hit (no raw nuclei dump)
+4. get_poc_meta(vuln_id) — list runnable .py scripts and CLI flags (flag/required/arg_type/help)
+5. run_poc(vuln_id, args) — starts background PoC, returns job_id; args keys MUST be CLI flags
+   (e.g. {"--url":"http://victim","--check":true}); only against authorized targets
+6. get_poc_result(job_id) — poll; status=running|done|failed; then read command/exit_code/stdout/stderr
+7. get_vuln / get_artifact — read hit entries' report & PoC when adapting a deliverable
+8. Write an adapted PoC yourself; do not copy historical artifacts verbatim
 
 Never rely on host filesystem paths. Always fetch content via get_artifact.
-Only run nuclei against targets you are authorized to test.
+Only run nuclei / run_poc against targets you are authorized to test.
 """
 
 
@@ -81,41 +86,27 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             str | None,
             Field(description="受影响组件标签，如 activemq、lodash、jetty（模糊匹配）"),
         ] = None,
-        vuln_type: Annotated[
-            str | None,
-            Field(
-                description="漏洞类型精确匹配，如 rce、sqli、ssrf、deserialization、path_traversal",
-            ),
-        ] = None,
         severity: Annotated[
             str | None,
-            Field(description="严重度，如 critical、high、medium、low（不区分大小写）"),
-        ] = None,
-        identifier: Annotated[
-            str | None,
-            Field(description="CVE 或其它编号，如 CVE-2021-44228（模糊匹配）"),
-        ] = None,
-        status: Annotated[
-            str,
             Field(
-                description="状态过滤；默认 completed。传 any 可查全部状态",
+                description=(
+                    "严重度过滤，逗号分隔，如 critical,high 或 medium,low"
+                    "（不区分大小写）；默认 critical"
+                ),
             ),
-        ] = "completed",
+        ] = "critical",
         limit: Annotated[
             int,
             Field(description="返回条数上限，默认 10，最大 50", ge=1, le=50),
         ] = 10,
     ) -> str:
-        """检索漏洞库条目，默认仅 completed。返回短摘要与产物布尔位。"""
+        """检索漏洞库条目；固定 completed，严重度默认 critical。返回短摘要。"""
         try:
             return _json(
                 vuln_kb.search_vulns(
                     q=q,
                     component=component,
-                    vuln_type=vuln_type,
                     severity=severity,
-                    identifier=identifier,
-                    status=status,
                     limit=limit,
                 )
             )
@@ -125,51 +116,13 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
     @mcp.tool()
     def get_vuln(
         vuln_id: Annotated[
-            int | None,
-            Field(description="漏洞库内部数字 ID（优先于 identifier）"),
-        ] = None,
-        identifier: Annotated[
-            str | None,
-            Field(description="CVE 等编号；未传 vuln_id 时按此查找（取最新一条）"),
-        ] = None,
-        include_files: Annotated[
-            bool,
-            Field(
-                description="是否附带各产物相对路径文件清单（path/size/sha256），默认 true",
-            ),
-        ] = True,
-    ) -> str:
-        """获取单条漏洞元数据与相对路径产物清单（不含绝对路径）。须提供 vuln_id 或 identifier。"""
-        try:
-            return _json(
-                vuln_kb.get_vuln(
-                    vuln_id=vuln_id,
-                    identifier=identifier,
-                    include_files=include_files,
-                )
-            )
-        except VulnKbError as exc:
-            return _err(exc)
-
-    @mcp.tool()
-    def list_artifact_files(
-        vuln_id: Annotated[
             int,
-            Field(description="漏洞库内部数字 ID"),
-        ],
-        kind: Annotated[
-            str,
-            Field(description="产物类型：report | poc | nuclei | exp"),
+            Field(description="漏洞库内部数字 ID（来自 search_vulns）"),
         ],
     ) -> str:
-        """列出指定漏洞某类产物下的相对文件路径（不含绝对路径）。"""
+        """获取单条漏洞元数据与相对路径产物清单（不含绝对路径）。"""
         try:
-            return _json(
-                vuln_kb.list_artifact_files(
-                    vuln_id=vuln_id,
-                    kind=kind,  # type: ignore[arg-type]
-                )
-            )
+            return _json(vuln_kb.get_vuln(vuln_id=vuln_id))
         except VulnKbError as exc:
             return _err(exc)
 
@@ -179,16 +132,15 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             int,
             Field(description="漏洞库内部数字 ID"),
         ],
-        kind: Annotated[
-            str,
-            Field(description="产物类型：report | poc | nuclei | exp"),
-        ],
         path: Annotated[
-            str | None,
+            str,
             Field(
-                description="相对路径，如 exploit.py、report.md；多文件时必填（先 list_artifact_files / get_vuln）",
+                description=(
+                    "相对路径（必填），如 report.md、cve_2025_7788.py；"
+                    "先 get_vuln 看 files；跨 report/poc/nuclei/exp 唯一匹配"
+                ),
             ),
-        ] = None,
+        ],
         offset: Annotated[
             int,
             Field(description="字符偏移，用于分页续读；取上次返回的 next_offset", ge=0),
@@ -207,18 +159,81 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             ),
         ] = False,
     ) -> str:
-        """读取产物文本。若 truncated=true，用 offset=next_offset 继续拉取全文。禁止依赖本机绝对路径。"""
+        """按 path 读取产物文本（自动判定 kind）。若 truncated=true，用 offset=next_offset 续读。"""
         try:
             return _json(
                 vuln_kb.get_artifact(
                     vuln_id=vuln_id,
-                    kind=kind,  # type: ignore[arg-type]
                     path=path,
                     offset=offset,
                     max_chars=max_chars,
                     full=full,
                 )
             )
+        except VulnKbError as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def get_poc_meta(
+        vuln_id: Annotated[
+            int,
+            Field(description="漏洞库内部数字 ID（来自 search_vulns / nuclei hit）"),
+        ],
+    ) -> str:
+        """列出可运行的 Python PoC 及精简 CLI 参数（flag/required/arg_type/help）。"""
+        try:
+            return _json(vuln_kb.get_poc_meta_mcp(vuln_id=vuln_id))
+        except VulnKbError as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def run_poc(
+        vuln_id: Annotated[
+            int,
+            Field(description="漏洞库内部数字 ID"),
+        ],
+        args: Annotated[
+            dict[str, Any],
+            Field(
+                description=(
+                    "CLI flag 键值对象，键须以 - 开头且与 get_poc_meta 的 flag 一致；"
+                    '如 {"--url":"http://victim:8080","--check":true}；'
+                    "bool true 表示只传 flag；仅对已授权目标使用"
+                ),
+            ),
+        ],
+        script: Annotated[
+            str | None,
+            Field(description="相对 poc/ 的 .py 路径；省略则服务端选默认脚本"),
+        ] = None,
+        timeout: Annotated[
+            int | None,
+            Field(description="超时秒数，默认取服务配置，范围 1–600", ge=1, le=600),
+        ] = None,
+    ) -> str:
+        """启动后台 PoC，立刻返回 job_id。用 get_poc_result 轮询；会在本机真实发起网络请求。"""
+        try:
+            return _json(
+                vuln_kb.run_poc_mcp(
+                    vuln_id=vuln_id,
+                    args=args,
+                    script=script,
+                    timeout=timeout,
+                )
+            )
+        except VulnKbError as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def get_poc_result(
+        job_id: Annotated[
+            str,
+            Field(description="run_poc 返回的 job_id"),
+        ],
+    ) -> str:
+        """查询异步 PoC 任务。status=running|done|failed；完成后含 command/exit_code/stdout/stderr。"""
+        try:
+            return _json(vuln_kb.get_poc_result(job_id=job_id))
         except VulnKbError as exc:
             return _err(exc)
 
@@ -253,16 +268,8 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
                 le=3600,
             ),
         ] = None,
-        max_output_chars: Annotated[
-            int,
-            Field(
-                description="每条结果 output 最多返回字符数，默认 50000",
-                ge=1000,
-                le=200000,
-            ),
-        ] = 50000,
     ) -> str:
-        """用库内 nuclei 模板批量扫描目标。单次最多 10 条模板规则；返回 hit_count 与每条结果。"""
+        """启动后台 nuclei 扫描，立刻返回 job_id。用 get_nuclei_result 轮询。"""
         try:
             return _json(
                 vuln_kb.run_nuclei(
@@ -270,9 +277,21 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
                     target=target,
                     extra_flags=extra_flags,
                     timeout=timeout,
-                    max_output_chars=max_output_chars,
                 )
             )
+        except VulnKbError as exc:
+            return _err(exc)
+
+    @mcp.tool()
+    def get_nuclei_result(
+        job_id: Annotated[
+            str,
+            Field(description="run_nuclei 返回的 job_id"),
+        ],
+    ) -> str:
+        """查询异步 nuclei 任务。status=running|done|failed；results 仅含 vuln_id/identifier/title/hit 等摘要。"""
+        try:
+            return _json(vuln_kb.get_nuclei_result(job_id=job_id))
         except VulnKbError as exc:
             return _err(exc)
 

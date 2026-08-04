@@ -1,9 +1,16 @@
-"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）；网页一键复现可调 run_poc。"""
+"""Agent 漏洞知识库：查询 completed 漏洞元数据与产物（相对路径，无本机绝对路径）。
+
+网页一键复现：get_poc_meta / run_poc（argparse dest 名）。
+MCP：get_poc_meta_mcp / run_poc_mcp / get_poc_result（CLI flag 键，异步 job + 轮询）。
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
+import threading
+import time
+import uuid
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -22,13 +29,21 @@ DEFAULT_MAX_CHARS = 30_000
 HARD_CHUNK_MAX = 100_000
 DEFAULT_SEARCH_LIMIT = 10
 MAX_SEARCH_LIMIT = 50
+DEFAULT_SEARCH_SEVERITIES = ("critical",)
 DEFAULT_POC_OUTPUT_CHARS = 50_000
 HARD_POC_OUTPUT_MAX = 200_000
 DEFAULT_NUCLEI_OUTPUT_CHARS = 50_000
 HARD_NUCLEI_OUTPUT_MAX = 200_000
 MAX_NUCLEI_RULES = 10
 DEFAULT_NUCLEI_TIMEOUT = 300
+NUCLEI_JOB_TTL_S = 3600
+POC_JOB_TTL_S = 3600
 _POC_SCRIPT_PREFERENCE = ("exploit.py", "poc.py", "detect.py", "main.py")
+
+_nuclei_jobs_lock = threading.Lock()
+_nuclei_jobs: dict[str, dict[str, Any]] = {}
+_poc_jobs_lock = threading.Lock()
+_poc_jobs: dict[str, dict[str, Any]] = {}
 
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
 _POC_SKIP_NAMES = frozenset({"result.json", "env.json", "vuln.json", "failure_reason.md"})
@@ -76,15 +91,6 @@ class VulnKbError(Exception):
 class ArtifactFileInfo:
     path: str
     size: int
-    sha256: str | None = None
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _is_under(root: Path, candidate: Path) -> bool:
@@ -168,11 +174,7 @@ def _list_files_on_disk(art: Artifact, kind: ArtifactKind) -> list[ArtifactFileI
             size = p.stat().st_size
         except OSError:
             continue
-        try:
-            digest = _sha256_file(p)
-        except OSError:
-            digest = None
-        out.append(ArtifactFileInfo(path=rel, size=size, sha256=digest))
+        out.append(ArtifactFileInfo(path=rel, size=size))
     return out
 
 
@@ -218,52 +220,87 @@ def _resolve_file(art: Artifact, kind: ArtifactKind, rel_path: str | None) -> tu
     return rel_norm, target
 
 
+def _resolve_file_across_kinds(
+    art: Artifact, rel_path: str
+) -> tuple[str, ArtifactKind, Path]:
+    """按相对 path 在 report/poc/nuclei/exp 中唯一匹配；0 命中 not_found，多命中 ambiguous。"""
+    if not rel_path or not str(rel_path).strip():
+        raise VulnKbError("path is required", code="bad_request")
+    rel_norm = rel_path.replace("\\", "/").lstrip("/")
+    if not rel_norm or ".." in Path(rel_norm).parts:
+        raise VulnKbError("path traversal rejected", code="bad_path")
+
+    hits: list[tuple[ArtifactKind, str, Path]] = []
+    available: list[str] = []
+    for kind in ("report", "poc", "nuclei", "exp"):
+        listed = _list_files_on_disk(art, kind)  # type: ignore[arg-type]
+        for info in listed:
+            available.append(f"{kind}:{info.path}")
+            if info.path == rel_norm:
+                rel, target = _resolve_file(art, kind, info.path)  # type: ignore[arg-type]
+                hits.append((kind, rel, target))  # type: ignore[misc]
+
+    if not hits:
+        hint = ", ".join(available[:30]) if available else "(none)"
+        raise VulnKbError(
+            f"file not found: {rel_norm}. available: {hint}",
+            code="not_found",
+        )
+    if len(hits) > 1:
+        kinds = ", ".join(sorted({h[0] for h in hits}))
+        raise VulnKbError(
+            f"path {rel_norm!r} matches multiple kinds ({kinds}); "
+            "rename/disambiguate or pick a unique relative path",
+            code="ambiguous",
+        )
+    kind, rel, target = hits[0]
+    return rel, kind, target
+
+
 def _vuln_hit(row: Vulnerability) -> dict[str, Any]:
-    art = row.artifact
     return {
         "id": row.id,
         "identifier": row.identifier,
         "title": row.title,
+        "summary": row.summary,
         "component": row.component,
         "vuln_type": row.vuln_type,
         "severity": row.severity,
-        "status": row.status,
-        "has_report": _has_artifact(art, "report"),
-        "has_poc": _has_artifact(art, "poc"),
-        "has_nuclei": _has_artifact(art, "nuclei"),
-        "has_exp": _has_artifact(art, "exp"),
     }
+
+
+def _parse_severities(severity: str | None) -> list[str]:
+    """解析严重度过滤；空值默认 critical。支持逗号或 + 分隔。"""
+    if severity is None or not str(severity).strip():
+        return list(DEFAULT_SEARCH_SEVERITIES)
+    parts = [p.strip().lower() for p in str(severity).replace("+", ",").split(",")]
+    return [p for p in parts if p] or list(DEFAULT_SEARCH_SEVERITIES)
 
 
 def search_vulns(
     *,
     q: str | None = None,
     component: str | None = None,
-    vuln_type: str | None = None,
-    severity: str | None = None,
-    identifier: str | None = None,
-    status: str = "completed",
+    severity: str | None = "critical",
     limit: int = DEFAULT_SEARCH_LIMIT,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """检索漏洞；默认仅 completed。"""
+    """检索漏洞；固定 status=completed；严重度默认 critical。"""
     own_session = db is None
     if own_session:
         db = SessionLocal()
     assert db is not None
     try:
         limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
-        query = db.query(Vulnerability).options(joinedload(Vulnerability.artifact))
-        if status and status.lower() != "any":
-            query = query.filter(Vulnerability.status == status)
+        severities = _parse_severities(severity)
+        query = db.query(Vulnerability)
+        query = query.filter(Vulnerability.status == "completed")
         if component:
             query = query.filter(Vulnerability.component.ilike(f"%{component.strip()}%"))
-        if vuln_type:
-            query = query.filter(Vulnerability.vuln_type == vuln_type.strip().lower())
-        if severity:
-            query = query.filter(Vulnerability.severity.ilike(severity.strip()))
-        if identifier:
-            query = query.filter(Vulnerability.identifier.ilike(f"%{identifier.strip()}%"))
+        if severities:
+            query = query.filter(
+                or_(*[Vulnerability.severity.ilike(s) for s in severities])
+            )
         if q and q.strip():
             term = f"%{q.strip()}%"
             query = query.filter(
@@ -275,7 +312,13 @@ def search_vulns(
                 )
             )
         rows = query.order_by(Vulnerability.id.desc()).limit(limit).all()
-        return {"count": len(rows), "limit": limit, "status_filter": status, "items": [_vuln_hit(r) for r in rows]}
+        return {
+            "count": len(rows),
+            "limit": limit,
+            "status_filter": "completed",
+            "severity_filter": severities,
+            "items": [_vuln_hit(r) for r in rows],
+        }
     finally:
         if own_session:
             db.close()
@@ -283,42 +326,32 @@ def search_vulns(
 
 def get_vuln(
     *,
-    vuln_id: int | None = None,
-    identifier: str | None = None,
-    include_files: bool = True,
+    vuln_id: int,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """按 id 或 identifier 取详情与相对文件清单。"""
-    if vuln_id is None and not identifier:
-        raise VulnKbError("provide vuln_id or identifier", code="bad_request")
-
+    """按 id 取详情与相对文件清单。"""
     own_session = db is None
     if own_session:
         db = SessionLocal()
     assert db is not None
     try:
-        query = db.query(Vulnerability).options(joinedload(Vulnerability.artifact))
-        row: Vulnerability | None = None
-        if vuln_id is not None:
-            row = query.filter(Vulnerability.id == int(vuln_id)).first()
-        if row is None and identifier:
-            row = (
-                query.filter(Vulnerability.identifier.ilike(identifier.strip()))
-                .order_by(Vulnerability.id.desc())
-                .first()
-            )
+        row = (
+            db.query(Vulnerability)
+            .options(joinedload(Vulnerability.artifact))
+            .filter(Vulnerability.id == int(vuln_id))
+            .first()
+        )
         if not row:
             raise VulnKbError("vulnerability not found", code="not_found")
 
         art = row.artifact
         files: dict[str, list[dict[str, Any]]] = {}
-        if include_files and art:
-            for kind in ("report", "poc", "nuclei", "exp"):
+        if art:
+            for kind in ("report", "poc"):
                 files[kind] = [asdict(f) for f in _list_files_on_disk(art, kind)]  # type: ignore[arg-type]
 
         return {
             "id": row.id,
-            "job_id": row.job_id,
             "identifier": row.identifier,
             "title": row.title,
             "summary": row.summary,
@@ -327,45 +360,8 @@ def get_vuln(
             "severity": row.severity,
             "source_url": row.source_url,
             "affected_versions": row.affected_versions,
-            "status": row.status,
-            "reproduction_result": art.reproduction_result if art else None,
-            "nuclei_result": art.nuclei_result if art else None,
-            "notes": art.notes if art else None,
-            "has_report": _has_artifact(art, "report"),
-            "has_poc": _has_artifact(art, "poc"),
-            "has_nuclei": _has_artifact(art, "nuclei"),
-            "has_exp": _has_artifact(art, "exp"),
             "files": files,
         }
-    finally:
-        if own_session:
-            db.close()
-
-
-def list_artifact_files(
-    *,
-    vuln_id: int,
-    kind: ArtifactKind,
-    db: Session | None = None,
-) -> dict[str, Any]:
-    if kind not in {"report", "poc", "nuclei", "exp"}:
-        raise VulnKbError("kind must be report|poc|nuclei|exp", code="bad_request")
-
-    own_session = db is None
-    if own_session:
-        db = SessionLocal()
-    assert db is not None
-    try:
-        row = (
-            db.query(Vulnerability)
-            .options(joinedload(Vulnerability.artifact))
-            .filter(Vulnerability.id == int(vuln_id))
-            .first()
-        )
-        if not row or not row.artifact:
-            raise VulnKbError("vulnerability or artifact not found", code="not_found")
-        files = [asdict(f) for f in _list_files_on_disk(row.artifact, kind)]
-        return {"vuln_id": row.id, "identifier": row.identifier, "kind": kind, "files": files}
     finally:
         if own_session:
             db.close()
@@ -374,17 +370,13 @@ def list_artifact_files(
 def get_artifact(
     *,
     vuln_id: int,
-    kind: ArtifactKind,
-    path: str | None = None,
+    path: str,
     offset: int = 0,
     max_chars: int = DEFAULT_MAX_CHARS,
     full: bool = False,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """读取产物文本；默认截断，可用 offset 分页或 full=True 拉全文（仍按块上限分页）。"""
-    if kind not in {"report", "poc", "nuclei", "exp"}:
-        raise VulnKbError("kind must be report|poc|nuclei|exp", code="bad_request")
-
+    """按相对 path 读取产物文本（跨 report/poc/nuclei/exp 唯一匹配）；可用 offset 分页。"""
     own_session = db is None
     if own_session:
         db = SessionLocal()
@@ -399,7 +391,7 @@ def get_artifact(
         if not row or not row.artifact:
             raise VulnKbError("vulnerability or artifact not found", code="not_found")
 
-        rel, file_path = _resolve_file(row.artifact, kind, path)
+        rel, kind, file_path = _resolve_file_across_kinds(row.artifact, path)
         try:
             text = file_path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -621,6 +613,503 @@ def run_poc(
             db.close()
 
 
+def get_poc_meta_mcp(
+    *,
+    vuln_id: int,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """MCP 用精简 PoC 元数据：每参数仅 flag / required / arg_type / help。"""
+    full = get_poc_meta(vuln_id=vuln_id, db=db)
+    scripts: list[dict[str, Any]] = []
+    for s in full.get("scripts") or []:
+        slim_args: list[dict[str, Any]] = []
+        for a in s.get("args") or []:
+            flag = poc_runner.prefer_cli_flag(a.get("flags") or [])
+            if not flag:
+                continue
+            slim_args.append(
+                {
+                    "flag": flag,
+                    "required": bool(a.get("required")),
+                    "arg_type": a.get("arg_type") or "str",
+                    "help": a.get("help"),
+                }
+            )
+        scripts.append(
+            {
+                "path": s.get("path"),
+                "description": s.get("description"),
+                "args": slim_args,
+            }
+        )
+    return {
+        "vuln_id": full.get("vuln_id"),
+        "identifier": full.get("identifier"),
+        "scripts": scripts,
+    }
+
+
+def run_poc_mcp(
+    *,
+    vuln_id: int,
+    args: dict[str, Any],
+    script: str | None = None,
+    timeout: int | None = None,
+    max_output_chars: int = DEFAULT_POC_OUTPUT_CHARS,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """MCP 用：启动后台 PoC 执行，立刻返回 job_id；用 get_poc_result 轮询。"""
+    if args is None or not isinstance(args, dict):
+        raise VulnKbError("args must be an object of CLI flags", code="bad_request")
+    try:
+        extra = poc_runner.flag_args_to_argv(args)
+    except ValueError as exc:
+        raise VulnKbError(str(exc), code="bad_request") from exc
+
+    timeout_s = int(timeout) if timeout is not None else int(settings.poc_run_timeout)
+    if timeout_s < 1 or timeout_s > 600:
+        raise VulnKbError("timeout must be 1–600 seconds", code="bad_request")
+
+    out_limit = int(max_output_chars or DEFAULT_POC_OUTPUT_CHARS)
+    if out_limit <= 0:
+        out_limit = DEFAULT_POC_OUTPUT_CHARS
+    out_limit = min(out_limit, HARD_POC_OUTPUT_MAX)
+
+    own_session = db is None
+    if own_session:
+        db = SessionLocal()
+    assert db is not None
+    try:
+        row, root = _load_vuln_with_poc(vuln_id=vuln_id, db=db)
+        listed = [
+            str(p.relative_to(root.resolve())).replace("\\", "/")
+            for p in poc_runner.list_python_pocs(root)
+        ]
+        if not listed:
+            raise VulnKbError("no runnable python poc scripts", code="not_found")
+        script_rel = (script or "").strip() or None
+        if not script_rel:
+            script_rel = _pick_default_poc_script(listed)
+        if not script_rel:
+            raise VulnKbError("no poc script selected", code="bad_request")
+        # 启动前校验脚本路径，避免无效 job
+        try:
+            poc_runner.resolve_poc_script(root, script_rel)
+        except ValueError as exc:
+            raise VulnKbError(str(exc), code="bad_request") from exc
+        identifier = row.identifier
+        poc_root = str(root)
+    finally:
+        if own_session:
+            db.close()
+
+    job_id = uuid.uuid4().hex
+    now = time.time()
+    job: dict[str, Any] = {
+        "job_id": job_id,
+        "status": "pending",
+        "vuln_id": int(vuln_id),
+        "identifier": identifier,
+        "command": [],
+        "exit_code": None,
+        "timed_out": False,
+        "stdout": "",
+        "stderr": "",
+        "max_output_chars": out_limit,
+        "error": None,
+        "created_at": now,
+        "updated_at": now,
+        "_poc_root": poc_root,
+        "_script": script_rel,
+        "_extra": extra,
+        "_timeout": timeout_s,
+    }
+    with _poc_jobs_lock:
+        _purge_poc_jobs(now)
+        _poc_jobs[job_id] = job
+
+    thread = threading.Thread(
+        target=_poc_worker,
+        args=(job_id,),
+        name=f"poc-job-{job_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+
+    return {
+        "job_id": job_id,
+        "message": "已启动后台 PoC；用 get_poc_result(job_id) 轮询结果。",
+    }
+
+
+def _purge_poc_jobs(now: float | None = None) -> None:
+    ts = time.time() if now is None else now
+    stale = [
+        jid
+        for jid, job in _poc_jobs.items()
+        if ts - float(job.get("updated_at") or job.get("created_at") or 0) > POC_JOB_TTL_S
+    ]
+    for jid in stale:
+        _poc_jobs.pop(jid, None)
+
+
+def _poc_job_public(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "vuln_id": job.get("vuln_id"),
+        "identifier": job.get("identifier"),
+        "command": list(job.get("command") or []),
+        "exit_code": job.get("exit_code"),
+        "timed_out": bool(job.get("timed_out")),
+        "stdout": job.get("stdout") or "",
+        "stderr": job.get("stderr") or "",
+        "max_output_chars": job.get("max_output_chars"),
+        "error": job.get("error"),
+    }
+
+
+def _poc_worker(job_id: str) -> None:
+    with _poc_jobs_lock:
+        job = _poc_jobs.get(job_id)
+        if not job:
+            return
+        job["status"] = "running"
+        job["updated_at"] = time.time()
+        poc_root = Path(str(job["_poc_root"]))
+        script_rel = str(job["_script"])
+        extra = list(job["_extra"])
+        timeout_s = int(job["_timeout"])
+        out_limit = int(job["max_output_chars"])
+
+    try:
+        try:
+            result = poc_runner.run_poc_script(
+                poc_root,
+                script_rel,
+                args={},
+                extra_args=extra,
+                timeout=timeout_s,
+            )
+        except ValueError as exc:
+            with _poc_jobs_lock:
+                job = _poc_jobs.get(job_id)
+                if job:
+                    job["status"] = "failed"
+                    job["error"] = str(exc)
+                    job["updated_at"] = time.time()
+            return
+
+        stdout, _ = _clip_output(result.get("stdout") or "", out_limit)
+        stderr, _ = _clip_output(result.get("stderr") or "", out_limit)
+        with _poc_jobs_lock:
+            job = _poc_jobs.get(job_id)
+            if not job:
+                return
+            job["command"] = result.get("command") or []
+            job["exit_code"] = result.get("exit_code")
+            job["timed_out"] = bool(result.get("timed_out"))
+            job["stdout"] = stdout
+            job["stderr"] = stderr
+            job["status"] = "done"
+            job["updated_at"] = time.time()
+    except Exception as exc:  # noqa: BLE001 — 后台任务需落盘错误状态
+        with _poc_jobs_lock:
+            job = _poc_jobs.get(job_id)
+            if job:
+                job["status"] = "failed"
+                job["error"] = str(exc)
+                job["updated_at"] = time.time()
+
+
+def get_poc_result(*, job_id: str) -> dict[str, Any]:
+    """查询异步 PoC 任务。status=running|done|failed。"""
+    jid = (job_id or "").strip()
+    if not jid:
+        raise VulnKbError("job_id is required", code="bad_request")
+    with _poc_jobs_lock:
+        _purge_poc_jobs()
+        job = _poc_jobs.get(jid)
+        if not job:
+            raise VulnKbError("poc job not found or expired", code="not_found")
+        return _poc_job_public(job)
+
+
+def _purge_nuclei_jobs(now: float | None = None) -> None:
+    ts = time.time() if now is None else now
+    stale = [
+        jid
+        for jid, job in _nuclei_jobs.items()
+        if ts - float(job.get("updated_at") or job.get("created_at") or 0) > NUCLEI_JOB_TTL_S
+    ]
+    for jid in stale:
+        _nuclei_jobs.pop(jid, None)
+
+
+def _nuclei_job_public(job: dict[str, Any]) -> dict[str, Any]:
+    """对外快照：只保留任务进度与每条是否命中等关键信息。"""
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "target": list(job.get("target") or []),
+        "total": int(job.get("total") or 0),
+        "completed": int(job.get("completed") or 0),
+        "hit_count": int(job.get("hit_count") or 0),
+        "results": deepcopy(job.get("results") or []),
+        "error": job.get("error"),
+    }
+
+
+def _prepare_nuclei_scan(
+    *,
+    vuln_ids: list[int],
+    target: str,
+    extra_flags: str | None,
+    timeout: int | None,
+    max_output_chars: int,
+    db: Session,
+) -> dict[str, Any]:
+    raw_ids = [int(x) for x in (vuln_ids or [])]
+    if not raw_ids:
+        raise VulnKbError("vuln_ids is required", code="bad_request")
+    seen: set[int] = set()
+    ids: list[int] = []
+    for vid in raw_ids:
+        if vid in seen:
+            continue
+        seen.add(vid)
+        ids.append(vid)
+    if len(ids) > MAX_NUCLEI_RULES:
+        raise VulnKbError(
+            f"vuln_ids too many (max {MAX_NUCLEI_RULES}, got {len(ids)})",
+            code="bad_request",
+        )
+
+    targets = [t.strip() for t in str(target or "").splitlines() if t.strip()]
+    if not targets:
+        raise VulnKbError("target is required (URL / host, one per line)", code="bad_request")
+
+    timeout_s = int(timeout) if timeout is not None else DEFAULT_NUCLEI_TIMEOUT
+    if timeout_s < 1 or timeout_s > 3600:
+        raise VulnKbError("timeout must be 1–3600 seconds", code="bad_request")
+
+    out_limit = int(max_output_chars or DEFAULT_NUCLEI_OUTPUT_CHARS)
+    if out_limit <= 0:
+        out_limit = DEFAULT_NUCLEI_OUTPUT_CHARS
+    out_limit = min(out_limit, HARD_NUCLEI_OUTPUT_MAX)
+
+    extra = nuclei_runner.split_extra_flags(extra_flags)
+    if len(extra) > 64:
+        raise VulnKbError("extra_flags too long (max 64 tokens)", code="bad_request")
+
+    rows = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.artifact))
+        .filter(Vulnerability.id.in_(ids))
+        .all()
+    )
+    by_id = {r.id: r for r in rows}
+    missing = [vid for vid in ids if vid not in by_id]
+    if missing:
+        raise VulnKbError(
+            f"vulnerabilities not found: {missing}",
+            code="not_found",
+        )
+
+    per_vuln: list[dict[str, Any]] = []
+    total_templates = 0
+    for vid in ids:
+        row = by_id[vid]
+        art = row.artifact
+        templates = nuclei_runner.list_nuclei_templates(art.nuclei_path if art else None)
+        rels: list[str] = []
+        if art and art.nuclei_path and templates:
+            root = Path(art.nuclei_path)
+            for t in templates:
+                try:
+                    rels.append(str(t.relative_to(root)).replace("\\", "/"))
+                except ValueError:
+                    rels.append(t.name)
+        total_templates += len(templates)
+        per_vuln.append(
+            {
+                "vuln_id": row.id,
+                "identifier": row.identifier,
+                "title": row.title,
+                "templates": [str(p) for p in templates],
+                "template_paths": rels,
+            }
+        )
+
+    if total_templates == 0:
+        raise VulnKbError(
+            "no nuclei templates among selected vulns",
+            code="not_found",
+        )
+    if total_templates > MAX_NUCLEI_RULES:
+        detail = [
+            {
+                "vuln_id": item["vuln_id"],
+                "identifier": item["identifier"],
+                "template_count": len(item["templates"]),
+                "templates": item["template_paths"],
+            }
+            for item in per_vuln
+        ]
+        raise VulnKbError(
+            f"too many nuclei rules (max {MAX_NUCLEI_RULES}, got {total_templates}); "
+            f"reduce vuln_ids. per_vuln={json.dumps(detail, ensure_ascii=False)}",
+            code="bad_request",
+        )
+
+    try:
+        nuclei_bin = nuclei_runner.find_nuclei()
+    except nuclei_runner.NucleiRunnerError as exc:
+        raise VulnKbError(exc.message, code=exc.code) from exc
+
+    with_templates = sum(1 for x in per_vuln if x["templates"])
+    per_timeout = max(30, timeout_s // max(1, with_templates))
+
+    return {
+        "ids": ids,
+        "targets": targets,
+        "per_vuln": per_vuln,
+        "total_templates": total_templates,
+        "extra": extra,
+        "out_limit": out_limit,
+        "per_timeout": per_timeout,
+        "nuclei_bin": nuclei_bin,
+    }
+
+
+def _nuclei_item_summary(
+    item: dict[str, Any],
+    *,
+    hit: bool = False,
+    skipped: bool = False,
+    reason: str | None = None,
+    timed_out: bool = False,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """MCP / 轮询结果条目：只保留漏洞身份与是否命中。"""
+    out: dict[str, Any] = {
+        "vuln_id": item["vuln_id"],
+        "identifier": item["identifier"],
+        "title": item["title"],
+        "hit": bool(hit),
+    }
+    if skipped:
+        out["skipped"] = True
+        if reason:
+            out["reason"] = reason
+    if timed_out:
+        out["timed_out"] = True
+    if error:
+        out["error"] = error
+    return out
+
+
+def _run_one_nuclei_item(
+    *,
+    item: dict[str, Any],
+    targets: list[str],
+    extra: list[str],
+    out_limit: int,
+    per_timeout: int,
+    nuclei_bin: str,
+) -> dict[str, Any]:
+    del out_limit  # 对外结果不再返回原始 output
+    templates = [Path(p) for p in (item.get("templates") or [])]
+    if not templates:
+        return _nuclei_item_summary(
+            item, hit=False, skipped=True, reason="无 nuclei 模板"
+        )
+
+    try:
+        run = nuclei_runner.run_nuclei_on_templates(
+            targets,
+            templates,
+            extra_flags=extra,
+            timeout=per_timeout,
+            nuclei_bin=nuclei_bin,
+        )
+    except nuclei_runner.NucleiRunnerError as exc:
+        return _nuclei_item_summary(item, hit=False, error=exc.message)
+
+    hit = bool(run.get("hit"))
+
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Vulnerability)
+            .options(joinedload(Vulnerability.artifact))
+            .filter(Vulnerability.id == int(item["vuln_id"]))
+            .first()
+        )
+        if row and row.artifact:
+            row.artifact.nuclei_result = "hit" if hit else "miss"
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+    finally:
+        db.close()
+
+    return _nuclei_item_summary(
+        item,
+        hit=hit,
+        timed_out=bool(run.get("timed_out")),
+        error=run.get("error"),
+    )
+
+
+def _nuclei_worker(job_id: str) -> None:
+    with _nuclei_jobs_lock:
+        job = _nuclei_jobs.get(job_id)
+        if not job:
+            return
+        job["status"] = "running"
+        job["updated_at"] = time.time()
+        per_vuln = list(job["_per_vuln"])
+        targets = list(job["target"])
+        extra = list(job["_extra"])
+        out_limit = int(job["max_output_chars"])
+        per_timeout = int(job["_per_timeout"])
+        nuclei_bin = str(job["_nuclei_bin"])
+
+    try:
+        for item in per_vuln:
+            result = _run_one_nuclei_item(
+                item=item,
+                targets=targets,
+                extra=extra,
+                out_limit=out_limit,
+                per_timeout=per_timeout,
+                nuclei_bin=nuclei_bin,
+            )
+            with _nuclei_jobs_lock:
+                job = _nuclei_jobs.get(job_id)
+                if not job:
+                    return
+                job["results"].append(result)
+                job["completed"] = int(job.get("completed") or 0) + 1
+                if result.get("hit"):
+                    job["hit_count"] = int(job.get("hit_count") or 0) + 1
+                job["updated_at"] = time.time()
+        with _nuclei_jobs_lock:
+            job = _nuclei_jobs.get(job_id)
+            if job:
+                job["status"] = "done"
+                job["updated_at"] = time.time()
+    except Exception as exc:  # noqa: BLE001 — 后台任务需落盘错误状态
+        with _nuclei_jobs_lock:
+            job = _nuclei_jobs.get(job_id)
+            if job:
+                job["status"] = "failed"
+                job["error"] = str(exc)
+                job["updated_at"] = time.time()
+
+
 def run_nuclei(
     *,
     vuln_ids: list[int],
@@ -630,216 +1119,71 @@ def run_nuclei(
     max_output_chars: int = DEFAULT_NUCLEI_OUTPUT_CHARS,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """批量用漏洞库内 nuclei 模板扫描目标；单次模板总数 ≤ MAX_NUCLEI_RULES。"""
+    """启动异步 nuclei 扫描；立刻返回 job_id。逐条完成后可经 get_nuclei_result 增量读取。"""
     own_session = db is None
     if own_session:
         db = SessionLocal()
     assert db is not None
     try:
-        raw_ids = [int(x) for x in (vuln_ids or [])]
-        if not raw_ids:
-            raise VulnKbError("vuln_ids is required", code="bad_request")
-        # 去重且保序
-        seen: set[int] = set()
-        ids: list[int] = []
-        for vid in raw_ids:
-            if vid in seen:
-                continue
-            seen.add(vid)
-            ids.append(vid)
-        if len(ids) > MAX_NUCLEI_RULES:
-            raise VulnKbError(
-                f"vuln_ids too many (max {MAX_NUCLEI_RULES}, got {len(ids)})",
-                code="bad_request",
-            )
-
-        targets = [t.strip() for t in str(target or "").splitlines() if t.strip()]
-        if not targets:
-            raise VulnKbError("target is required (URL / host, one per line)", code="bad_request")
-
-        timeout_s = int(timeout) if timeout is not None else DEFAULT_NUCLEI_TIMEOUT
-        if timeout_s < 1 or timeout_s > 3600:
-            raise VulnKbError("timeout must be 1–3600 seconds", code="bad_request")
-
-        out_limit = int(max_output_chars or DEFAULT_NUCLEI_OUTPUT_CHARS)
-        if out_limit <= 0:
-            out_limit = DEFAULT_NUCLEI_OUTPUT_CHARS
-        out_limit = min(out_limit, HARD_NUCLEI_OUTPUT_MAX)
-
-        extra = nuclei_runner.split_extra_flags(extra_flags)
-        if len(extra) > 64:
-            raise VulnKbError("extra_flags too long (max 64 tokens)", code="bad_request")
-
-        rows = (
-            db.query(Vulnerability)
-            .options(joinedload(Vulnerability.artifact))
-            .filter(Vulnerability.id.in_(ids))
-            .all()
+        prepared = _prepare_nuclei_scan(
+            vuln_ids=vuln_ids,
+            target=target,
+            extra_flags=extra_flags,
+            timeout=timeout,
+            max_output_chars=max_output_chars,
+            db=db,
         )
-        by_id = {r.id: r for r in rows}
-        missing = [vid for vid in ids if vid not in by_id]
-        if missing:
-            raise VulnKbError(
-                f"vulnerabilities not found: {missing}",
-                code="not_found",
-            )
-
-        # 收集模板并计数
-        per_vuln: list[dict[str, Any]] = []
-        total_templates = 0
-        for vid in ids:
-            row = by_id[vid]
-            art = row.artifact
-            templates = nuclei_runner.list_nuclei_templates(
-                art.nuclei_path if art else None
-            )
-            rels: list[str] = []
-            if art and art.nuclei_path and templates:
-                root = Path(art.nuclei_path)
-                for t in templates:
-                    try:
-                        rels.append(str(t.relative_to(root)).replace("\\", "/"))
-                    except ValueError:
-                        rels.append(t.name)
-            total_templates += len(templates)
-            per_vuln.append(
-                {
-                    "vuln_id": row.id,
-                    "identifier": row.identifier,
-                    "title": row.title,
-                    "templates": templates,
-                    "template_paths": rels,
-                }
-            )
-
-        if total_templates == 0:
-            raise VulnKbError(
-                "no nuclei templates among selected vulns",
-                code="not_found",
-            )
-        if total_templates > MAX_NUCLEI_RULES:
-            detail = [
-                {
-                    "vuln_id": item["vuln_id"],
-                    "identifier": item["identifier"],
-                    "template_count": len(item["templates"]),
-                    "templates": item["template_paths"],
-                }
-                for item in per_vuln
-            ]
-            raise VulnKbError(
-                f"too many nuclei rules (max {MAX_NUCLEI_RULES}, got {total_templates}); "
-                f"reduce vuln_ids. per_vuln={json.dumps(detail, ensure_ascii=False)}",
-                code="bad_request",
-            )
-
-        try:
-            nuclei_bin = nuclei_runner.find_nuclei()
-        except nuclei_runner.NucleiRunnerError as exc:
-            raise VulnKbError(exc.message, code=exc.code) from exc
-
-        results: list[dict[str, Any]] = []
-        hit_count = 0
-        for item in per_vuln:
-            templates: list[Path] = item["templates"]
-            if not templates:
-                results.append(
-                    {
-                        "vuln_id": item["vuln_id"],
-                        "identifier": item["identifier"],
-                        "title": item["title"],
-                        "skipped": True,
-                        "reason": "无 nuclei 模板",
-                        "templates": [],
-                        "hit": False,
-                        "exit_code": None,
-                        "timed_out": False,
-                        "duration_ms": 0,
-                        "output": "",
-                        "output_truncated": False,
-                        "matches": [],
-                        "command": [],
-                    }
-                )
-                continue
-
-            # 按条目均分整批超时，至少 30s
-            per_timeout = max(30, timeout_s // max(1, sum(1 for x in per_vuln if x["templates"])))
-            try:
-                run = nuclei_runner.run_nuclei_on_templates(
-                    targets,
-                    templates,
-                    extra_flags=extra,
-                    timeout=per_timeout,
-                    nuclei_bin=nuclei_bin,
-                )
-            except nuclei_runner.NucleiRunnerError as exc:
-                results.append(
-                    {
-                        "vuln_id": item["vuln_id"],
-                        "identifier": item["identifier"],
-                        "title": item["title"],
-                        "skipped": False,
-                        "templates": item["template_paths"],
-                        "hit": False,
-                        "exit_code": -1,
-                        "timed_out": False,
-                        "duration_ms": 0,
-                        "output": "",
-                        "output_truncated": False,
-                        "matches": [],
-                        "command": [],
-                        "error": exc.message,
-                    }
-                )
-                continue
-
-            hit = bool(run.get("hit"))
-            if hit:
-                hit_count += 1
-            output, truncated = _clip_output(str(run.get("output") or ""), out_limit)
-            # matches 截断，避免 MCP 回包过大
-            matches = run.get("matches") or []
-            if len(matches) > 20:
-                matches = matches[:20]
-
-            row = by_id[item["vuln_id"]]
-            if row.artifact:
-                row.artifact.nuclei_result = "hit" if hit else "miss"
-                try:
-                    db.commit()
-                except Exception:
-                    db.rollback()
-
-            results.append(
-                {
-                    "vuln_id": item["vuln_id"],
-                    "identifier": item["identifier"],
-                    "title": item["title"],
-                    "skipped": False,
-                    "templates": item["template_paths"],
-                    "hit": hit,
-                    "exit_code": run.get("exit_code"),
-                    "timed_out": bool(run.get("timed_out")),
-                    "duration_ms": run.get("duration_ms") or 0,
-                    "output": output,
-                    "output_truncated": truncated,
-                    "matches": matches,
-                    "command": run.get("command") or [],
-                    "error": run.get("error"),
-                }
-            )
-
-        return {
-            "target": targets,
-            "vuln_ids": ids,
-            "template_count": total_templates,
-            "max_rules": MAX_NUCLEI_RULES,
-            "hit_count": hit_count,
-            "results": results,
-            "max_output_chars": out_limit,
-            "warning": "仅对已授权目标使用；本工具会在本机真实执行 nuclei 扫描。",
-        }
     finally:
         if own_session:
             db.close()
+
+    job_id = uuid.uuid4().hex
+    now = time.time()
+    job = {
+        "job_id": job_id,
+        "status": "pending",
+        "target": prepared["targets"],
+        "vuln_ids": prepared["ids"],
+        "template_count": prepared["total_templates"],
+        "total": len(prepared["per_vuln"]),
+        "completed": 0,
+        "hit_count": 0,
+        "results": [],
+        "error": None,
+        "max_output_chars": prepared["out_limit"],
+        "created_at": now,
+        "updated_at": now,
+        "_per_vuln": prepared["per_vuln"],
+        "_extra": prepared["extra"],
+        "_per_timeout": prepared["per_timeout"],
+        "_nuclei_bin": prepared["nuclei_bin"],
+    }
+    with _nuclei_jobs_lock:
+        _purge_nuclei_jobs(now)
+        _nuclei_jobs[job_id] = job
+
+    thread = threading.Thread(
+        target=_nuclei_worker,
+        args=(job_id,),
+        name=f"nuclei-job-{job_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+
+    return {
+        "job_id": job_id,
+        "message": "已启动后台扫描；用 get_nuclei_result(job_id) 轮询，完成后看 results[].hit。",
+    }
+
+
+def get_nuclei_result(*, job_id: str) -> dict[str, Any]:
+    """查询异步 nuclei 任务；results 仅含漏洞身份与是否命中。"""
+    jid = str(job_id or "").strip()
+    if not jid:
+        raise VulnKbError("job_id is required", code="bad_request")
+    with _nuclei_jobs_lock:
+        _purge_nuclei_jobs()
+        job = _nuclei_jobs.get(jid)
+        if not job:
+            raise VulnKbError("nuclei job not found or expired", code="not_found")
+        return _nuclei_job_public(job)

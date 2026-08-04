@@ -172,7 +172,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 ## Agent 漏洞库 MCP（`autopoc-vuln-kb`）
 
-供 Codex / Cursor 等在**已确定组件/类型**后查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp：先检索，再 `run_nuclei` 筛命中，再拉产物作参考并自行适配 PoC。指纹识别与编写 Nuclei 模板属于项目其它能力/流水线，不在本 MCP。全文经 MCP 拉取（可分页），不暴露本机绝对路径；**不提供** `run_poc`。
+供 Codex / Cursor 等在**已确定组件/类型**后查询 **completed** 漏洞的报告、PoC、Nuclei、Enten exp：先检索，再 `run_nuclei` + `get_nuclei_result` 筛命中，可用 `get_poc_meta` + `run_poc` + `get_poc_result` 按 CLI flag 异步验证，再拉产物作参考并自行适配 PoC。指纹识别与编写 Nuclei 模板属于项目其它能力/流水线，不在本 MCP。全文经 MCP 拉取（可分页），不暴露本机绝对路径。
 
 **本机 stdio**
 
@@ -209,11 +209,15 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 | 工具 | 用途 |
 |------|------|
-| `search_vulns` | 检索（默认 completed） |
-| `run_nuclei` | 对候选批量跑库内模板（单次最多 10 条规则；模板由流水线产出） |
-| `get_vuln` / `list_artifact_files` / `get_artifact` | 元数据与产物文本（报告 / PoC 等） |
+| `search_vulns` | 检索（固定 completed；严重度默认 critical） |
+| `run_nuclei` | 启动后台扫描（立刻返回 `job_id`；单次最多 10 条规则） |
+| `get_nuclei_result` | 轮询扫描任务；完成一条 `results` 就多一条 |
+| `get_poc_meta` | 可运行 `.py` 与精简 CLI（`flag` / `required` / `arg_type` / `help`） |
+| `run_poc` | 启动后台 PoC（立刻返回 `job_id`；args 为 CLI flag 键，如 `{"--url":"http://x","--check":true}`） |
+| `get_poc_result` | 轮询 PoC 任务；`status=running\|done\|failed`，完成后含 command/exit_code/stdout/stderr |
+| `get_vuln` / `get_artifact` | 元数据与产物文本（报告 / PoC 等） |
 
-定位：定组件后查库 → Nuclei 筛命中 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s。
+定位：定组件后查库 → `run_nuclei` 启动后台扫描 → `get_nuclei_result` 轮询 →（可选）`get_poc_meta` / `run_poc` / `get_poc_result` 验证 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s；`run_poc` 单次超时默认取服务配置（最长 600s）。
 
 ---
 

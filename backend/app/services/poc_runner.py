@@ -238,6 +238,38 @@ def _preferred_flag(flags: list[str], positional: bool) -> str | None:
     return flags[0] if flags else None
 
 
+def prefer_cli_flag(flags: list[str]) -> str | None:
+    """从 argparse flags 中选一个展示/调用用选项；优先长选项（--url 优于 -u）。"""
+    opts = [f for f in flags if isinstance(f, str) and f.startswith("-")]
+    if not opts:
+        return None
+    for f in opts:
+        if f.startswith("--"):
+            return f
+    return opts[0]
+
+
+def flag_args_to_argv(flag_args: dict[str, Any] | None) -> list[str]:
+    """将 MCP 风格的 {\"--url\": \"http://x\", \"--check\": true} 转为 argv 片段。
+
+    键必须以 ``-`` 开头；值为 true 时只追加 flag；false / None / \"\" 跳过。
+    """
+    if not flag_args:
+        return []
+    out: list[str] = []
+    for key, raw in flag_args.items():
+        flag = str(key).strip()
+        if not flag.startswith("-"):
+            raise ValueError(f"参数键必须是 CLI flag（以 - 开头）: {key!r}")
+        if raw is False or raw is None or raw == "":
+            continue
+        if raw is True:
+            out.append(flag)
+            continue
+        out.extend([flag, str(raw)])
+    return out
+
+
 def build_command(
     script_rel: str,
     arg_metas: list[dict[str, Any]],
