@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import tempfile
@@ -101,9 +102,32 @@ def _build_cmd(
     else:
         for t in templates:
             cmd.extend(["-t", str(t)])
-    cmd.extend(["-l", targets_file, "-j", "-silent", "-no-color"])
+    # -no-stdin：MCP/后台进程的 stdin 是永不 EOF 的管道，否则 nuclei 会一直等输入
+    # -duc：跳过启动时的版本/模板更新检查，避免无网或慢网拖死
+    cmd.extend(
+        [
+            "-l",
+            targets_file,
+            "-j",
+            "-silent",
+            "-no-color",
+            "-no-stdin",
+            "-duc",
+        ]
+    )
     cmd.extend(_with_code_flag_if_needed(extra, templates))
     return cmd
+
+
+def _kill_proc(proc: subprocess.Popen[str]) -> None:
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def iter_nuclei_events(
@@ -139,45 +163,73 @@ def iter_nuclei_events(
         cmd = _build_cmd(bin_path, templates, tf_path, extra)
         yield {"type": "start", "command": cmd, "templates": [str(t) for t in templates]}
 
+        # stdin=DEVNULL：避免继承 MCP stdio；stdout 用二进制 + select，避免 readline 阻塞导致超时失效
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
+            text=False,
         )
         try:
             assert proc.stdout is not None
             deadline = (started + timeout) if timeout and timeout > 0 else None
+            buf = b""
             while True:
                 if deadline is not None and time.monotonic() > deadline:
                     timed_out = True
-                    proc.kill()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        pass
+                    _kill_proc(proc)
                     exit_code = -1
                     yield {"type": "error", "error": f"timed out after {timeout}s"}
                     break
 
-                line = proc.stdout.readline()
-                if not line:
+                wait = 0.5
+                if deadline is not None:
+                    wait = max(0.05, min(wait, deadline - time.monotonic()))
+                ready, _, _ = select.select([proc.stdout], [], [], wait)
+                if not ready:
                     if proc.poll() is not None:
+                        rest = proc.stdout.read() or b""
+                        buf += rest
                         break
-                    time.sleep(0.05)
                     continue
 
-                line = line.rstrip()
-                if not line:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    if proc.poll() is not None:
+                        break
                     continue
-                output_lines.append(line)
-                try:
-                    parsed = json.loads(line)
-                    hit = True
-                    matches.append(parsed)
-                    yield {"type": "result", "matched": True, "data": parsed}
-                except json.JSONDecodeError:
-                    yield {"type": "output", "line": line}
+                buf += chunk
+
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        break
+                    raw = buf[:nl]
+                    buf = buf[nl + 1 :]
+                    line = raw.decode("utf-8", errors="replace").rstrip()
+                    if not line:
+                        continue
+                    output_lines.append(line)
+                    try:
+                        parsed = json.loads(line)
+                        hit = True
+                        matches.append(parsed)
+                        yield {"type": "result", "matched": True, "data": parsed}
+                    except json.JSONDecodeError:
+                        yield {"type": "output", "line": line}
+
+            if buf and exit_code is None:
+                line = buf.decode("utf-8", errors="replace").rstrip()
+                if line:
+                    output_lines.append(line)
+                    try:
+                        parsed = json.loads(line)
+                        hit = True
+                        matches.append(parsed)
+                        yield {"type": "result", "matched": True, "data": parsed}
+                    except json.JSONDecodeError:
+                        yield {"type": "output", "line": line}
 
             if exit_code is None:
                 proc.wait()
@@ -185,10 +237,7 @@ def iter_nuclei_events(
         except Exception as exc:
             exit_code = -1
             yield {"type": "error", "error": str(exc)}
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            _kill_proc(proc)
     finally:
         if tf_path:
             try:
