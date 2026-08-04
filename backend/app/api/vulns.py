@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, joinedload
 from ..models import PhaseRun, SessionLocal, Vulnerability, get_db
 from ..schemas import (
     ArtifactContentOut,
+    FailureReasonItemOut,
+    FailureReasonsOut,
     PocArgMeta,
     PocRunMetaOut,
     PocRunRequest,
@@ -576,6 +578,32 @@ def run_poc(vuln_id: int, body: PocRunRequest, db: Session = Depends(get_db)):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/{vuln_id}/failure-reasons", response_model=FailureReasonsOut)
+def get_failure_reasons(vuln_id: int, db: Session = Depends(get_db)):
+    """读取 docker/poc 阶段 conclude 落盘的 failure_reason.md（不存在则省略）。"""
+    from ..config import JOBS_DIR
+    from ..services.paths import FAILURE_REASON_NAME
+
+    row = db.get(Vulnerability, vuln_id)
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+
+    base = JOBS_DIR / str(row.job_id) / "vulns" / str(row.id)
+    items: list[FailureReasonItemOut] = []
+    for phase in ("docker", "poc"):
+        path = base / phase / FAILURE_REASON_NAME
+        if not path.is_file():
+            continue
+        items.append(
+            FailureReasonItemOut(
+                phase=phase,
+                path=str(path),
+                content=path.read_text(encoding="utf-8", errors="replace"),
+            )
+        )
+    return FailureReasonsOut(items=items)
 
 
 @router.get("/{vuln_id}/artifacts/{kind}", response_model=ArtifactContentOut)

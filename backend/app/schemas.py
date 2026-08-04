@@ -397,6 +397,18 @@ class ArtifactContentOut(BaseModel):
     files: list[dict[str, Any]] = []
 
 
+class FailureReasonItemOut(BaseModel):
+    """docker/ 或 poc/ 下的 failure_reason.md。"""
+
+    phase: str
+    path: str
+    content: str
+
+
+class FailureReasonsOut(BaseModel):
+    items: list[FailureReasonItemOut] = []
+
+
 class RerunRequest(BaseModel):
     phase: str = Field(pattern="^(discover|docker|poc)$")
     # None=自动（有 session 则接续）；True=强制接续；False=全新 session

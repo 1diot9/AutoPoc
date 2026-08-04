@@ -482,6 +482,10 @@ export const api = {
     request<{ kind: string; path: string; content?: string; files: { path: string; content: string }[] }>(
       `/api/vulns/${id}/artifacts/${kind}`,
     ),
+  getFailureReasons: (id: number) =>
+    request<{ items: { phase: string; path: string; content: string }[] }>(
+      `/api/vulns/${id}/failure-reasons`,
+    ),
   artifactDownloadUrl: (id: number, kind: 'report' | 'poc' | 'nuclei' | 'exp', file?: string) => {
     const qs = file ? `?file=${encodeURIComponent(file)}` : ''
     return `/api/vulns/${id}/artifacts/${kind}/download${qs}`

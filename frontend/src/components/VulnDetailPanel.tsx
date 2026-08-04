@@ -18,7 +18,7 @@ import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
 import PocRunPanel from './PocRunPanel'
 
-type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell'
+type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell' | 'failure'
 
 type Props = {
   vulnId: number
@@ -135,10 +135,25 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     setContent((prev) => (prev === next ? prev : next))
   }
 
+  const applyFailureReasons = (data: Awaited<ReturnType<typeof api.getFailureReasons>>) => {
+    if (!data.items.length) {
+      setContent((prev) => (prev === '(无)' ? prev : '(无)'))
+      return
+    }
+    const next = data.items
+      .map((item) => `# ${item.phase}/failure_reason.md\n\n${item.content.trim()}`)
+      .join('\n\n---\n\n')
+    setContent((prev) => (prev === next ? prev : next))
+  }
+
   /** 静默刷新当前制品（不清空，避免闪烁） */
   const silentReloadArtifact = async (kind: Tab) => {
     if (kind === 'shell' || kind === 'logs') return
     try {
+      if (kind === 'failure') {
+        applyFailureReasons(await api.getFailureReasons(vulnId))
+        return
+      }
       applyArtifact(await api.getArtifact(vulnId, kind))
     } catch {
       // 静默失败，保留现有内容
@@ -164,14 +179,17 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     if (tab === 'shell' || tab === 'logs') return
     let cancelled = false
     setContent('加载中…')
-    api
-      .getArtifact(vulnId, tab)
-      .then((data) => {
-        if (!cancelled) applyArtifact(data)
-      })
-      .catch((e) => {
-        if (!cancelled) setContent(String(e))
-      })
+    const load =
+      tab === 'failure'
+        ? api.getFailureReasons(vulnId).then((data) => {
+            if (!cancelled) applyFailureReasons(data)
+          })
+        : api.getArtifact(vulnId, tab).then((data) => {
+            if (!cancelled) applyArtifact(data)
+          })
+    load.catch((e) => {
+      if (!cancelled) setContent(String(e))
+    })
     return () => {
       cancelled = true
     }
@@ -387,8 +405,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const canResumePoc = Boolean(vuln.poc_session)
   const artifactTabs = (
     closed
-      ? (['report', 'poc', 'nuclei', 'exp', 'logs'] as Tab[])
-      : (['report', 'poc', 'nuclei', 'exp', 'logs', 'shell'] as Tab[])
+      ? (['report', 'poc', 'nuclei', 'exp', 'logs', 'failure'] as Tab[])
+      : (['report', 'poc', 'nuclei', 'exp', 'logs', 'shell', 'failure'] as Tab[])
   )
 
   const saveAliases = async () => {
@@ -687,7 +705,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 </a>
               )}
             </div>
-            {(['report', 'poc', 'nuclei', 'exp', 'logs'] as Tab[]).map((t) => (
+            {(['report', 'poc', 'nuclei', 'exp', 'logs', 'failure'] as Tab[]).map((t) => (
               <TabsContent key={t} value={t}>
                 {t === 'poc' && (
                   <PocRunPanel vulnId={vulnId} dockerStatus={env?.status} />
@@ -707,10 +725,20 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                       collapsedHeight={400}
                     />
                   )
-                ) : t === 'report' ? (
+                ) : t === 'report' || t === 'failure' ? (
                   <MarkdownView
-                    text={content === '加载中…' || content === '(空)' ? '' : content}
-                    placeholder={content === '加载中…' ? '加载中…' : '(空)'}
+                    text={
+                      content === '加载中…' || content === '(空)' || content === '(无)'
+                        ? ''
+                        : content
+                    }
+                    placeholder={
+                      content === '加载中…'
+                        ? '加载中…'
+                        : t === 'failure'
+                          ? '暂无失败原因文档'
+                          : '(空)'
+                    }
                     collapsedHeight={400}
                   />
                 ) : (
@@ -731,7 +759,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               </TabsContent>
             )}
           </Tabs>
-          {vuln.artifact && tab !== 'shell' && tab !== 'logs' && (
+          {vuln.artifact && tab !== 'shell' && tab !== 'logs' && tab !== 'failure' && (
             <>
               <Separator className="mt-3 mb-2" />
               <p className="text-xs text-muted-foreground">
