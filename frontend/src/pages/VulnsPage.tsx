@@ -321,21 +321,26 @@ export default function VulnsPage() {
               variant="outline"
               className="h-7 px-2 text-xs"
               disabled={downloading || checkedCount === 0}
+              title={checkedCount === 0 ? '请先勾选漏洞' : `导出选中为 kb/ 知识库包`}
               onClick={() => runDownload(() => api.downloadVulnPacks([...checkedIds]))}
             >
               <Download className="size-3" />
-              下载选中{checkedCount > 0 ? ` (${checkedCount})` : ''}
+              导出选中{checkedCount > 0 ? ` (${checkedCount})` : ''}
             </Button>
             <Button
               size="sm"
               variant="outline"
               className="h-7 px-2 text-xs"
               disabled={downloading || completedCount === 0}
-              title={completedCount === 0 ? '暂无 completed 漏洞' : `打包 ${completedCount} 条已完成`}
+              title={
+                completedCount === 0
+                  ? '暂无 completed 漏洞'
+                  : `导出 ${completedCount} 条已完成为可提交的 kb/ 知识库包`
+              }
               onClick={() => runDownload(() => api.downloadCompletedPacks())}
             >
               <Package className="size-3" />
-              全部已完成{completedCount > 0 ? ` (${completedCount})` : ''}
+              导出知识库{completedCount > 0 ? ` (${completedCount})` : ''}
             </Button>
           </div>
           {sorted.length > 0 && (

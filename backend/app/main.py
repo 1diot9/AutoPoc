@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api import auto, docker_api, exploit, jobs, migration, shell, system, vulns
+from .api import auto, docker_api, exploit, jobs, kb, migration, shell, system, vulns
 from .models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, init_db
 from .services.live_log import live_log
 
@@ -23,6 +23,7 @@ app.include_router(shell.router)
 app.include_router(auto.router)
 app.include_router(exploit.router)
 app.include_router(migration.router)
+app.include_router(kb.router)
 
 
 @app.on_event("startup")
@@ -31,6 +32,7 @@ def on_startup() -> None:
     _reset_stale_states()
     _sync_kb_mcp_config()
     _sync_backup_scheduler()
+    _sync_repo_kb()
     from .services.log_cleaner import start_background_cleaner
     from .services.image_cleaner import start_background_cleaner as start_image_cleaner
 
@@ -165,6 +167,36 @@ def _reset_stale_states() -> None:
 
         if stale_jobs or stale_vulns:
             db.commit()
+
+
+def _sync_repo_kb() -> None:
+    """启动时从仓库 kb/ 补缺导入已贡献的漏洞（不覆盖本地同 identifier）。"""
+    import logging
+
+    from .services import kb_pack
+
+    log = logging.getLogger("autopoc.kb")
+    kb = kb_pack.repo_kb_dir()
+    if not kb.is_dir():
+        return
+    # 仅当存在带 meta.json 的条目时才导入
+    if not any((p / "meta.json").is_file() for p in kb.iterdir() if p.is_dir()):
+        return
+    try:
+        with SessionLocal() as db:
+            stats = kb_pack.sync_repo_kb(db, replace=False)
+        log.info(
+            "kb sync: imported=%s skipped=%s failed=%s",
+            stats.imported,
+            stats.skipped,
+            stats.failed,
+        )
+        for w in stats.warnings[:20]:
+            log.warning("kb sync: %s", w)
+        for e in stats.errors[:20]:
+            log.error("kb sync: %s", e)
+    except Exception:  # noqa: BLE001
+        log.exception("kb sync failed")
 
 
 @app.get("/api/health")

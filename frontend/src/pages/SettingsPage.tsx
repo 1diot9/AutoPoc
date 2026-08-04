@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type BackupFile, type BackupStatus, type DockerImagePruneResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -24,6 +24,7 @@ const NAV_ITEMS = [
   { id: 'mcp', label: '漏洞库 MCP' },
   { id: 'log', label: '日志清理' },
   { id: 'images', label: '镜像清理' },
+  { id: 'kb', label: '知识库' },
   { id: 'migration', label: '跨机器迁移' },
 ] as const
 
@@ -686,6 +687,10 @@ export default function SettingsPage() {
       </div>
 
       {/* ── 跨机器迁移 ────────────────────────────────────────────── */}
+      <div id="section-kb">
+        <KnowledgeBaseCard />
+      </div>
+
       <div id="section-migration">
         <MigrationCard />
       </div>
@@ -1030,6 +1035,124 @@ function ImageCleanCard({
   )
 }
 
+
+function KnowledgeBaseCard() {
+  const [importing, setImporting] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [replace, setReplace] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [detail, setDetail] = useState<KbImportResult | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const applyResult = (result: KbImportResult) => {
+    setDetail(result)
+    setMsg(result.message)
+    if (result.errors.length > 0) {
+      setErr(result.errors.slice(0, 5).join('；'))
+    }
+  }
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setImporting(true)
+    setMsg(null)
+    setErr(null)
+    setDetail(null)
+    try {
+      const result = await api.importKbZip(file, replace)
+      applyResult(result)
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setImporting(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleSync = async () => {
+    setSyncing(true)
+    setMsg(null)
+    setErr(null)
+    setDetail(null)
+    try {
+      const result = await api.syncRepoKb(replace)
+      applyResult(result)
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>知识库导入 / 同步</CardTitle>
+        <CardDescription>
+          与整库迁移不同：仅合并可提交的{' '}
+          <code className="text-xs">{'kb/{slug}/'}</code>{' '}
+          条目（report / PoC / Nuclei / Exp；闭源含 docs）。导出请在漏洞列表使用「导出知识库」。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="kb-replace"
+            checked={replace}
+            onCheckedChange={(v) => setReplace(!!v)}
+          />
+          <Label htmlFor="kb-replace" className="text-sm cursor-pointer">
+            覆盖已存在同 identifier 的 completed 条目（默认跳过）
+          </Label>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium">导入 zip</p>
+          <p className="text-xs text-muted-foreground">
+            上传社区贡献或本机导出的知识库包（根目录为 kb/ 或直接多条 slug 目录）。
+          </p>
+          <Button
+            variant="outline"
+            onClick={() => fileRef.current?.click()}
+            disabled={importing}
+          >
+            {importing ? '导入中…' : '选择 zip 并导入'}
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".zip"
+            className="hidden"
+            onChange={(e) => void handleImport(e)}
+          />
+        </div>
+
+        <Separator />
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium">同步仓库 kb/</p>
+          <p className="text-xs text-muted-foreground">
+            扫描本仓库根目录的 kb/，按 identifier 补缺导入（启动时也会自动补缺一次）。
+          </p>
+          <Button onClick={() => void handleSync()} disabled={syncing}>
+            {syncing ? '同步中…' : '立即同步仓库 kb/'}
+          </Button>
+        </div>
+
+        {msg && <p className="text-sm text-green-500">{msg}</p>}
+        {err && <p className="text-sm text-destructive">{err}</p>}
+        {detail && detail.warnings.length > 0 && (
+          <p className="text-xs text-muted-foreground break-all">
+            警告：{detail.warnings.slice(0, 8).join('；')}
+            {detail.warnings.length > 8 ? '…' : ''}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
 
 function MigrationCard() {
   const [exporting, setExporting] = useState(false)

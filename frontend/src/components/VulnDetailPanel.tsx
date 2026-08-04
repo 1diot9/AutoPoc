@@ -447,7 +447,11 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 size="sm"
                 variant="outline"
                 disabled={busy || !vuln.artifact}
-                title={vuln.artifact ? '打包下载 report / poc / nuclei / exp（Enten：{组件名}/…）' : '暂无产物'}
+                title={
+                  vuln.artifact
+                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei / exp；闭源含 docs）'
+                    : '暂无产物'
+                }
                 onClick={async () => {
                   setBusy(true)
                   setError(null)
@@ -461,9 +465,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 }}
               >
                 <Download className="size-3.5" />
-                打包下载
-              </Button>
-              <Button
+                导出知识库
+              </Button>              <Button
                 size="sm"
                 variant="outline"
                 className="text-destructive hover:text-destructive"

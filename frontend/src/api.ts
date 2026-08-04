@@ -237,6 +237,17 @@ export type BackupStatus = {
   files: BackupFile[]
 }
 
+export type KbImportResult = {
+  ok: boolean
+  replace: boolean
+  imported: number
+  skipped: number
+  failed: number
+  warnings: string[]
+  errors: string[]
+  message: string
+}
+
 export type LogCleanResult = {
   deleted_count: number
   freed_bytes: number
@@ -513,7 +524,7 @@ export const api = {
     URL.revokeObjectURL(url)
   },
   downloadVulnPack: (id: number) =>
-    api.downloadBlob(api.vulnPackDownloadUrl(id), undefined, `vuln-${id}-artifacts.zip`),
+    api.downloadBlob(api.vulnPackDownloadUrl(id), undefined, `autopoc-kb-${id}.zip`),
   downloadVulnPacks: (ids: number[]) =>
     api.downloadBlob(
       '/api/vulns/download',
@@ -522,10 +533,10 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids }),
       },
-      `autopoc-selected-${ids.length}.zip`,
+      `autopoc-kb-selected-${ids.length}.zip`,
     ),
   downloadCompletedPacks: () =>
-    api.downloadBlob(api.completedPackDownloadUrl(), undefined, 'autopoc-completed.zip'),
+    api.downloadBlob(api.completedPackDownloadUrl(), undefined, 'autopoc-kb-completed.zip'),
   getPhaseLog: async (vulnId: number, phaseRunId: number) => {
     const res = await fetch(`/api/vulns/${vulnId}/phases/${phaseRunId}/log`)
     if (!res.ok) throw new Error(await res.text())
@@ -692,6 +703,23 @@ export const api = {
     }),
   deleteBackup: (filename: string) =>
     request<{ ok: boolean }>(`/api/migration/backup/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+
+  // ── 知识库 kb/ 导入与同步 ────────────────────────────────────────────────
+  importKbZip: async (file: File, replace = false) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch(`/api/kb/import?replace=${replace}`, {
+      method: 'POST',
+      body: fd,
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(text || res.statusText)
+    }
+    return res.json() as Promise<KbImportResult>
+  },
+  syncRepoKb: (replace = false) =>
+    request<KbImportResult>(`/api/kb/sync-repo?replace=${replace}`, { method: 'POST' }),
 }
 
 export function modeLabel(mode: string | null | undefined): string {

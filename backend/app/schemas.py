@@ -482,3 +482,14 @@ class BackupStatusOut(BaseModel):
     last_backup_file: str | None = None
     last_error: str | None = None
     files: list[BackupFileOut] = []
+
+
+class KbImportResultOut(BaseModel):
+    ok: bool
+    replace: bool = False
+    imported: int = 0
+    skipped: int = 0
+    failed: int = 0
+    warnings: list[str] = []
+    errors: list[str] = []
+    message: str = ""

@@ -66,12 +66,12 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 | 路由 | 说明 |
 |------|------|
-| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现 |
+| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现、**导出知识库**（`kb/{slug}/` zip） |
 | `/auto` 自动模式 | 对未 `completed` 的开源漏洞排队跑 `docker` → `poc` |
 | `/exploit` 漏洞利用 | 按组件筛选，对已有产物批量跑 Nuclei / Python PoC（仅授权目标） |
 | `/containers` 容器监控 | 查看 / 停止 `autopoc-*` 靶场容器 |
 | `/jobs` 任务列表 | 创建开源收集或闭源添加；查看任务日志与文档 |
-| `/settings` 设置 | 容器资源、PoC Observer、代理池、漏洞库 MCP、日志清理、跨机迁移/备份 |
+| `/settings` 设置 | 容器资源、PoC Observer、代理池、漏洞库 MCP、**知识库导入/同步**、日志清理、跨机迁移/备份 |
 
 ---
 
@@ -136,9 +136,21 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 | **PoC 代理池** | 网页一键 / 批量跑 PoC 时轮换 HTTP(S) 代理；支持批量粘贴 |
 | **漏洞库 MCP** | 启动/停止 HTTP 版 `autopoc-vuln-kb`（见下文） |
 | **日志清理** | 按保留天数清理过期 live 日志等；可后台定时 |
+| **知识库** | 导入社区/本机导出的 `kb/` zip；同步仓库根目录 `kb/`（按 identifier 补缺） |
 | **跨机器迁移** | 导出/导入 `data/`（`app.db` + `jobs/` + `auto/`）tar.gz；定时备份到本地目录并保留最近 N 份 |
 
 ---
+
+## 知识库贡献（`kb/`）
+
+仓库根目录 `kb/` 存放可 git 提交的已完成漏洞（开源产物 + 闭源 `docs/`）。与运行时 `data/` 分离：
+
+1. 本机将漏洞做到 `completed` 后，在漏洞列表点 **导出知识库**（或导出选中 / 详情单条）
+2. 解压得到 `kb/{slug}/meta.json` + `report.md` + `poc/` + `nuclei/` + `exp/`（闭源另有 `docs/`）
+3. 拷入 fork 的 `kb/`，确认脱敏后开 PR
+4. 他人 pull 后启动服务会自动补缺导入；也可在设置页手动同步 / 导入 zip
+
+规范与脱敏说明见 [`kb/README.md`](kb/README.md)。整库搬家仍用「跨机器迁移」tar.gz。
 
 ## 环境变量（可选，前缀 `AUTOPOC_`）
 

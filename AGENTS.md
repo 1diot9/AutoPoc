@@ -10,7 +10,7 @@
 AutoPoc/
 ├── backend/                 # FastAPI + SQLite
 │   └── app/
-│       ├── api/             # 路由：jobs / vulns / auto / docker / system / shell
+│       ├── api/             # 路由：jobs / vulns / auto / docker / system / shell / kb / migration
 │       ├── prompts/         # Codex 阶段提示词（*.md）
 │       ├── services/
 │       │   ├── pipeline/    # discover / docker / poc / auto 编排
@@ -18,6 +18,7 @@ AutoPoc/
 │       │   ├── docker_service.py
 │       │   ├── live_log.py
 │       │   ├── paths.py     # data/ 路径约定
+│       │   ├── kb_pack.py   # 可提交知识库打包 / 导入
 │       │   └── vuln_kb.py   # Agent 漏洞库查询
 │       ├── mcp/             # autopoc-vuln-kb MCP（stdio + HTTP）
 │       ├── models.py
@@ -30,6 +31,8 @@ AutoPoc/
 │   └── examples/enten/
 ├── tools/                   # Codex 复现用宿主侧辅助工具（可提交）
 │   └── java/                # JNDI/LDAP 等 Java 复现工具（如 JNDIInject jar）
+├── kb/                      # 可提交知识库种子（completed 产物；gitignore 不忽略）
+│   └── {slug}/              # meta.json + report/poc/nuclei/exp（闭源含 docs/）
 ├── data/                    # 运行时数据（勿提交敏感产物）
 │   ├── app.db
 │   ├── jobs/{job_id}/...
@@ -199,9 +202,18 @@ frontend/src/
 
 ---
 
+## 知识库贡献（`kb/`）
+
+- 可提交种子：仓库根 `kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei/exp；闭源另含 `docs/`）。
+- 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。
+- 导入：`POST /api/kb/import`（zip）、`POST /api/kb/sync-repo`（扫描仓库 `kb/`）；启动时补缺同步。按 `identifier` 去重，默认不覆盖已有 completed。
+- 与 `/api/migration` 整库 tar.gz 分工：前者社区贡献，后者本机全量搬迁。细则见 `kb/README.md`。
+
+---
+
 ## Agent 改动原则
 
 1. 保持前后端约定一致：改 API / schema 时同步 `frontend/src/api.ts`。
 2. 改产物格式时同步 `templates/` 与 `prompts/poc*.md`。
-3. 不要提交 `data/` 运行时状态、`.DS_Store`、本地 `labs/` 实验垃圾。
+3. 不要提交 `data/` 运行时状态、`.DS_Store`、本地 `labs/` 实验垃圾；**可以**提交脱敏后的 `kb/` 条目。
 4. UI 文案与用户可见说明优先中文；与现有页面语气一致。
