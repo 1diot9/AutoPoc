@@ -15,6 +15,7 @@ from ..schemas import (
 )
 from ..services.docker_service import build_target_url, docker_service
 from ..services.image_cleaner import normalize_mode, run_cleanup
+from ..services.lab_recreate import LabRecreateError, recreate_and_start
 
 router = APIRouter(prefix="/api/docker", tags=["docker"])
 
@@ -185,40 +186,100 @@ def get_vuln_docker(vuln_id: int, db: Session = Depends(get_db)):
     return DockerEnvOut.model_validate(_sync_status(env, db))
 
 
+def _check_start_ports(env: DockerEnv) -> None:
+    """容器未在跑时，检测靶场/调试端口是否被占用。"""
+    ports_to_check: list[tuple[str, int]] = []
+    if env.host_port:
+        ports_to_check.append(("靶场", env.host_port))
+    if env.jdwp_host_port:
+        ports_to_check.append(("JDWP", env.jdwp_host_port))
+    if env.inspect_host_port:
+        ports_to_check.append(("Inspect", env.inspect_host_port))
+    if env.debugpy_host_port:
+        ports_to_check.append(("debugpy", env.debugpy_host_port))
+
+    conflicts: list[str] = []
+    for label, port in ports_to_check:
+        if docker_service.is_port_in_use(port):
+            conflicts.append(f"{label}端口 {port}")
+
+    if conflicts:
+        raise HTTPException(
+            409,
+            f"端口冲突：{', '.join(conflicts)} 已被占用，请先释放该端口或在靶场设置中更换端口后再启动。",
+        )
+
+
 @router.post("/vulns/{vuln_id}/start", response_model=DockerEnvOut)
 def start_container(vuln_id: int, db: Session = Depends(get_db)):
-    env = _env_for_vuln(db, vuln_id)
-    if not env.container_id:
+    vuln = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.docker_env))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not vuln or not vuln.docker_env:
+        raise HTTPException(404, "docker env not found")
+    env = vuln.docker_env
+
+    if not env.container_id and not env.container_name and not env.image:
         raise HTTPException(400, "no container_id")
 
-    # 若容器已停止，检测所有预计占用的端口是否被其他进程占用
-    current_status = docker_service.container_status(env.container_id)
-    if current_status != "running":
-        ports_to_check: list[tuple[str, int]] = []
-        if env.host_port:
-            ports_to_check.append(("靶场", env.host_port))
-        if env.jdwp_host_port:
-            ports_to_check.append(("JDWP", env.jdwp_host_port))
-        if env.inspect_host_port:
-            ports_to_check.append(("Inspect", env.inspect_host_port))
-        if env.debugpy_host_port:
-            ports_to_check.append(("debugpy", env.debugpy_host_port))
+    if not docker_service.ping():
+        raise HTTPException(503, "docker unavailable")
 
-        conflicts: list[str] = []
-        for label, port in ports_to_check:
-            if docker_service.is_port_in_use(port):
-                conflicts.append(f"{label}端口 {port}")
+    current_status = (
+        docker_service.container_status(env.container_id) if env.container_id else "absent"
+    )
 
-        if conflicts:
-            raise HTTPException(
-                409,
-                f"端口冲突：{', '.join(conflicts)} 已被占用，请先释放该端口或在靶场设置中更换端口后再启动。",
-            )
+    # 容器还在：端口检查后直接 start
+    if current_status != "absent":
+        if current_status != "running":
+            _check_start_ports(env)
+        try:
+            env.status = docker_service.start(env.container_id)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(500, str(exc)) from exc
+        db.commit()
+        db.refresh(env)
+        return DockerEnvOut.model_validate(env)
 
+    # 容器已不存在（常见于镜像清理删掉已停容器）：按 docker/ 产物自动重建
+    _check_start_ports(env)
     try:
-        env.status = docker_service.start(env.container_id)
-    except Exception as exc:  # noqa: BLE001
+        result = recreate_and_start(
+            job_id=vuln.job_id,
+            vuln_id=vuln.id,
+            identifier=vuln.identifier,
+            image=env.image,
+            container_name=env.container_name,
+            host_port=env.host_port,
+            container_port=env.container_port,
+            jdwp_host_port=env.jdwp_host_port,
+            jdwp_container_port=env.jdwp_container_port,
+            inspect_host_port=env.inspect_host_port,
+            inspect_container_port=env.inspect_container_port,
+            debugpy_host_port=env.debugpy_host_port,
+            debugpy_container_port=env.debugpy_container_port,
+            memory_limit=env.memory_limit,
+            cpu_limit=env.cpu_limit,
+        )
+    except LabRecreateError as exc:
         raise HTTPException(500, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"重建靶场失败：{exc}") from exc
+
+    env.container_id = result.get("container_id") or env.container_id
+    if result.get("container_name"):
+        env.container_name = result["container_name"]
+    if result.get("image"):
+        env.image = result["image"]
+    if result.get("target_url"):
+        env.target_url = result["target_url"]
+    elif env.host_port and not env.target_url:
+        env.target_url = build_target_url(env.host_port)
+    env.status = result.get("status") or docker_service.container_status(env.container_id)
+
     db.commit()
     db.refresh(env)
     return DockerEnvOut.model_validate(env)
