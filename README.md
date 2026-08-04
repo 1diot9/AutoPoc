@@ -210,12 +210,14 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 | 工具 | 用途 |
 |------|------|
 | `search_vulns` | 检索（固定 completed；严重度默认 critical） |
-| `run_nuclei` | 启动后台扫描（立刻返回 `job_id`；单次最多 10 条规则） |
+| `run_nuclei` | 启动后台扫描（立刻返回 `job_id`；单次最多 10 条漏洞） |
 | `get_nuclei_result` | 轮询扫描任务；完成一条 `results` 就多一条 |
 | `get_poc_meta` | 可运行 `.py` 与精简 CLI（`flag` / `required` / `arg_type` / `help`） |
 | `run_poc` | 启动后台 PoC（立刻返回 `job_id`；args 为 CLI flag 键，如 `{"--url":"http://x","--check":true}`） |
 | `get_poc_result` | 轮询 PoC 任务；`status=running\|done\|failed`，完成后含 command/exit_code/stdout/stderr |
 | `get_vuln` / `get_artifact` | 元数据与产物文本（报告 / PoC 等） |
+
+各工具的**参数说明与示例输入/输出**见 [`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)。
 
 定位：定组件后查库 → `run_nuclei` 启动后台扫描 → `get_nuclei_result` 轮询 →（可选）`get_poc_meta` / `run_poc` / `get_poc_result` 验证 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s；`run_poc` 单次超时默认取服务配置（最长 600s）。
 

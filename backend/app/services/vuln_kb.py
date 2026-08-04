@@ -6,7 +6,6 @@ MCP：get_poc_meta_mcp / run_poc_mcp / get_poc_result（CLI flag 键，异步 jo
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 import uuid
@@ -34,7 +33,10 @@ DEFAULT_POC_OUTPUT_CHARS = 50_000
 HARD_POC_OUTPUT_MAX = 200_000
 DEFAULT_NUCLEI_OUTPUT_CHARS = 50_000
 HARD_NUCLEI_OUTPUT_MAX = 200_000
-MAX_NUCLEI_RULES = 10
+# 单次 run_nuclei 最多选多少条漏洞（按 vuln 条数，不按展开后的 yaml 模板数）
+MAX_NUCLEI_VULNS = 10
+# 兼容旧名
+MAX_NUCLEI_RULES = MAX_NUCLEI_VULNS
 DEFAULT_NUCLEI_TIMEOUT = 300
 NUCLEI_JOB_TTL_S = 3600
 POC_JOB_TTL_S = 3600
@@ -879,9 +881,9 @@ def _prepare_nuclei_scan(
             continue
         seen.add(vid)
         ids.append(vid)
-    if len(ids) > MAX_NUCLEI_RULES:
+    if len(ids) > MAX_NUCLEI_VULNS:
         raise VulnKbError(
-            f"vuln_ids too many (max {MAX_NUCLEI_RULES}, got {len(ids)})",
+            f"vuln_ids too many (max {MAX_NUCLEI_VULNS}, got {len(ids)})",
             code="bad_request",
         )
 
@@ -945,21 +947,6 @@ def _prepare_nuclei_scan(
         raise VulnKbError(
             "no nuclei templates among selected vulns",
             code="not_found",
-        )
-    if total_templates > MAX_NUCLEI_RULES:
-        detail = [
-            {
-                "vuln_id": item["vuln_id"],
-                "identifier": item["identifier"],
-                "template_count": len(item["templates"]),
-                "templates": item["template_paths"],
-            }
-            for item in per_vuln
-        ]
-        raise VulnKbError(
-            f"too many nuclei rules (max {MAX_NUCLEI_RULES}, got {total_templates}); "
-            f"reduce vuln_ids. per_vuln={json.dumps(detail, ensure_ascii=False)}",
-            code="bad_request",
         )
 
     try:

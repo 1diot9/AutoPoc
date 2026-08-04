@@ -244,7 +244,7 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             Field(
                 description=(
                     "漏洞库 ID 列表（建议先 search_vulns）；"
-                    f"最多 {vuln_kb.MAX_NUCLEI_RULES} 个，且展开后模板总数也不得超过该上限"
+                    f"最多 {vuln_kb.MAX_NUCLEI_VULNS} 条漏洞（按条数，不按 yaml 模板数）"
                 ),
             ),
         ],
