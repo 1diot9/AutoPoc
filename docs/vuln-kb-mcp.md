@@ -113,6 +113,8 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 ### 示例输出
 
+列表项为身份字段，**不含** `summary`（减少候选列表 token；需要简介时调 [`get_vuln`](#7-get_vuln)）。`q` 仍可模糊匹配库内 `summary`。
+
 ```json
 {
   "count": 3,
@@ -124,7 +126,6 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
       "id": 365,
       "identifier": "CVE-2024-21683",
       "title": "Confluence Data Center & Server 认证 RCE",
-      "summary": "Confluence Data Center & Server 5.2 引入的 RCE 漏洞……",
       "component": "confluence",
       "vuln_type": "rce",
       "severity": "critical"
@@ -133,7 +134,6 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
       "id": 363,
       "identifier": "CVE-2024-21674",
       "title": "Confluence Data Center & Server 未授权 RCE",
-      "summary": "……",
       "component": "confluence",
       "vuln_type": "rce",
       "severity": "critical"

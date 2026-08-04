@@ -100,7 +100,7 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             Field(description="返回条数上限，默认 10，最大 50", ge=1, le=50),
         ] = 10,
     ) -> str:
-        """检索漏洞库条目；固定 completed，严重度默认 critical。返回短摘要。"""
+        """检索漏洞库条目；固定 completed，严重度默认 critical。返回候选身份字段（不含 summary，详见 get_vuln）。"""
         try:
             return _json(
                 vuln_kb.search_vulns(

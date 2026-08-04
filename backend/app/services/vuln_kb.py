@@ -260,11 +260,11 @@ def _resolve_file_across_kinds(
 
 
 def _vuln_hit(row: Vulnerability) -> dict[str, Any]:
+    """search_vulns 列表条目：不含 summary（详情见 get_vuln）。"""
     return {
         "id": row.id,
         "identifier": row.identifier,
         "title": row.title,
-        "summary": row.summary,
         "component": row.component,
         "vuln_type": row.vuln_type,
         "severity": row.severity,
@@ -287,7 +287,10 @@ def search_vulns(
     limit: int = DEFAULT_SEARCH_LIMIT,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """检索漏洞；固定 status=completed；严重度默认 critical。"""
+    """检索漏洞；固定 status=completed；严重度默认 critical。
+
+    列表项不含 summary（详见 get_vuln）；q 仍可匹配库内 summary。
+    """
     own_session = db is None
     if own_session:
         db = SessionLocal()
