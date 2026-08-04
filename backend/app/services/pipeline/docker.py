@@ -21,6 +21,8 @@ from .util import (
     format_resume_instruction,
     lab_container_naming,
     load_json_file,
+    load_poc_result_meta,
+    poc_is_completed,
 )
 
 _CONTAINER_SLOT_POLL_SECONDS = 60
@@ -347,7 +349,32 @@ class DockerMixin:
                         source="pipeline",
                         level="INFO",
                     )
-                vuln.status = "docker_ready"
+                # 重跑 docker 时：若磁盘上已有完整 poc 产物，恢复 completed，勿降为 docker_ready
+                poc_work = paths.vuln_dir(job_id, vuln.id)
+                report = paths.report_path(job_id, vuln.id)
+                nuclei = paths.nuclei_dir(job_id, vuln.id)
+                exp = paths.exp_dir(job_id, vuln.id)
+                if poc_is_completed(poc_work, report, nuclei, exp, load_poc_result_meta(poc_work)):
+                    vuln.status = "completed"
+                    vuln.error = None
+                    removed = paths.clear_vuln_failure_reasons(job_id, vuln.id)
+                    if removed:
+                        live_log.append_vuln(
+                            job_id,
+                            vuln.id,
+                            f"已删除失败原因文档：{', '.join(removed)}（completed）",
+                            source="pipeline",
+                            level="INFO",
+                        )
+                    live_log.append_vuln(
+                        job_id,
+                        vuln.id,
+                        "靶场就绪且 poc 产物已齐，状态恢复为 completed",
+                        source="pipeline",
+                        level="INFO",
+                    )
+                else:
+                    vuln.status = "docker_ready"
                 self._finish_phase_run(
                     db,
                     run,
