@@ -53,6 +53,38 @@ def split_extra_flags(extra_flags: str | None) -> list[str]:
     return [f for f in str(extra_flags).split() if f]
 
 
+def _is_code_protocol_template(path: Path) -> bool:
+    """粗检 YAML 顶层是否含 code: 协议块（code 模板需 nuclei -code 才会加载）。"""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # 顶层 key：无缩进的 `code:`（允许尾随空格/注释）
+        if line[:1] not in (" ", "\t") and stripped.startswith("code:"):
+            return True
+    return False
+
+
+def templates_need_code_flag(templates: list[Path]) -> bool:
+    return any(_is_code_protocol_template(t) for t in templates)
+
+
+def _with_code_flag_if_needed(extra: list[str], templates: list[Path]) -> list[str]:
+    """code 协议模板未显式带 -code / -enable-code 时自动补上，避免 FTL no templates。"""
+    out = list(extra)
+    if not templates_need_code_flag(templates):
+        return out
+    lowered = {f.lower() for f in out}
+    if "-code" in lowered or "-enable-code" in lowered:
+        return out
+    out.append("-code")
+    return out
+
+
 def _build_cmd(
     nuclei_bin: str,
     templates: list[Path],
@@ -70,7 +102,7 @@ def _build_cmd(
         for t in templates:
             cmd.extend(["-t", str(t)])
     cmd.extend(["-l", targets_file, "-j", "-silent", "-no-color"])
-    cmd.extend(extra)
+    cmd.extend(_with_code_flag_if_needed(extra, templates))
     return cmd
 
 
