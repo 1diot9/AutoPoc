@@ -53,3 +53,14 @@ Rules:
 - Pipeline **completed** requires: full suite (`../report.md` + PoC + `../nuclei/*.yaml` + paired `../exp/{app}/*.go`+`*.yml`) **and** `reproduction_result=success` **and** `nuclei_result=hit`. Write honest values even if that means the phase will be marked failed.
 - Prefer filling any missing required artifacts from confirmed facts; set `exp_path` only if files exist.
 - After writing `result.json` and `failure_reason.md`, print one short confirmation line and stop.
+
+## Cross-vuln poc memory (conditional)
+If the prompt includes a **PoC memory write** section (prior failure → recovery), update or create Markdown under `_memory/` (symlink to the component memory directory):
+
+- Prefer **updating** an existing `.md` when one fits; otherwise create `reproduce.md` (or a clear topic name).
+- Document must include: **复现要点** (critical reproduction path) and **复现注意点** (pitfalls).
+- Concise Chinese. Do not dump unrelated session chatter.
+
+If there is no memory-write section, do **not** create memory docs (first-try clean success is not persisted).
+
+Optional: you may also leave `memory_update.md` in this working directory; the pipeline will merge it into the component memory dir if `_memory/` was not updated.

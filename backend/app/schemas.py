@@ -236,6 +236,7 @@ class SettingsOut(BaseModel):
     review_max_rejects: int = 2
     docker_memory_enabled: bool = True
     docker_memory_top_k: int = 3
+    poc_memory_enabled: bool = True
     metrics_cohort: str = "baseline"
 
     model_config = {"from_attributes": True}
@@ -267,6 +268,7 @@ class SettingsUpdate(BaseModel):
     review_max_rejects: int | None = None
     docker_memory_enabled: bool | None = None
     docker_memory_top_k: int | None = None
+    poc_memory_enabled: bool | None = None
     metrics_cohort: str | None = None
 
 

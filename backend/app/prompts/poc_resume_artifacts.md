@@ -11,6 +11,7 @@ Do **not** restart research from scratch. Reuse prior findings and files already
 Only dig deeper into exploit research if you cannot complete a missing artifact from what you already know.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Goals (artifacts first)
 1. Fill every `MISSING` item from the progress scan:

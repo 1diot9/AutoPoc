@@ -207,6 +207,8 @@ class AppSettings(Base):
     # Docker 跨漏洞 Memory
     docker_memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     docker_memory_top_k: Mapped[int] = mapped_column(Integer, default=3)
+    # PoC 跨漏洞 Memory（复现要点）
+    poc_memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # 实验 cohort 标签（写入 auto summary / metrics）
     metrics_cohort: Mapped[str] = mapped_column(String(64), default="baseline")
 
@@ -489,6 +491,13 @@ def _migrate_app_settings() -> None:
             conn.execute(
                 text(
                     "ALTER TABLE app_settings ADD COLUMN docker_memory_top_k INTEGER DEFAULT 3"
+                )
+            )
+        if "poc_memory_enabled" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN poc_memory_enabled "
+                    "BOOLEAN DEFAULT 1"
                 )
             )
         if "metrics_cohort" not in names:

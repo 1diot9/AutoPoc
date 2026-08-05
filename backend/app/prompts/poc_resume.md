@@ -18,6 +18,7 @@ Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
 - Do **not** restart from scratch. Reuse prior findings and files already on disk.
 - Prefer the **Pipeline progress scan** section (if present) over re-litigating inventory.
 - If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+- If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Goals (unchanged completed bar)
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).

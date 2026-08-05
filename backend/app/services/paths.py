@@ -162,9 +162,10 @@ def clear_review_artifacts(work: Path) -> list[str]:
     return removed
 
 
-# --- Docker Memory（跨漏洞，按组件目录存 Markdown）---
+# --- Memory（跨漏洞，按组件目录存 Markdown）---
 
 def memory_dir() -> Path:
+    """Docker 构建记忆根目录：data/memory/docker/"""
     from ..config import DATA_DIR
 
     path = DATA_DIR / "memory" / "docker"
@@ -174,6 +175,21 @@ def memory_dir() -> Path:
 
 def memory_component_dir(component_slug: str) -> Path:
     path = memory_dir() / (component_slug or "unknown")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def poc_memory_dir() -> Path:
+    """PoC 复现记忆根目录：data/memory/poc/"""
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "memory" / "poc"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def poc_memory_component_dir(component_slug: str) -> Path:
+    path = poc_memory_dir() / (component_slug or "unknown")
     path.mkdir(parents=True, exist_ok=True)
     return path
 

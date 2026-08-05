@@ -392,6 +392,22 @@ export default function SettingsPage() {
                   </p>
                 </span>
               </label>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.poc_memory_enabled ?? true)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, poc_memory_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 PoC Memory</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    按组件目录存复现要点；开跑只注入文档名；曾失败/接续后成功时才写入
+                    （data/memory/poc/&#123;component&#125;/）
+                  </p>
+                </span>
+              </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="review-max">最大打回次数</Label>

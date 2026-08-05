@@ -4,6 +4,8 @@ You are helping AutoPoc reproduce one vulnerability (Java, Node.js, **or** Pytho
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
+If a **PoC memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined).
+
 ## AutoPoc vulnerability knowledge base MCP (`autopoc-vuln-kb`)
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when this MCP is available):

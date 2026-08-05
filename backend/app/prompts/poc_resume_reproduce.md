@@ -11,6 +11,7 @@ Pipeline scanned disk: **required artifacts are already on disk** (report / PoC 
 Do **not** rewrite artifacts from scratch. Reuse and minimally fix existing scripts/templates on disk.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Goals (reproduction first)
 1. Re-read existing PoC / report / `failure_reason.md` to understand what already failed.

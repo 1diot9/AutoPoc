@@ -7,6 +7,7 @@ On-disk files and the progress scan are authoritative — do not assume prior ch
 - External `target_url` only; **no** Docker / shell / debug MCP.
 - Reproduction may already be `success`; focus on Nuclei templates that **hit** the authorized target.
 - Update `result.json` (`nuclei_result` / `nuclei_output`).
+- If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Nuclei priority
 1. **Search public templates first** ([projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates), local `nuclei-templates` / `nuclei -tl`) by CVE / component.

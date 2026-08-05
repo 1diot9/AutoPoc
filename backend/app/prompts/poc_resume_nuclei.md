@@ -11,6 +11,7 @@ Pipeline scanned disk: **artifacts are on disk** and `reproduction_result` is al
 Do **not** restart PoC research or rewrite Enten/report from scratch unless templates clearly cannot work.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Goals (nuclei first)
 1. **Prefer public templates before rewriting from scratch:**

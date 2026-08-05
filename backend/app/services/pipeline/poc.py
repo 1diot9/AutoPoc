@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from ...config import ROOT_DIR, settings
 from ...models import AppSettings, Artifact, PhaseRun, SessionLocal, Vulnerability
-from .. import paths
+from .. import paths, poc_memory
 from ..aliases import parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
@@ -181,6 +181,47 @@ class PocMixin:
             review_ctx = format_review_feedback_context(work)
             progress = assess_poc_progress(work, report, nuclei, exp)
             is_session_resume = bool(use_resume and session_id)
+
+            memory_ctx = ""
+            memory_write_ctx = ""
+            component_label = vuln.component or (
+                vuln.job.component if vuln.job else None
+            )
+            had_prior_fail = False
+            with SessionLocal() as mdb:
+                limits_row = mdb.query(AppSettings).first()
+                mem_on = True if limits_row is None else bool(
+                    getattr(limits_row, "poc_memory_enabled", True)
+                )
+                had_prior_fail = poc_memory.had_prior_poc_failure(
+                    work, vuln_id=vuln.id, db=mdb
+                )
+            if mem_on:
+                poc_memory.link_component_memory(work, component_label)
+                memory_ctx = poc_memory.format_memory_catalog_context(
+                    component_label, work=work
+                )
+                doc_names = poc_memory.list_docs(component_label)
+                live_log.append_vuln(
+                    vuln.job_id,
+                    vuln.id,
+                    f"注入 poc memory 目录（component={component_label or '?'}，"
+                    f"文档 {len(doc_names)} 篇，仅文件名）",
+                    source="pipeline",
+                    level="INFO",
+                )
+                if had_prior_fail:
+                    memory_write_ctx = poc_memory.format_memory_write_instruction(
+                        component_label
+                    )
+                    live_log.append_vuln(
+                        vuln.job_id,
+                        vuln.id,
+                        "检测到曾失败记录：成功收尾时将要求写入/更新组件复现记忆文档",
+                        source="pipeline",
+                        level="INFO",
+                    )
+
             # 接续，或新开但磁盘已有产物/失败记录 / 审核打回：按完成度注入 focus 提示词
             use_focus_prompt = (
                 is_session_resume
@@ -200,6 +241,8 @@ class PocMixin:
                     + f" and Enten exp under `{exp}`.\n"
                     + failure_ctx
                     + review_ctx
+                    + memory_ctx
+                    + memory_write_ctx
                     + format_resume_instruction(instruction)
                 )
                 focus = progress.get("focus") or "artifacts"
@@ -238,6 +281,8 @@ class PocMixin:
                     + f" and Enten exp (paired .go+.yml under `{{app}}/`) in `{exp}`.\n"
                     + failure_ctx
                     + review_ctx
+                    + memory_ctx
+                    + memory_write_ctx
                 )
                 live_log.append_vuln(
                     vuln.job_id,
@@ -281,6 +326,8 @@ class PocMixin:
                 load_prompt(conclude_name)
                 + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`; exp dir: `{exp}`.\n"
             )
+            if memory_write_ctx:
+                conclude_prompt += memory_write_ctx
 
             def persist_session(sid: str) -> None:
                 with SessionLocal() as sdb:
@@ -441,6 +488,15 @@ class PocMixin:
                     artifact.notes = (
                         f"{artifact.notes}\n{extra}" if artifact.notes else extra
                     )
+                # 仅「曾失败 → 最终成功」时沉淀组件复现记忆（先写再清 failure_reason）
+                self._ingest_poc_memory(
+                    work,
+                    vuln=vuln,
+                    runtime=env_meta.get("runtime") if isinstance(env_meta, dict) else None,
+                    success=True,
+                    had_prior_failure=had_prior_fail,
+                    phase_started_at=run.started_at,
+                )
                 self._finish_phase_run(
                     db,
                     run,
@@ -486,6 +542,64 @@ class PocMixin:
         if row is None:
             return "baseline"
         return str(getattr(row, "metrics_cohort", None) or "baseline").strip() or "baseline"
+
+    def _ingest_poc_memory(
+        self,
+        work,
+        *,
+        vuln: Vulnerability,
+        runtime: str | None,
+        success: bool,
+        had_prior_failure: bool = False,
+        phase_started_at=None,
+    ) -> None:
+        """仅在成功且曾失败时写入/确认组件 Markdown 复现记忆。"""
+        if not success or not had_prior_failure:
+            return
+        with SessionLocal() as db:
+            row = db.query(AppSettings).first()
+            enabled = True if row is None else bool(
+                getattr(row, "poc_memory_enabled", True)
+            )
+        if not enabled:
+            return
+        component = vuln.component or (
+            vuln.job.component if getattr(vuln, "job", None) else None
+        )
+        try:
+            result = poc_memory.finalize_after_success(
+                work,
+                component=component,
+                identifier=vuln.identifier,
+                runtime=runtime,
+                phase_started_at=phase_started_at,
+            )
+        except Exception as exc:  # noqa: BLE001
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"poc memory 写入失败：{exc}",
+                source="pipeline",
+                level="WARNING",
+            )
+            return
+        if not result:
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                "曾失败后成功，但未产生可沉淀的复现记忆文档",
+                source="pipeline",
+                level="DEBUG",
+            )
+            return
+        docs = ", ".join(result.get("docs") or []) or "?"
+        live_log.append_vuln(
+            vuln.job_id,
+            vuln.id,
+            f"已沉淀 poc memory（{result.get('action')}）：{docs} → {result.get('dir')}",
+            source="pipeline",
+            level="INFO",
+        )
 
     def _mark_poc_completed(
         self,

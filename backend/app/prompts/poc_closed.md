@@ -4,6 +4,8 @@ You are helping AutoPoc reproduce one vulnerability against a **user-provided ex
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
+If a **PoC memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined).
+
 ## Target
 - Read `vuln.json` and `env.json`. Use **only** `env.json` → `target_url` (and paths/params described in docs).
 - User documentation (if present) is under `./docs/` or `../../../docs/` relative to this `poc/` directory — **read it**.

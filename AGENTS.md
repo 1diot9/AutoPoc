@@ -74,6 +74,8 @@ AutoPoc/
 
 **Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`），内容为最快构建流程与注意点。
 
+**PoC Memory**：`data/memory/poc/{component}/` 下按组件存 Markdown；poc 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 poc **曾失败/接续后最终成功** 时写入/更新（优先改已有文档，否则新建 `reproduce.md`），内容为复现要点与注意点。
+
 **实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = Observer LLM + 打断后 resume）；设置中的 `metrics_cohort` 写入 auto summary。
 
 ### 语言生态与动态调试

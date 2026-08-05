@@ -249,6 +249,7 @@ export type AppSettings = {
   review_max_rejects: number
   docker_memory_enabled: boolean
   docker_memory_top_k: number
+  poc_memory_enabled: boolean
   metrics_cohort: string
 }
 
