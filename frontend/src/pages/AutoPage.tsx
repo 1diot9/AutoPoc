@@ -213,7 +213,7 @@ export default function AutoPage() {
         <CardHeader>
           <CardTitle>自动模式</CardTitle>
           <CardDescription>
-            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC；默认只处理严重 / 高危 / 中危；并发度与设置中的「并发阶段数」一致；运行中新增的同级漏洞会自动纳入；docker 失败最多接续 2 次、poc 失败最多新开重试 2 次，每个漏洞完成后关闭容器。
+            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC；默认只处理严重 / 高危 / 中危；并发度与设置中的「并发阶段数」一致；运行中新增的同级漏洞会自动纳入；失败最多重试 2 次（无产出接续 / 有产出全新），每个漏洞完成后关闭容器。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
