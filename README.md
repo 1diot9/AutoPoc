@@ -237,6 +237,44 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 ---
 
+## 漏洞库 CLI（`autopoc-kb`）
+
+与 MCP **同一套能力**，面向终端 / shell 脚本 / 不接 MCP 的 Agent。**独立包**位于 [`tools/autopoc-kb/`](tools/autopoc-kb/)（标准库，仅扫可移植 `kb/`，不依赖 backend / `app.db`）。
+
+跨项目：拷贝 `tools/autopoc-kb/` + `kb/`（或导出 zip 解压）即可：
+
+```bash
+./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
+./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb get-vuln --id CVE-2024-21683
+./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb run-poc --id cve-2024-21683 -- --target http://x
+# 仓库内也可：./scripts/autopoc-kb.sh --kb-dir …（转调独立包）
+# 或：export AUTOPOC_KB_DIR=/path/to/kb
+```
+
+`--id` / `--ids` 可用数字稳定 id、CVE identifier 或目录 slug。`run-poc` / `run-nuclei` **默认在本进程等待完成**。仅对已授权目标使用。
+
+本机已入库的 `app.db` 模式：`cd backend && .venv/bin/python -m app.cli …`（`--id` 须为数字）。
+
+```bat
+REM Windows
+tools\autopoc-kb\autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns --component confluence
+```
+
+| 子命令 | 对应 MCP | 说明 |
+|--------|----------|------|
+| `help` | — | 总览；`help <command>` 看子命令详情 |
+| `search-vulns` | `search_vulns` | 检索（严重度默认 critical） |
+| `get-vuln` | `get_vuln` | 元数据 + 相对路径清单 |
+| `get-artifact` | `get_artifact` | 读产物（`--raw` 只打 content） |
+| `get-poc-meta` | `get_poc_meta` | 可运行 `.py` 与 flag |
+| `run-poc` | `run_poc` + 等待 | 默认等到结束；`--` 后传 PoC flag，或 `--args-json` |
+| `run-nuclei` | `run_nuclei` + 等待 | 默认等到结束；`--ids` 逗号分隔 |
+| `get-poc-result` / `get-nuclei-result` | 同名 | 仅对本进程 `--async` 启动的 job 有效 |
+
+输出均为 JSON（stdout）；业务错误也为 JSON 且退出码非 0。细则见 [`tools/autopoc-kb/README.md`](tools/autopoc-kb/README.md)、[`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)。
+
+---
+
 ## 数据目录
 
 ```
@@ -270,10 +308,12 @@ AutoPoc/
 │   ├── api/              # jobs / vulns / auto / docker / exploit / system / migration / shell
 │   ├── prompts/          # Codex 阶段提示词
 │   ├── services/pipeline/# discover / docker / poc / auto 编排
-│   └── mcp/              # autopoc-vuln-kb
+│   ├── mcp/              # autopoc-vuln-kb MCP
+│   └── cli/              # app.db 模式 CLI（python -m app.cli）
 ├── frontend/             # React + Vite + shadcn/ui
 ├── templates/            # 产物格式与 Enten 示例
-├── scripts/              # start / stop / dev / vuln-kb-mcp
+├── tools/autopoc-kb/     # 可移植 kb-only CLI（对齐 MCP）
+├── scripts/              # start / stop / dev / vuln-kb-mcp / autopoc-kb
 └── data/                 # 运行时（本地）
 ```
 

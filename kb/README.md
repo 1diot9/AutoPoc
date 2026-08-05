@@ -29,6 +29,17 @@ kb/
 
 **不纳入**：Docker 靶场、`live` 日志、本机绝对路径。
 
+## CLI 直接使用（无需导入 app.db）
+
+把本目录（或导出 zip 解压结果）与 [`tools/autopoc-kb/`](../tools/autopoc-kb/) 一起拷到任意有 Python 3 的机器：
+
+```bash
+./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
+# 或：export AUTOPOC_KB_DIR=/path/to/kb
+```
+
+`--id` 可用 CVE identifier 或目录 slug。不必先同步进数据库；不依赖 AutoPoc backend。
+
 ## 贡献流程
 
 1. 本机跑通漏洞至 `completed`

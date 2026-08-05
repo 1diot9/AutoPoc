@@ -4,6 +4,8 @@
 
 **不做指纹识别**；不负责编写 Nuclei 模板。全文经 MCP 拉取（可分页），**不暴露本机绝对路径**。`run_nuclei` / `run_poc` 仅对**已授权目标**使用。
 
+同能力的终端入口见 [`tools/autopoc-kb/`](../tools/autopoc-kb/)（kb-only）或 `./scripts/autopoc-kb.sh --kb-dir …`（子命令为 kebab-case，如 `search-vulns`；`run-poc` / `run-nuclei` 默认等待完成）。
+
 ---
 
 ## 启动
