@@ -302,10 +302,24 @@ class LiveLogService:
             if not tid:
                 continue
             label = str(obj.get("phase_label") or "")
-            if phase_prefix and not label.startswith(phase_prefix):
+            if phase_prefix and not self._phase_label_matches(label, phase_prefix):
                 continue
             latest = str(tid)
         return latest
+
+    @staticmethod
+    def _phase_label_matches(label: str, phase_prefix: str) -> bool:
+        """匹配 phase_label。
+
+        - 前缀以 ``:`` 结尾（如 ``poc:``）：按 startswith 匹配子阶段。
+        - 否则要求恰好等于前缀，或以 ``{prefix}:`` 开头（如 ``discover`` /
+          ``discover:conclude``），避免误匹配 ``discover-ghsa``。
+        """
+        if not phase_prefix:
+            return True
+        if phase_prefix.endswith(":"):
+            return label.startswith(phase_prefix)
+        return label == phase_prefix or label.startswith(f"{phase_prefix}:")
 
     def _tail(self, path: Path, max_bytes: int = 65536) -> str:
         if not path.exists():

@@ -79,13 +79,15 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
-| `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
+| `discover` | 按任务收集/建档漏洞（NL 为两轮：Codex 自搜 → GHSA 脚本补漏） | `data/jobs/{id}/discover/vulnerabilities.json` |
 | `docker` | 为单漏洞搭最小靶场（Java JDWP / Node `--inspect` / Python debugpy） | `vulns/{id}/docker/`、`env.json` |
 | `poc` | 复现并写产物（开源优先用对应 debug MCP） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
 
 ### 开源 vs 闭源
 
 - **开源**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。
+  - **自然语言**：两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 1 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
+  - **爬虫模式**：仍走后端 Maven + OSV（+ 旧 GHSA code search），不经 Codex 两轮。
 - **闭源**（`closed_source`）：文档落在 `data/jobs/{id}/docs/`；正式 `identifier` 为 `CS-{job_id}-{seq}`（可编辑 `aliases`）；建档后任务内自动 `poc`，**不搭 docker、不用 shell/动态调试**；全局 `/auto` **不纳入**闭源条目。
 
 ### 语言生态与调试
@@ -121,7 +123,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 - 启动 / 停止：页面按钮，或 `/api/auto/start`、`/api/auto/stop`；事件 `/api/auto/events`；已完成分页 `/api/auto/completed`
 - 状态：`running` / `stopping`；停止会取消活跃 Codex 进程
-- 失败重试：`AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词）
+- 失败重试：`AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词）
 - 摘要 / 事件：`data/auto/summary.json`、`data/auto/live.events.jsonl`
 - 并发上限与手动 docker/poc **共用**「并发阶段数」
 
@@ -168,7 +170,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 | `AUTOPOC_CODEX_TIMEOUT_POC` | `3600` | poc 超时（秒） |
 | `AUTOPOC_CODEX_TIMEOUT_CONCLUDE` | `600` | 失败后 conclude 超时（秒） |
 | `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | `1` | 并发 docker/poc 数 |
-| `AUTOPOC_AUTO_MAX_RESUMES` | `3` | 自动模式失败重试次数（不含首次） |
+| `AUTOPOC_AUTO_MAX_RESUMES` | `2` | 自动模式失败重试次数（不含首次） |
 | `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | `1g` | 默认容器内存 |
 | `AUTOPOC_DEFAULT_CONTAINER_CPUS` | `1.0` | 默认容器 CPU |
 | `AUTOPOC_MAX_CONTAINERS` | `5` | 最大 autopoc 容器数 |

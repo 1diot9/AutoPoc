@@ -1,12 +1,13 @@
 # Resume natural-language vulnerability discovery
 
-You are continuing an interrupted AutoPoc discover session.
+You are continuing an interrupted AutoPoc discover session (**pass 1** — Codex research only).
 
 ## Context
 - A previous turn already researched and/or partially wrote `vulnerabilities.json`.
 - `known_vulnerabilities.json` (if present) lists job-local catalogued vulns; `known_cves` is every CVE already in AutoPoc — skip those CVEs.
 - Do **not** restart from scratch. Reuse prior findings and the working directory.
 - Inspect the directory first (`ls`, `input.json`, `known_vulnerabilities.json`, existing `vulnerabilities.json`) and continue unfinished work.
+- **Do not** run `tools/discover/ghsa_crawl.py` here — GHSA supplement is a separate pipeline pass after this resume finishes.
 
 ## Goals (unchanged)
 1. Finish discovering Java, Node.js, or Python vulnerabilities matching `input.json`, focusing on **new** CVEs not in `known_cves`.

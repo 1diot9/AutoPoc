@@ -31,6 +31,27 @@ class PhaseRunMixin:
         db.refresh(run)
         return run
 
+    @staticmethod
+    def _tokens_from_result(result: object) -> dict[str, int]:
+        tin = int(getattr(result, "tokens_input", 0) or 0)
+        tout = int(getattr(result, "tokens_output", 0) or 0)
+        total = int(getattr(result, "tokens_total", 0) or 0)
+        if total <= 0 and (tin or tout):
+            total = tin + tout
+        oin = int(getattr(result, "tokens_observer_input", 0) or 0)
+        oout = int(getattr(result, "tokens_observer_output", 0) or 0)
+        ototal = int(getattr(result, "tokens_observer_total", 0) or 0)
+        if ototal <= 0 and (oin or oout):
+            ototal = oin + oout
+        return {
+            "tokens_input": tin,
+            "tokens_output": tout,
+            "tokens_total": total,
+            "tokens_observer_input": oin,
+            "tokens_observer_output": oout,
+            "tokens_observer_total": ototal,
+        }
+
     def _finish_phase_run(
         self,
         db: Session,
@@ -40,23 +61,62 @@ class PhaseRunMixin:
         exit_code: int | None,
         session_id: str | None,
         error: str | None = None,
+        tokens_input: int | None = None,
+        tokens_output: int | None = None,
+        tokens_total: int | None = None,
+        tokens_observer_input: int | None = None,
+        tokens_observer_output: int | None = None,
+        tokens_observer_total: int | None = None,
     ) -> None:
         run.status = status
         run.exit_code = exit_code
         if session_id:
             run.codex_session = session_id
         run.error = error
+        if tokens_input is not None:
+            run.tokens_input = int(tokens_input)
+        if tokens_output is not None:
+            run.tokens_output = int(tokens_output)
+        if tokens_total is not None:
+            run.tokens_total = int(tokens_total)
+        elif tokens_input is not None or tokens_output is not None:
+            run.tokens_total = int(tokens_input or 0) + int(tokens_output or 0)
+        if tokens_observer_input is not None:
+            run.tokens_observer_input = int(tokens_observer_input)
+        if tokens_observer_output is not None:
+            run.tokens_observer_output = int(tokens_observer_output)
+        if tokens_observer_total is not None:
+            run.tokens_observer_total = int(tokens_observer_total)
+        elif tokens_observer_input is not None or tokens_observer_output is not None:
+            run.tokens_observer_total = int(tokens_observer_input or 0) + int(
+                tokens_observer_output or 0
+            )
         run.finished_at = utcnow()
         db.commit()
 
     def _close_stale_discover_runs(
         self, db: Session, job: ComponentJob, salvage_session: str | None
     ) -> None:
+        self._close_stale_job_phase_runs(
+            db, job, "discover", salvage_session=salvage_session
+        )
+
+    def _close_stale_discover_ghsa_runs(self, db: Session, job: ComponentJob) -> None:
+        self._close_stale_job_phase_runs(db, job, "discover_ghsa", salvage_session=None)
+
+    def _close_stale_job_phase_runs(
+        self,
+        db: Session,
+        job: ComponentJob,
+        phase: str,
+        *,
+        salvage_session: str | None,
+    ) -> None:
         stale = (
             db.query(PhaseRun)
             .filter(
                 PhaseRun.job_id == job.id,
-                PhaseRun.phase == "discover",
+                PhaseRun.phase == phase,
                 PhaseRun.status == "running",
             )
             .all()

@@ -2,10 +2,12 @@
 
 You are helping AutoPoc interpret a user's natural-language request and discover relevant **Java**, **Node.js**, or **Python** vulnerabilities.
 
+This is **pass 1** (Codex research only). A later pipeline pass will run a GHSA crawler — **do not** call any GHSA crawl script in this pass.
+
 ## Task
 1. Read `input.json` — fields `mode`, `input` (user text), and optional `component` label.
 2. If `known_vulnerabilities.json` exists, read it first — job-local entries are **already catalogued**; `known_cves` lists every CVE already in AutoPoc (any job). Treat those CVEs as a skip list.
-3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by identifier/component to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
+3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by `q` / `component` to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
 4. Understand what the user wants (component, CVE, middleware, npm/PyPI package, version range, scenario).
 5. Research publicly known **Java, Node.js, or Python** vulnerabilities matching the request, focusing on **new** CVEs not in `known_cves`.
 6. Write results to `vulnerabilities.json` in this working directory.
@@ -78,5 +80,6 @@ Do **not** invent other type strings. Do **not** output `severity` — severity 
 - **Do not** remove, replace, or ask to delete already-catalogued vulns. Catalogued records are only removed by the user in the UI.
 - Prefer writing **newly found** vulnerabilities in `vulnerabilities.json` (pipeline dedupes by CVE across all jobs). Re-listing known CVEs is harmless but not required.
 - If everything matching the request is already in `known_cves` / job-local list, write `"accepted": true` with an empty `vulnerabilities` array (or only truly new entries).
+- **Do not** run `tools/discover/ghsa_crawl.py` or any GHSA crawl helper in this pass — that is reserved for the next pipeline stage.
 - Keep working until `vulnerabilities.json` is written. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new research and finalize from confirmed facts only.
 - After writing `vulnerabilities.json`, print a short confirmation.

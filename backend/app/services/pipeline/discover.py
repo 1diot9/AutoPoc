@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, joinedload
 
-from ...config import settings
+from ...config import ROOT_DIR, settings
 from ...models import ComponentJob, DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..aliases import dumps_aliases, parse_aliases
@@ -376,6 +376,10 @@ class DiscoverMixin:
             )
             return False
 
+        # 保证磁盘有合法 vulnerabilities.json，供 Pass2 基线去重
+        if payload is None or "vulnerabilities" not in (payload or {}):
+            write_vulnerabilities_json(work, vulns_data, default_component or job.component)
+
         if not vulns_data and known:
             # 重跑未发现新洞：仍算成功，保留旧建档
             live_log.append(
@@ -391,15 +395,199 @@ class DiscoverMixin:
                 exit_code=result.returncode,
                 session_id=result.session_id or session_id,
             )
-            return True
+        else:
+            ok = self._persist_discover_vulns(
+                db,
+                job,
+                run,
+                vulns_data,
+                exit_code=result.returncode,
+                session_id=result.session_id or session_id,
+                default_component=default_component,
+            )
+            if not ok:
+                return False
 
-        return self._persist_discover_vulns(
+        # Pass2：新 Codex session 调用 GHSA 爬虫补漏（失败不回滚 Pass1）
+        self._phase_discover_ghsa_supplement(db, job, work)
+        return True
+
+    def _phase_discover_ghsa_supplement(
+        self,
+        db: Session,
+        job: ComponentJob,
+        work,
+    ) -> None:
+        """自然语言 discover 第二轮：Codex 调用 GHSA 脚本核验并合并。"""
+        # 刷新本任务漏洞上下文（Pass1 可能刚入库）
+        db.refresh(job)
+        job = (
+            db.query(ComponentJob)
+            .options(joinedload(ComponentJob.vulnerabilities))
+            .filter(ComponentJob.id == job.id)
+            .first()
+        )
+        if not job:
+            return
+
+        self._close_stale_discover_ghsa_runs(db, job)
+        self._write_known_vulnerabilities(db, job, work)
+
+        script = ROOT_DIR / "tools" / "discover" / "ghsa_crawl.py"
+        if not script.is_file():
+            live_log.append(
+                job.id,
+                f"GHSA 补漏跳过：脚本不存在 {script}",
+                source="pipeline",
+                level="WARNING",
+            )
+            return
+
+        log = paths.phase_log_path(work, "discover_ghsa", 0)
+        run = self._create_phase_run(
+            db,
+            phase="discover_ghsa",
+            job_id=job.id,
+            vulnerability_id=None,
+            log_path=log,
+        )
+        log = paths.phase_log_path(work, "discover_ghsa", run.id)
+        run.log_path = str(log)
+        db.commit()
+        run_id = run.id
+
+        keyword = normalize_component_label(job.component) or (
+            (job.component or job.input_text or "").strip()[:128] or "unknown"
+        )
+        input_path = work / "input.json"
+        out_file = work / "vulnerabilities.json"
+        ghsa_out = work / "ghsa_new.json"
+
+        known_hint = (
+            "\nAlso read `known_vulnerabilities.json` — skip catalogued CVEs / identifiers. "
+            "Never delete existing entries in `vulnerabilities.json`.\n"
+        )
+        script_hint = (
+            f"\n## GHSA crawler script\n"
+            f"Absolute path: `{script}`\n"
+            f"Run from this working directory, e.g.\n"
+            f"```bash\n"
+            f"python3 {script} --keyword {keyword} "
+            f"--baseline vulnerabilities.json --known known_vulnerabilities.json "
+            f"--output ghsa_new.json\n"
+            f"```\n"
+            f"Optional: set `GITHUB_TOKEN` for higher GitHub API rate limits.\n"
+        )
+
+        prompt = (
+            load_prompt("discover_ghsa.md")
+            + f"\n\n## Input\nRead `{input_path.name}` "
+            "(JSON already on disk; do not expect it inline).\n"
+            + known_hint
+            + script_hint
+        )
+        conclude_prompt = (
+            load_prompt("discover_ghsa_conclude.md")
+            + f"\n\n## Input\nSee `{input_path.name}` on disk if needed.\n"
+            + known_hint
+        )
+
+        def persist_session(sid: str) -> None:
+            with SessionLocal() as sdb:
+                prow = sdb.get(PhaseRun, run_id)
+                if prow and not prow.codex_session:
+                    prow.codex_session = sid
+                    sdb.commit()
+
+        def needs_conclude(r: CodexResult) -> bool:
+            if getattr(r, "loop_aborted", False):
+                return True
+            payload = load_json_file(out_file)
+            if payload is not None and "vulnerabilities" in payload:
+                # Pass2 至少应尝试写出 ghsa_new.json；若脚本未跑且超时则收尾
+                if ghsa_out.is_file():
+                    return False
+            return bool(r.session_id) and (
+                r.timed_out or r.returncode != 0 or payload is None
+            )
+
+        live_log.append(
+            job.id,
+            "启动 Codex GHSA 补漏（第二轮 discover）…",
+            source="codex",
+            level="INFO",
+        )
+
+        try:
+            result = codex_runner.run(
+                prompt,
+                cwd=work,
+                timeout=settings.codex_timeout_discover,
+                log_path=log,
+                session_id=None,
+                job_id=job.id,
+                stream_label="discover-ghsa",
+                on_session=persist_session,
+                conclude_prompt=conclude_prompt,
+                conclude_timeout=settings.codex_timeout_conclude,
+                needs_conclude=needs_conclude,
+            )
+        except Exception as exc:  # noqa: BLE001
+            live_log.append(
+                job.id,
+                f"GHSA 补漏异常（保留首轮结果）: {exc}",
+                source="pipeline",
+                level="WARNING",
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="failed",
+                exit_code=1,
+                session_id=None,
+                error=str(exc),
+            )
+            return
+
+        vulns_data: list[dict[str, Any]] = []
+        payload = load_json_file(out_file)
+        default_component = job.component
+        if payload:
+            vulns_data = payload.get("vulnerabilities") or []
+            top_comp = payload.get("component")
+            if isinstance(top_comp, str) and top_comp.strip():
+                default_component = (
+                    normalize_component_label(top_comp.strip()) or top_comp.strip()
+                )
+        if not vulns_data:
+            obj = first_json_from_result(result, "vulnerabilities")
+            vulns_data = obj.get("vulnerabilities") or []
+
+        if result.returncode != 0 and not ghsa_out.is_file() and not vulns_data:
+            live_log.append(
+                job.id,
+                f"GHSA 补漏失败（exit {result.returncode}；保留首轮已入库结果）",
+                source="pipeline",
+                level="WARNING",
+            )
+            self._finish_phase_run(
+                db,
+                run,
+                status="failed",
+                exit_code=result.returncode,
+                session_id=result.session_id,
+                error=result.stderr_tail() or "discover_ghsa failed",
+            )
+            return
+
+        # 仅追加入库；全库 CVE 去重由 _persist_discover_vulns 处理
+        self._persist_discover_vulns(
             db,
             job,
             run,
             vulns_data,
             exit_code=result.returncode,
-            session_id=result.session_id or session_id,
+            session_id=result.session_id,
             default_component=default_component,
         )
 
@@ -752,12 +940,16 @@ class DiscoverMixin:
         session_id: str | None,
         default_component: str | None = None,
     ) -> bool:
-        """按 CVE 去重追加：全库已有同 CVE 则跳过。已入库漏洞只能由用户手动删除。"""
-        known_cves = {
-            cve
-            for (ident,) in db.query(Vulnerability.identifier).all()
-            if (cve := extract_cve_id(ident))
-        }
+        """按 CVE / 已有 identifier 去重追加。已入库漏洞只能由用户手动删除。"""
+        known_idents: set[str] = set()
+        known_cves: set[str] = set()
+        for (ident,) in db.query(Vulnerability.identifier).all():
+            text = (ident or "").strip()
+            if text:
+                known_idents.add(text.upper())
+            cve = extract_cve_id(text)
+            if cve:
+                known_cves.add(cve)
 
         from ...vuln_types import resolve_vuln_type_and_severity
 
@@ -769,10 +961,12 @@ class DiscoverMixin:
             if not isinstance(item, dict):
                 continue
             raw_ident = str(item.get("identifier") or "UNKNOWN").strip() or "UNKNOWN"
+            ident_key = raw_ident.upper()
             cve = extract_cve_id(raw_ident)
-            if cve and cve in known_cves:
+            if ident_key in known_idents or (cve and cve in known_cves):
                 skipped += 1
                 continue
+            known_idents.add(ident_key)
             if cve:
                 known_cves.add(cve)
             vtype, severity = resolve_vuln_type_and_severity(item)
@@ -802,7 +996,7 @@ class DiscoverMixin:
         live_log.append(
             job.id,
             f"discover 入库：新增 {added} 条"
-            + (f"，按 CVE 跳过 {skipped} 条" if skipped else "")
+            + (f"，跳过已有 {skipped} 条" if skipped else "")
             + f"（本任务合计 {job_total} 条）",
             source="pipeline",
             level="INFO",
