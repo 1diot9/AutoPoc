@@ -350,6 +350,93 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
+      <Card id="section-reviewer">
+        <CardHeader>
+          <CardTitle className="text-base">Reviewer / Memory</CardTitle>
+          <CardDescription>
+            Worker 产物齐备后由 Reviewer 审核 PoC 与 nuclei；不达标则打回（最多 N 次）后强制通过。
+            Docker Memory 按组件目录存 Markdown：开跑注入文档名供按需阅读；仅「曾失败后最终成功」时写入最快构建流程与注意点。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.reviewer_enabled ?? true)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, reviewer_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 Reviewer</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    关闭后 poc 产物齐备即直接 completed（与旧行为一致）
+                  </p>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.docker_memory_enabled ?? true)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, docker_memory_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 Docker Memory</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    按组件目录存 Markdown；开跑只注入文档名；曾失败后成功时才写入
+                    （data/memory/docker/&#123;component&#125;/）
+                  </p>
+                </span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="review-max">最大打回次数</Label>
+                  <Input
+                    id="review-max"
+                    type="number"
+                    min={0}
+                    max={5}
+                    value={settings.review_max_rejects ?? 2}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        review_max_rejects: Number(e.target.value),
+                      })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">默认 2；满次后强制 completed</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="metrics-cohort">实验 cohort</Label>
+                  <Input
+                    id="metrics-cohort"
+                    value={settings.metrics_cohort ?? 'baseline'}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        metrics_cohort: e.target.value,
+                      })
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">如 baseline / reviewer_on / memory_on</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <Button onClick={save} disabled={busy}>
+                  {busy ? '保存中…' : '保存设置'}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
       <Card id="section-observer">
         <CardHeader>
           <CardTitle className="text-base">PoC Observer</CardTitle>

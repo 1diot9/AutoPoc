@@ -300,6 +300,8 @@ def search_vulns(
         severities = _parse_severities(severity)
         query = db.query(Vulnerability)
         query = query.filter(Vulnerability.status == "completed")
+        # 知识库检索排除 Reviewer 强制通过（质量未确认）
+        query = query.filter(Vulnerability.review_forced_pass.is_(False))
         if component:
             query = query.filter(Vulnerability.component.ilike(f"%{component.strip()}%"))
         if severities:

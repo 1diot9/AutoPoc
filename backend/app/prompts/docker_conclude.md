@@ -4,12 +4,21 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 
 ## Task
 1. Inspect the working directory (`env.json`, `./build/`, Docker state if already started).
-2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports).
+2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports, setup progress already achieved).
 3. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
-4. You may run a single `docker ps` / inspect to fill accurate ids/ports if a container was already started earlier in this session.
+4. You may run a single `docker ps` / inspect / one quick HTTP check to fill accurate ids/ports/`lab_state` if a container was already started earlier in this session.
 5. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.
 6. If compose files still contain `restart: always` / `yes` / `unless-stopped` / `on-failure`, rewrite to `restart: "no"` (or omit) before finishing — do not leave auto-restart enabled.
-7. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy running lab, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
+7. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy lab for this vuln’s required readiness, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
+
+## Acceptance in conclude (facts only)
+
+From `vuln.json`, decide whether this vuln needs `lab_state=setup` or `lab_state=ready` (setup-wizard attack surface vs fully initialized app).
+
+- Set `"accepted": true` only if the container is running **and** the observed state matches that need.
+- If the app is still on first-run / license / setup / Johnson fatal but the vuln needs a **ready** app, set `"accepted": false` even if HTTP responds — PoC must not inherit an unfinished Confluence/Jira-style setup.
+- If the image tag is known-fixed or outside the affected range, set `"accepted": false` and say so in `notes` / `failure_reason.md`.
+- Do not invent a successful init you did not verify.
 
 ## env.json schema
 ```json
@@ -28,12 +37,19 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
   "debugpy_host_port": 15678,
   "debugpy_container_port": 5678,
   "target_url": "http://127.0.0.1:18080",
-  "notes": "facts only",
+  "lab_state": "setup|ready",
+  "credentials": {
+    "username": "admin",
+    "password": "..."
+  },
+  "notes": "facts only — version, lab_state evidence, blockers",
   "status": "running|exited|absent"
 }
 ```
 
 `container_name` should be the app container. Prefer `vuln.json` → `naming.app` when that container exists; otherwise record the actual running name.
+
+`lab_state` is required when a container exists. Include `credentials` only if accounts were actually created.
 
 If nothing usable was created, set `"accepted": false`, `"status": "absent"`, and put the error in `notes`.
 
@@ -42,18 +58,29 @@ If nothing usable was created, set `"accepted": false`, `"status": "absent"`, an
 # docker phase failure reason
 
 ## Summary
-（一句话说明为何未得到可用 running 靶场）
+（一句话说明为何未得到符合本漏洞 lab_state 的可用靶场）
 
 ## What was attempted
 - …
 
 ## Blockers
-- …
+- （含：错误版本 / 卡在 setup·license / DB 未初始化 / 等）
 
 ## Suggested next steps
 - …
 ```
 
-If the lab already looks healthy (`accepted` + running), still write a short `failure_reason.md` stating residual risks / unfinished items, or that only finalize was needed — the pipeline deletes this file when the vulnerability later reaches `completed`.
+If the lab already looks healthy (`accepted` + running + correct `lab_state`), still write a short `failure_reason.md` stating residual risks / unfinished items, or that only finalize was needed — the pipeline deletes this file when the vulnerability later reaches `completed`.
+
+## Cross-vuln docker memory (conditional)
+If the prompt includes a **Docker memory write** section (prior failure → recovery), update or create Markdown under `_memory/` (symlink to the component memory directory):
+
+- Prefer **updating** an existing `.md` when one fits; otherwise create `build.md` (or a clear topic name).
+- Document must include: **最快构建流程** (ordered steps) and **构建注意点** (pitfalls).
+- Concise Chinese. Do not dump unrelated session chatter.
+
+If there is no memory-write section, do **not** create memory docs (first-try clean success is not persisted).
+
+Optional: you may also leave `memory_update.md` in this working directory; the pipeline will merge it into the component memory dir if `_memory/` was not updated.
 
 After writing `env.json` and `failure_reason.md`, print one short confirmation line and stop.

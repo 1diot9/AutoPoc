@@ -7,6 +7,7 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - Do **not** restart from scratch. Reuse prior work under `./build/`, any existing `env.json`, and containers labeled for this vuln.
 - Inspect the working directory and Docker state first (`ls`, `docker ps -a --filter label=autopoc=1`, existing Dockerfile) and continue from unfinished work.
 - If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
+- If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
 
 ## Goals (unchanged)
 1. Prefer an existing public image over rebuilding from scratch.
@@ -15,8 +16,34 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
    - Java → JDWP (`jdwp_*`); Node.js → `--inspect` (`inspect_*`); Python → debugpy (`debugpy_*`, container often 5678).
 4. Set `runtime` to `"java"`, `"nodejs"`, or `"python"` in `env.json`.
 5. Start / repair the container with Docker CLI on this host.
-6. Health-check that the service port responds.
+6. Finish **lab readiness** for this vuln (see below), not merely “port open”.
 7. Write / update `env.json` describing the final lab.
+
+## Version selection (mandatory)
+
+- Keep or switch to a tag that is **truly inside** the affected range (vendor advisory wins over a vague upper bound in `vuln.json`).
+- Prefer the last still-vulnerable release; never leave a **fixed** tag in place and call the lab done.
+- If the prior turn chose a patched / wrong version, **recreate** with the correct tag — that counts as fixing a blocker, not “restart from scratch”.
+
+## Attack surface → lab readiness (mandatory)
+
+Decide `lab_state` from `vuln.json`:
+
+| Need | `lab_state` | Resume focus |
+|------|-------------|--------------|
+| Setup / first-run exploit surface | `setup` | Ensure wizard endpoints stay reachable; do not finish setup if that removes the bug |
+| Running product / auth / post-install paths | `ready` | Complete license, DB init, admin creation, clear Johnson / setup redirects |
+
+- Prior sessions often stopped at “HTTP 302 → setup”. For **ready** labs that is **not** success — continue init (license patch, wizard automation, pre-seeded data, better image) until past setup.
+- Do **not** set `"accepted": true` for a **ready** vuln while still on first-run / invalid license / empty schema.
+- Put usable accounts in `credentials` when created.
+
+## Health-check (by lab_state)
+
+- Port responds, **plus**:
+  - `setup`: expected setup URL works.
+  - `ready`: no permanent redirect to setup/bootstrap/Johnson fatal; login or target app path usable.
+- If readiness cannot be reached, `"accepted": false` and document blockers.
 
 ## Container naming (mandatory)
 
@@ -47,21 +74,28 @@ If an older container uses a non-standard name but is still usable, you may keep
   "debugpy_host_port": 15678,
   "debugpy_container_port": 5678,
   "target_url": "http://127.0.0.1:18080",
-  "notes": "how to use / important caveats",
+  "lab_state": "setup|ready",
+  "credentials": {
+    "username": "admin",
+    "password": "..."
+  },
+  "notes": "version + lab_state rationale; how to use; caveats",
   "status": "running"
 }
 ```
 
+`lab_state` is required. `"accepted": true` only when running **and** readiness matches the vuln.
+
 ## Rules
-- Prefer continuing the prior approach unless it is clearly wrong.
+- Prefer continuing the prior approach unless it is clearly wrong (wrong version, wrong `lab_state`, stuck setup for a ready vuln → fix those).
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
 - If no User direction is given, continue unfinished work as before.
-- Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary.
+- Reuse an existing running/exited container for this vuln when possible; only rebuild if necessary (including version correction).
 - Label **every** lab container (app + MySQL/Postgres/Redis sidecars) with `autopoc=1` and `autopoc.vuln=<identifier>`. Unlabeled sidecars are not cleaned up by auto mode and will exhaust the quota.
 - Prefer `docker compose` for multi-container labs; apply the same labels on all services; set explicit `container_name` per naming table.
 - **Compose restart (mandatory):** never set `restart: always` / `yes` / `true` / `unless-stopped` / `on-failure`. Omit `restart` or use `restart: "no"` only. If an existing compose file has a forbidden policy, rewrite it and recreate containers.
 - Use host port bindings on 127.0.0.1 when possible.
 - Memory/CPU limits: follow `limits.json` if present.
-- If Docker start fails, still write `env.json` with `"accepted": false` and error in `notes`.
+- If Docker start fails or required `lab_state` is unreachable, still write `env.json` with `"accepted": false` and error in `notes`.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working rule immediately.
 - Print confirmation after writing `env.json`.

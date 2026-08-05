@@ -69,6 +69,12 @@ class PhaseRunOut(BaseModel):
     log_path: str | None
     exit_code: int | None
     error: str | None
+    tokens_input: int | None = None
+    tokens_output: int | None = None
+    tokens_total: int | None = None
+    tokens_observer_input: int | None = None
+    tokens_observer_output: int | None = None
+    tokens_observer_total: int | None = None
     started_at: datetime | None
     finished_at: datetime | None
 
@@ -89,6 +95,8 @@ class VulnerabilityOut(BaseModel):
     aliases: list[str] = []
     status: str
     error: str | None
+    review_rounds: int = 0
+    review_forced_pass: bool = False
     created_at: datetime
     updated_at: datetime
     docker_env: DockerEnvOut | None = None
@@ -124,6 +132,7 @@ class VulnerabilityListOut(BaseModel):
     updated_at: datetime
     target_url: str | None = None
     job_mode: str | None = None
+    review_forced_pass: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -223,6 +232,11 @@ class SettingsOut(BaseModel):
     poc_observer_window_turns: int = 6
     poc_observer_max_interrupts: int = 2
     poc_observer_cooldown_turns: int = 2
+    reviewer_enabled: bool = True
+    review_max_rejects: int = 2
+    docker_memory_enabled: bool = True
+    docker_memory_top_k: int = 3
+    metrics_cohort: str = "baseline"
 
     model_config = {"from_attributes": True}
 
@@ -249,6 +263,11 @@ class SettingsUpdate(BaseModel):
     poc_observer_window_turns: int | None = None
     poc_observer_max_interrupts: int | None = None
     poc_observer_cooldown_turns: int | None = None
+    reviewer_enabled: bool | None = None
+    review_max_rejects: int | None = None
+    docker_memory_enabled: bool | None = None
+    docker_memory_top_k: int | None = None
+    metrics_cohort: str | None = None
 
 
 class PocProxyOut(BaseModel):

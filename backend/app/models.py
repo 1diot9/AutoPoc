@@ -70,6 +70,9 @@ class Vulnerability(Base):
     aliases: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(64), default="discovered")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Reviewer：已打回次数；满 review_max_rejects 后强制通过
+    review_rounds: Mapped[int] = mapped_column(Integer, default=0)
+    review_forced_pass: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -154,6 +157,12 @@ class PhaseRun(Base):
     log_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tokens_input: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_observer_input: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_observer_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_observer_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -192,6 +201,14 @@ class AppSettings(Base):
     poc_observer_window_turns: Mapped[int] = mapped_column(Integer, default=6)
     poc_observer_max_interrupts: Mapped[int] = mapped_column(Integer, default=2)
     poc_observer_cooldown_turns: Mapped[int] = mapped_column(Integer, default=2)
+    # PoC/nuclei Reviewer（产物门禁）
+    reviewer_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    review_max_rejects: Mapped[int] = mapped_column(Integer, default=2)
+    # Docker 跨漏洞 Memory
+    docker_memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    docker_memory_top_k: Mapped[int] = mapped_column(Integer, default=3)
+    # 实验 cohort 标签（写入 auto summary / metrics）
+    metrics_cohort: Mapped[str] = mapped_column(String(64), default="baseline")
 
 
 class PocProxy(Base):
@@ -214,6 +231,7 @@ def init_db() -> None:
     _migrate_vulnerabilities()
     _migrate_artifacts()
     _migrate_docker_envs()
+    _migrate_phase_runs()
     _migrate_app_settings()
     _normalize_vulnerability_components()
     with SessionLocal() as db:
@@ -276,6 +294,17 @@ def _migrate_vulnerabilities() -> None:
             )
         if "aliases" not in names:
             conn.execute(text("ALTER TABLE vulnerabilities ADD COLUMN aliases TEXT"))
+        if "review_rounds" not in names:
+            conn.execute(
+                text("ALTER TABLE vulnerabilities ADD COLUMN review_rounds INTEGER DEFAULT 0")
+            )
+        if "review_forced_pass" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE vulnerabilities ADD COLUMN review_forced_pass "
+                    "BOOLEAN DEFAULT 0"
+                )
+            )
         conn.commit()
 
 
@@ -317,6 +346,31 @@ def _migrate_docker_envs() -> None:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN debugpy_container_port INTEGER"))
         if "runtime" not in names:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN runtime VARCHAR(32)"))
+        conn.commit()
+
+
+def _migrate_phase_runs() -> None:
+    with engine.connect() as conn:
+        rows = conn.execute(text("PRAGMA table_info(phase_runs)")).fetchall()
+        names = {row[1] for row in rows}
+        if "tokens_input" not in names:
+            conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_input INTEGER"))
+        if "tokens_output" not in names:
+            conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_output INTEGER"))
+        if "tokens_total" not in names:
+            conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_total INTEGER"))
+        if "tokens_observer_input" not in names:
+            conn.execute(
+                text("ALTER TABLE phase_runs ADD COLUMN tokens_observer_input INTEGER")
+            )
+        if "tokens_observer_output" not in names:
+            conn.execute(
+                text("ALTER TABLE phase_runs ADD COLUMN tokens_observer_output INTEGER")
+            )
+        if "tokens_observer_total" not in names:
+            conn.execute(
+                text("ALTER TABLE phase_runs ADD COLUMN tokens_observer_total INTEGER")
+            )
         conn.commit()
 
 
@@ -410,6 +464,38 @@ def _migrate_app_settings() -> None:
                 text(
                     "ALTER TABLE app_settings ADD COLUMN poc_observer_cooldown_turns "
                     "INTEGER DEFAULT 2"
+                )
+            )
+        if "reviewer_enabled" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN reviewer_enabled BOOLEAN DEFAULT 1"
+                )
+            )
+        if "review_max_rejects" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN review_max_rejects INTEGER DEFAULT 2"
+                )
+            )
+        if "docker_memory_enabled" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_memory_enabled "
+                    "BOOLEAN DEFAULT 1"
+                )
+            )
+        if "docker_memory_top_k" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_memory_top_k INTEGER DEFAULT 3"
+                )
+            )
+        if "metrics_cohort" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN metrics_cohort "
+                    "VARCHAR(64) DEFAULT 'baseline'"
                 )
             )
         conn.commit()

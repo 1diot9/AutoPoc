@@ -80,6 +80,15 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         n = int(data["poc_observer_cooldown_turns"])
         if n < 0 or n > 20:
             raise HTTPException(400, "poc_observer_cooldown_turns 必须在 0–20")
+    if "review_max_rejects" in data and data["review_max_rejects"] is not None:
+        n = int(data["review_max_rejects"])
+        if n < 0 or n > 5:
+            raise HTTPException(400, "review_max_rejects 必须在 0–5")
+    if "metrics_cohort" in data and data["metrics_cohort"] is not None:
+        cohort = str(data["metrics_cohort"]).strip() or "baseline"
+        if len(cohort) > 64:
+            raise HTTPException(400, "metrics_cohort 最长 64 字符")
+        data["metrics_cohort"] = cohort
     if "docker_image_prune_mode" in data and data["docker_image_prune_mode"] is not None:
         from ..services.image_cleaner import normalize_mode
 

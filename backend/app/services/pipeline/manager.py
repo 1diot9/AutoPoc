@@ -11,6 +11,7 @@ from .discover import DiscoverMixin
 from .docker import DockerMixin
 from .phase_run import PhaseRunMixin
 from .poc import PocMixin
+from .review import ReviewMixin
 from .sessions import SessionMixin
 from .util import utcnow
 
@@ -21,6 +22,7 @@ class PipelineManager(
     DiscoverMixin,
     DockerMixin,
     PocMixin,
+    ReviewMixin,
     AutoMixin,
     ClosedSourceMixin,
 ):
@@ -133,6 +135,9 @@ class PipelineManager(
                 self._phase_docker(vuln_id, resume=resume, instruction=instruction)
             elif phase == "poc":
                 self._phase_poc(vuln_id, resume=resume, instruction=instruction)
+            elif phase == "review":
+                # 手动触发审核：仅当产物已齐时有意义；结果写入 pending_review / completed
+                self._phase_review(vuln_id)
 
 
 pipeline_manager = PipelineManager()

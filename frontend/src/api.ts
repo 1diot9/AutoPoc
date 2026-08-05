@@ -68,6 +68,12 @@ export type PhaseRun = {
   log_path: string | null
   exit_code: number | null
   error: string | null
+  tokens_input?: number | null
+  tokens_output?: number | null
+  tokens_total?: number | null
+  tokens_observer_input?: number | null
+  tokens_observer_output?: number | null
+  tokens_observer_total?: number | null
   started_at: string | null
   finished_at: string | null
 }
@@ -86,6 +92,8 @@ export type Vulnerability = {
   aliases?: string[]
   status: string
   error: string | null
+  review_rounds?: number
+  review_forced_pass?: boolean
   created_at: string
   updated_at: string
   docker_env: DockerEnv | null
@@ -111,6 +119,7 @@ export type VulnerabilityListItem = {
   updated_at: string
   target_url: string | null
   job_mode?: string | null
+  review_forced_pass?: boolean
 }
 
 export type AutoCompletedEntry = {
@@ -217,6 +226,11 @@ export type AppSettings = {
   poc_observer_window_turns: number
   poc_observer_max_interrupts: number
   poc_observer_cooldown_turns: number
+  reviewer_enabled: boolean
+  review_max_rejects: number
+  docker_memory_enabled: boolean
+  docker_memory_top_k: number
+  metrics_cohort: string
 }
 
 export type BackupFile = {

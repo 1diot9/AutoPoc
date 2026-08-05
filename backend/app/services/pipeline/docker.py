@@ -8,12 +8,14 @@ from typing import Any
 from sqlalchemy.orm import joinedload
 
 from ...config import settings
-from ...models import DockerEnv, PhaseRun, SessionLocal, Vulnerability
+from ...models import AppSettings, DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..codex_runner import CodexResult, codex_runner, load_prompt
+from .. import docker_memory
 from ..docker_observer import DockerObserverConfig
 from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
+from ..metrics import record_vuln_outcome
 from .util import (
     ensure_failure_reason,
     first_json_from_result,
@@ -215,6 +217,45 @@ class DockerMixin:
             )
 
             failure_ctx = format_failure_reason_context(work)
+            memory_ctx = ""
+            memory_write_ctx = ""
+            component_label = vuln.component or (
+                vuln.job.component if vuln.job else None
+            )
+            had_prior_fail = False
+            with SessionLocal() as mdb:
+                limits_row = mdb.query(AppSettings).first()
+                mem_on = True if limits_row is None else bool(
+                    getattr(limits_row, "docker_memory_enabled", True)
+                )
+                had_prior_fail = docker_memory.had_prior_docker_failure(
+                    work, vuln_id=vuln.id, db=mdb
+                )
+            if mem_on:
+                docker_memory.link_component_memory(work, component_label)
+                memory_ctx = docker_memory.format_memory_catalog_context(
+                    component_label, work=work
+                )
+                doc_names = docker_memory.list_docs(component_label)
+                live_log.append_vuln(
+                    job_id,
+                    vuln.id,
+                    f"注入 docker memory 目录（component={component_label or '?'}，"
+                    f"文档 {len(doc_names)} 篇，仅文件名）",
+                    source="pipeline",
+                    level="INFO",
+                )
+                if had_prior_fail:
+                    memory_write_ctx = docker_memory.format_memory_write_instruction(
+                        component_label
+                    )
+                    live_log.append_vuln(
+                        job_id,
+                        vuln.id,
+                        "检测到曾失败记录：成功收尾时将要求写入/更新组件记忆文档",
+                        source="pipeline",
+                        level="INFO",
+                    )
             user_dir = format_resume_instruction(instruction)
             instr_note = ""
             if (instruction or "").strip():
@@ -224,6 +265,8 @@ class DockerMixin:
                     load_prompt("docker_resume.md")
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` if needed.\n"
                     + failure_ctx
+                    + memory_ctx
+                    + memory_write_ctx
                     + user_dir
                 )
                 live_log.append_vuln(
@@ -239,6 +282,8 @@ class DockerMixin:
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` "
                     "(JSON already on disk; do not expect them inline).\n"
                     + failure_ctx
+                    + memory_ctx
+                    + memory_write_ctx
                     + user_dir
                 )
                 live_log.append_vuln(
@@ -250,6 +295,8 @@ class DockerMixin:
                 )
 
             conclude_prompt = load_prompt("docker_conclude.md") + "\n"
+            if memory_write_ctx:
+                conclude_prompt += memory_write_ctx
             env_file = work / "env.json"
             observer_cfg = DockerObserverConfig(
                 enabled=True,
@@ -301,6 +348,7 @@ class DockerMixin:
                     exit_code=result.returncode,
                     session_id=result.session_id or session_id,
                     error=vuln.error,
+                    **self._tokens_from_result(result),
                 )
                 db.commit()
                 return False
@@ -340,6 +388,15 @@ class DockerMixin:
             final_session = result.session_id or session_id
             accepted = bool(env_meta.get("accepted", bool(docker_env.container_id)))
             if accepted and docker_env.status == "running":
+                # 仅「曾失败 → 最终成功」时沉淀组件记忆（先写再清 failure_reason）
+                self._ingest_docker_memory(
+                    work,
+                    vuln=vuln,
+                    runtime=docker_env.runtime,
+                    success=True,
+                    had_prior_failure=had_prior_fail,
+                    phase_started_at=run.started_at,
+                )
                 # docker 成功：本阶段失败原因已过时；vuln completed 时还会清 poc 侧
                 if paths.clear_failure_reason(work):
                     live_log.append_vuln(
@@ -381,6 +438,13 @@ class DockerMixin:
                     status="succeeded",
                     exit_code=result.returncode,
                     session_id=final_session,
+                    **self._tokens_from_result(result),
+                )
+                record_vuln_outcome(
+                    db,
+                    vuln,
+                    event="docker_ready",
+                    cohort=self._docker_cohort(db),
                 )
                 db.commit()
                 return True
@@ -400,6 +464,77 @@ class DockerMixin:
                 exit_code=result.returncode,
                 session_id=final_session,
                 error=vuln.error,
+                **self._tokens_from_result(result),
+            )
+            record_vuln_outcome(
+                db,
+                vuln,
+                event="docker_failed",
+                cohort=self._docker_cohort(db),
             )
             db.commit()
             return False
+
+    def _docker_cohort(self, db) -> str:
+        row = db.query(AppSettings).first()
+        if row is None:
+            return "baseline"
+        return str(getattr(row, "metrics_cohort", None) or "baseline").strip() or "baseline"
+
+    def _ingest_docker_memory(
+        self,
+        work,
+        *,
+        vuln: Vulnerability,
+        runtime: str | None,
+        success: bool,
+        had_prior_failure: bool = False,
+        phase_started_at=None,
+    ) -> None:
+        """仅在成功且曾失败时写入/确认组件 Markdown 记忆。"""
+        if not success or not had_prior_failure:
+            return
+        with SessionLocal() as db:
+            row = db.query(AppSettings).first()
+            enabled = True if row is None else bool(
+                getattr(row, "docker_memory_enabled", True)
+            )
+        if not enabled:
+            return
+        component = vuln.component or (
+            vuln.job.component if getattr(vuln, "job", None) else None
+        )
+        try:
+            result = docker_memory.finalize_after_success(
+                work,
+                component=component,
+                identifier=vuln.identifier,
+                runtime=runtime,
+                phase_started_at=phase_started_at,
+            )
+        except Exception as exc:  # noqa: BLE001
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"docker memory 写入失败：{exc}",
+                source="pipeline",
+                level="WARNING",
+            )
+            return
+        if not result:
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                "曾失败后成功，但未产生可沉淀的记忆文档",
+                source="pipeline",
+                level="DEBUG",
+            )
+            return
+        docs = ", ".join(result.get("docs") or []) or "?"
+        live_log.append_vuln(
+            vuln.job_id,
+            vuln.id,
+            f"已沉淀 docker memory（{result.get('action')}）：{docs} → {result.get('dir')}",
+            source="pipeline",
+            level="INFO",
+        )

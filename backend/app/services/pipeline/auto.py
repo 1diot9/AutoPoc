@@ -520,12 +520,23 @@ class AutoMixin:
                     }
                     for k, v in completed.items()
                 }
+            cohort = "baseline"
+            with SessionLocal() as db:
+                from ...models import AppSettings
+
+                row = db.query(AppSettings).first()
+                if row is not None:
+                    cohort = (
+                        str(getattr(row, "metrics_cohort", None) or "baseline").strip()
+                        or "baseline"
+                    )
             return {
                 "running": running,
                 "stopped": stopped,
                 "stopping": stopping,
                 "current": current,
                 "severities": list(severities),
+                "cohort": cohort,
                 "completed": completed_copy,
             }
         def persist_current() -> None:

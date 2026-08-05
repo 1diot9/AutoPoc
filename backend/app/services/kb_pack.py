@@ -608,8 +608,11 @@ def sync_repo_kb(db: Session, *, replace: bool = False) -> KbImportStats:
     return import_kb_tree(kb, db, replace=replace)
 
 
-def load_completed_vulns_for_export(db: Session) -> list[Vulnerability]:
-    return (
+def load_completed_vulns_for_export(
+    db: Session, *, include_forced: bool = False
+) -> list[Vulnerability]:
+    """导出知识库默认排除 Reviewer 强制通过条目。"""
+    q = (
         db.query(Vulnerability)
         .options(
             joinedload(Vulnerability.artifact),
@@ -617,9 +620,10 @@ def load_completed_vulns_for_export(db: Session) -> list[Vulnerability]:
             joinedload(Vulnerability.docker_env),
         )
         .filter(Vulnerability.status == "completed")
-        .order_by(Vulnerability.id.asc())
-        .all()
     )
+    if not include_forced:
+        q = q.filter(Vulnerability.review_forced_pass.is_(False))
+    return q.order_by(Vulnerability.id.asc()).all()
 
 
 def identifier_exists_casefold(db: Session, identifier: str) -> bool:

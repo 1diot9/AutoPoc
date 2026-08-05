@@ -130,3 +130,62 @@ def auto_live_log_path() -> Path:
 
 def auto_live_events_path() -> Path:
     return auto_dir() / "live.events.jsonl"
+
+
+# --- Reviewer ---
+
+REVIEW_RESULT_NAME = "review_result.json"
+REVIEW_FEEDBACK_NAME = "review_feedback.md"
+
+
+def review_result_path(work: Path) -> Path:
+    """poc 工作目录下的审核结论 JSON。"""
+    return work / REVIEW_RESULT_NAME
+
+
+def review_feedback_path(work: Path) -> Path:
+    """审核打回理由（Worker 重跑时优先阅读）。"""
+    return work / REVIEW_FEEDBACK_NAME
+
+
+def clear_review_artifacts(work: Path) -> list[str]:
+    """审核通过后清理打回残留；返回已删相对名。"""
+    removed: list[str] = []
+    for name in (REVIEW_FEEDBACK_NAME,):
+        path = work / name
+        if path.is_file():
+            try:
+                path.unlink()
+                removed.append(name)
+            except OSError:
+                pass
+    return removed
+
+
+# --- Docker Memory（跨漏洞，按组件目录存 Markdown）---
+
+def memory_dir() -> Path:
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "memory" / "docker"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def memory_component_dir(component_slug: str) -> Path:
+    path = memory_dir() / (component_slug or "unknown")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+# --- 实验/基线指标 ---
+
+def metrics_dir() -> Path:
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "metrics"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def metrics_events_path() -> Path:
+    return metrics_dir() / "events.jsonl"

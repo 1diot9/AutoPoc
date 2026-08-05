@@ -97,7 +97,12 @@ def _sync_kb_mcp_config() -> None:
 
 # 进程间状态中断的 Job/Vuln 状态集合
 _RUNNING_JOB_STATUSES = {"discovering", "processing", "pending"}
-_RUNNING_VULN_STATUSES = {"queued", "docker_building", "poc_running"}
+_RUNNING_VULN_STATUSES = {
+    "queued",
+    "docker_building",
+    "poc_running",
+    "pending_review",
+}
 
 
 def _reset_stale_states() -> None:

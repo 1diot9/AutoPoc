@@ -1,0 +1,286 @@
+"""实验指标：基线/对照埋点与汇总（PhaseRun 墙钟 + token + 审核字段）。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from ..models import PhaseRun, Vulnerability
+from . import paths
+
+
+def _utc_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def append_metric_event(event: dict[str, Any]) -> None:
+    """追加一条 JSONL 指标事件（失败不影响流水线）。"""
+    try:
+        path = paths.metrics_events_path()
+        payload = {"at": _utc_iso(), **event}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def phase_attempt_counts(db: Session, vuln_id: int) -> dict[str, int]:
+    rows = (
+        db.query(PhaseRun.phase, PhaseRun.status)
+        .filter(PhaseRun.vulnerability_id == vuln_id)
+        .all()
+    )
+    counts = {"docker": 0, "poc": 0, "review": 0}
+    for phase, _status in rows:
+        key = str(phase or "")
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
+def phase_durations_seconds(db: Session, vuln_id: int) -> dict[str, float]:
+    rows = (
+        db.query(PhaseRun)
+        .filter(PhaseRun.vulnerability_id == vuln_id)
+        .all()
+    )
+    totals: dict[str, float] = {"docker": 0.0, "poc": 0.0, "review": 0.0}
+    for run in rows:
+        key = str(run.phase or "")
+        if key not in totals:
+            continue
+        if run.started_at and run.finished_at:
+            delta = (run.finished_at - run.started_at).total_seconds()
+            if delta > 0:
+                totals[key] += float(delta)
+    return totals
+
+
+def phase_tokens(db: Session, vuln_id: int) -> dict[str, int]:
+    """按阶段汇总该漏洞所有 PhaseRun 的 token（多次 attempt 求和）。
+
+    tokens_observer 单独汇总（Observer LLM + 打断后的 Codex resume），
+    可能与 docker/poc 的 Codex 总量有重叠（resume 部分）。
+    """
+    rows = (
+        db.query(PhaseRun)
+        .filter(PhaseRun.vulnerability_id == vuln_id)
+        .all()
+    )
+    totals: dict[str, int] = {"docker": 0, "poc": 0, "review": 0, "observer": 0}
+    for run in rows:
+        key = str(run.phase or "")
+        if key in ("docker", "poc", "review"):
+            total = run.tokens_total
+            if total is None:
+                tin = int(run.tokens_input or 0)
+                tout = int(run.tokens_output or 0)
+                total = tin + tout if (tin or tout) else 0
+            totals[key] += int(total or 0)
+        obs = run.tokens_observer_total
+        if obs is None:
+            oin = int(run.tokens_observer_input or 0)
+            oout = int(run.tokens_observer_output or 0)
+            obs = oin + oout if (oin or oout) else 0
+        totals["observer"] += int(obs or 0)
+    return totals
+
+
+def record_vuln_outcome(
+    db: Session,
+    vuln: Vulnerability,
+    *,
+    event: str,
+    cohort: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    attempts = phase_attempt_counts(db, vuln.id)
+    durations = phase_durations_seconds(db, vuln.id)
+    tokens = phase_tokens(db, vuln.id)
+    payload: dict[str, Any] = {
+        "event": event,
+        "vuln_id": vuln.id,
+        "identifier": vuln.identifier,
+        "component": vuln.component,
+        "status": vuln.status,
+        "cohort": cohort,
+        "docker_attempts": attempts["docker"],
+        "poc_attempts": attempts["poc"],
+        "review_rounds": int(getattr(vuln, "review_rounds", 0) or 0),
+        "review_phase_runs": attempts["review"],
+        "review_forced_pass": bool(getattr(vuln, "review_forced_pass", False)),
+        "duration_docker_s": round(durations["docker"], 2),
+        "duration_poc_s": round(durations["poc"], 2),
+        "duration_review_s": round(durations["review"], 2),
+        "tokens_docker": tokens["docker"],
+        "tokens_poc": tokens["poc"],
+        "tokens_review": tokens["review"],
+        "tokens_observer": tokens["observer"],
+        "tokens_total": tokens["docker"] + tokens["poc"] + tokens["review"],
+    }
+    if extra:
+        payload.update(extra)
+    append_metric_event(payload)
+
+
+def summarize_events(*, limit: int = 5000) -> dict[str, Any]:
+    """从 metrics events 汇总审核/吞吐/token 粗指标。"""
+    path = paths.metrics_events_path()
+    events: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines[-limit:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                events.append(obj)
+
+    completed = [e for e in events if e.get("event") == "completed"]
+    review_pass = [e for e in events if e.get("event") == "review_pass"]
+    review_reject = [e for e in events if e.get("event") == "review_reject"]
+    review_forced = [e for e in events if e.get("event") == "review_forced_pass"]
+    first_pass = [
+        e for e in review_pass if int(e.get("review_rounds") or 0) == 0
+    ]
+
+    def _avg(vals: list[float]) -> float | None:
+        if not vals:
+            return None
+        return round(sum(vals) / len(vals), 2)
+
+    return {
+        "events_total": len(events),
+        "completed": len(completed),
+        "completed_clean": len(
+            [e for e in completed if not e.get("review_forced_pass")]
+        ),
+        "completed_forced": len(
+            [e for e in completed if e.get("review_forced_pass")]
+        ),
+        "review_pass": len(review_pass),
+        "review_reject": len(review_reject),
+        "review_forced_pass": len(review_forced),
+        "review_first_pass_rate": (
+            round(len(first_pass) / len(review_pass), 3) if review_pass else None
+        ),
+        "avg_docker_attempts": _avg(
+            [float(e["docker_attempts"]) for e in completed if e.get("docker_attempts") is not None]
+        ),
+        "avg_poc_attempts": _avg(
+            [float(e["poc_attempts"]) for e in completed if e.get("poc_attempts") is not None]
+        ),
+        "avg_duration_docker_s": _avg(
+            [float(e["duration_docker_s"]) for e in completed if e.get("duration_docker_s") is not None]
+        ),
+        "avg_duration_poc_s": _avg(
+            [float(e["duration_poc_s"]) for e in completed if e.get("duration_poc_s") is not None]
+        ),
+        "avg_tokens_docker": _avg(
+            [float(e["tokens_docker"]) for e in completed if e.get("tokens_docker") is not None]
+        ),
+        "avg_tokens_poc": _avg(
+            [float(e["tokens_poc"]) for e in completed if e.get("tokens_poc") is not None]
+        ),
+        "avg_tokens_review": _avg(
+            [float(e["tokens_review"]) for e in completed if e.get("tokens_review") is not None]
+        ),
+        "avg_tokens_observer": _avg(
+            [
+                float(e["tokens_observer"])
+                for e in completed
+                if e.get("tokens_observer") is not None
+            ]
+        ),
+        "avg_tokens_total": _avg(
+            [float(e["tokens_total"]) for e in completed if e.get("tokens_total") is not None]
+        ),
+        "by_cohort": _by_cohort(completed),
+    }
+
+
+def _by_cohort(completed: list[dict[str, Any]]) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for e in completed:
+        key = str(e.get("cohort") or "unknown")
+        groups.setdefault(key, []).append(e)
+    out: dict[str, Any] = {}
+    for key, items in groups.items():
+        forced = sum(1 for e in items if e.get("review_forced_pass"))
+
+        def _avg(vals: list[float]) -> float | None:
+            if not vals:
+                return None
+            return round(sum(vals) / len(vals), 2)
+
+        out[key] = {
+            "completed": len(items),
+            "forced": forced,
+            "clean": len(items) - forced,
+            "avg_tokens_total": _avg(
+                [
+                    float(e["tokens_total"])
+                    for e in items
+                    if e.get("tokens_total") is not None
+                ]
+            ),
+            "avg_tokens_observer": _avg(
+                [
+                    float(e["tokens_observer"])
+                    for e in items
+                    if e.get("tokens_observer") is not None
+                ]
+            ),
+        }
+    return out
+
+
+def heuristic_artifact_checks(
+    *,
+    report_text: str,
+    poc_help: str | None,
+    nuclei_yamls: list[str],
+) -> dict[str, Any]:
+    """无靶场时的产物启发式抽检（基线用，非金标准）。"""
+    issues: list[str] = []
+    if not (report_text or "").strip():
+        issues.append("report_empty")
+    else:
+        # 粗判：报告过短
+        if len(report_text.strip()) < 200:
+            issues.append("report_too_short")
+    help_text = poc_help or ""
+    if not help_text.strip():
+        issues.append("poc_help_missing")
+    else:
+        # 通用 CLI 迹象
+        if "--url" not in help_text and "-u" not in help_text and "url" not in help_text.lower():
+            issues.append("poc_help_no_url_flag")
+        # 写死本机
+        for needle in ("127.0.0.1", "localhost", "autopoc-"):
+            if needle in help_text:
+                issues.append(f"poc_help_hardcoded:{needle}")
+                break
+    if not nuclei_yamls:
+        issues.append("nuclei_missing")
+    else:
+        joined = "\n".join(nuclei_yamls)
+        if "matchers:" not in joined and "matcher-condition" not in joined:
+            issues.append("nuclei_no_matchers")
+        if "http://" in joined or "127.0.0.1" in joined:
+            # 模板里硬编码目标较可疑（host 应由 -u 注入）
+            if "127.0.0.1" in joined or "localhost" in joined:
+                issues.append("nuclei_hardcoded_host")
+    usable = "ok" if not issues else ("partial" if len(issues) <= 2 else "unusable")
+    return {"verdict": usable, "issues": issues}

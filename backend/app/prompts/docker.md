@@ -4,6 +4,8 @@ You are helping AutoPoc stand up the smallest Docker environment that can reprod
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
+If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined).
+
 ## Goals
 1. Prefer an existing public image (vulhub, official old tags, community labs) over building from scratch.
 2. If building, keep Dockerfile minimal and place build context under `./build/`.
@@ -13,8 +15,38 @@ If `failure_reason.md` exists from a prior failed attempt, **read it** and addre
    - **Python**: debugpy — start with `python -m debugpy --listen 0.0.0.0:5678 app.py` (or `import debugpy; debugpy.listen(("0.0.0.0", 5678))` in entrypoint; optional `--wait-for-client` / `wait_for_client()` when attach-before-run helps) → fill `debugpy_*` ports. Map container `5678` to a host port on `127.0.0.1` (prefer host `15678` style; do **not** confuse with a business port that happens to be 5678).
 4. Set `runtime` in `env.json` to `"java"`, `"nodejs"`, or `"python"` so the PoC phase picks the matching debug MCP (`Java-debug-mcp` / `Node-debug-mcp` / `Python-debug-mcp`).
 5. Start the container with Docker CLI available on this host.
-6. Health-check that the service port responds.
+6. Bring the lab to the **correct readiness state** for this vuln (see Lab readiness), then health-check beyond “port is open”.
 7. Write `env.json` describing what you created.
+
+## Version selection (mandatory)
+
+- Image tag / build version **must** be inside the affected range from advisory / NVD / `vuln.json` → `affected_versions`.
+- Prefer the **last still-vulnerable** tag in that range (e.g. if fixed in `8.3.2`, use `8.3.1` or earlier — never the fixed release).
+- Do **not** treat “adjacent / close” or “upper bound string equals this tag” as proof of vulnerability. When `vuln.json` ranges disagree with the vendor advisory, **trust the advisory**.
+- Prefer vulhub / community lab images that already match the CVE over inventing a near-miss official tag.
+
+## Attack surface → lab readiness (mandatory)
+
+Read `vuln.json` (title / summary / vuln_type / source) and decide which surface the PoC needs:
+
+| Lab need | When | `lab_state` | Docker must deliver |
+|----------|------|-------------|---------------------|
+| **Setup-state** | Exploit targets install / bootstrap / first-run / setup wizard endpoints | `setup` | Wizard / setup endpoints reachable; do **not** finish setup if that removes the attack surface |
+| **Ready app** | Exploit needs a running product (auth, macros, REST, plugins, post-install pages, etc.) | `ready` | App fully initialized: DB schema OK, license/setup done when required, admin (or needed user) usable, vuln-relevant paths **not** stuck redirecting to setup / Johnson error |
+
+Rules:
+- “Container running + HTTP responds” is **not** enough for `lab_state=ready`.
+- For **ready** labs: if the product is still on first-run / license / setup wizard / fatal Johnson / empty DB schema, keep working in this phase (patch license, complete wizard, restore known-good data, use a pre-baked image). Do **not** hand an unfinished setup to PoC with `"accepted": true`.
+- For **setup** labs: leaving FIRST_RUN is correct; still verify the specific setup endpoints exist (not just `/` → 302).
+- Products that commonly need init work for **ready** labs: Atlassian Confluence / Jira (license + wizard + DB), and similar commercial apps. Prefer images or scripts that already bypass or pre-seed license when building **ready** Confluence labs.
+- Record lab credentials in `env.json` → `credentials` when you created admin/user accounts.
+
+## Health-check (by lab_state)
+
+Always confirm the mapped business port responds. Then:
+
+- **`setup`**: confirm setup / bootstrap URL returns the expected wizard (document the path in `notes`).
+- **`ready`**: confirm the app is past setup — e.g. root (or a known app path) does **not** permanently redirect to `/bootstrap/`, `/setup/`, or a Johnson fatal page; login or target feature path is usable. If you cannot reach that state, set `"accepted": false`.
 
 ## Container naming (mandatory)
 
@@ -49,17 +81,21 @@ Rules:
   "debugpy_host_port": 15678,
   "debugpy_container_port": 5678,
   "target_url": "http://127.0.0.1:18080",
-  "notes": "how to use / important caveats; mention which debug MCP applies",
+  "lab_state": "setup|ready",
+  "credentials": {
+    "username": "admin",
+    "password": "..."
+  },
+  "notes": "version rationale; lab_state rationale; how to use; debug MCP; caveats",
   "status": "running"
 }
 ```
 
-Notes on debug ports:
-- Java labs: set `jdwp_*`; leave `inspect_*` / `debugpy_*` null/omit.
-- Node labs: set `inspect_*`; leave `jdwp_*` / `debugpy_*` null/omit.
-- Python labs: set `debugpy_*`; leave `jdwp_*` / `inspect_*` null/omit.
-- Always prefer binding debug ports to `127.0.0.1` on the host.
-- Business `host_port` / `container_port` must stay separate from debug ports (e.g. n8n may use 5678 as app port — that is **not** debugpy).
+Notes:
+- `lab_state` is **required**. Match the attack-surface table above.
+- `credentials`: include when the lab has usable logins for PoC; omit or null if none (e.g. pure setup-state unauth).
+- Set `"accepted": true` only when the container is running **and** `lab_state` matches what this vuln needs (including ready-app init). Otherwise `"accepted": false` with blockers in `notes`.
+- Debug ports: Java → `jdwp_*`; Node → `inspect_*`; Python → `debugpy_*`; omit the others. Bind debug ports to `127.0.0.1`. Business ports must stay separate from debug ports.
 
 ## Rules
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
@@ -69,6 +105,6 @@ Notes on debug ports:
 - Use host port bindings on 127.0.0.1 when possible.
 - Do not attack anything outside this lab.
 - Memory/CPU limits: follow `limits.json` if present.
-- If Docker start fails, still write `env.json` with `"accepted": false` and error in `notes`.
+- If Docker start fails, or the lab cannot reach the required `lab_state`, still write `env.json` with `"accepted": false` and error in `notes`.
 - Keep working until `env.json` is written. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new pulls/builds and finalize from confirmed facts only.
 - Print confirmation after writing `env.json`.

@@ -16,6 +16,7 @@ AutoPoc/
 │       │   ├── pipeline/    # discover / docker / poc / auto 编排
 │       │   ├── codex_runner.py
 │       │   ├── docker_service.py
+│       │   ├── ghsa_service.py  # GHSA Advisories 拉取（NL discover 补漏）
 │       │   ├── live_log.py
 │       │   ├── paths.py     # data/ 路径约定
 │       │   ├── kb_pack.py   # 可提交知识库打包 / 导入
@@ -30,7 +31,8 @@ AutoPoc/
 │   ├── enten-format.md      # Enten exp（.go + .yml）
 │   └── examples/enten/
 ├── tools/                   # Codex 复现用宿主侧辅助工具（可提交）
-│   └── java/                # JNDI/LDAP 等 Java 复现工具（如 JNDIInject jar）
+│   ├── java/                # JNDI/LDAP 等 Java 复现工具（如 JNDIInject jar）
+│   └── discover/            # discover 补漏：GHSA 爬虫脚本（供 NL 第二轮 Codex 调用）
 ├── kb/                      # 可提交知识库种子（completed 产物；gitignore 不忽略）
 │   └── {slug}/              # meta.json + report/poc/nuclei/exp（闭源含 docs/）
 ├── data/                    # 运行时数据（勿提交敏感产物）
@@ -53,9 +55,26 @@ AutoPoc/
 | `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
 | `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`、`exp/` |
 
+**开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 1 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。`mode=crawler` / 闭源不变。
+
 **开源任务**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
 
 **闭源任务**（`mode=closed_source`）：用户提供靶场 URL + 多份文档 + 可选提示词；Codex 判别并建档后，**任务内自动**对每条漏洞跑 `poc`（**无 docker / shell / 动态调试**）。正式 `identifier` 为系统生成的 `CS-{job_id}-{seq}`，用户可编辑 `aliases`。全局 `/auto` **排除**闭源漏洞。文档落在 `data/jobs/{id}/docs/`。
+
+### 漏洞状态（含 Reviewer）
+
+| status | 含义 |
+|--------|------|
+| `discovered` / `queued` / `docker_building` / `docker_ready` / `poc_running` | 流水线进行中 |
+| `pending_review` | Worker 产物齐备，等待 Reviewer |
+| `review_rejected` | 审核打回，等待 Worker 重跑（最多打回 `review_max_rejects` 次，默认 2，其后强制 `completed` 并标 `review_forced_pass`） |
+| `completed` / `failed` / `skipped` | 终态；知识库导出默认排除 `review_forced_pass` |
+
+**Reviewer**：设置可开关；提示词 `backend/app/prompts/poc_review.md`；打回理由 `poc/review_feedback.md`。
+
+**Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`），内容为最快构建流程与注意点。
+
+**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = Observer LLM + 打断后 resume）；设置中的 `metrics_cohort` 写入 auto summary。
 
 ### 语言生态与动态调试
 
@@ -69,6 +88,7 @@ AutoPoc/
 - **容器命名**（强制）：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`（如 `-mysql` / `-postgres`）；`slug` 优先为小写 CVE（`cve-2024-42681`），否则为 identifier 规范化结果。docker 阶段会把约定写入 `vuln.json` → `naming`。
 - PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；交付物仍是通用 Python PoC。
 - **Java 宿主工具**（`tools/java/`）：JNDI / LDAP 回连等复现优先用仓库内工具（如 `JNDIInject-*.jar`），勿临时下载同类工具；提示词见 `poc.md` / `poc_resume_*.md`，流水线会注入该目录绝对路径。
+- **Discover GHSA 脚本**（`tools/discover/ghsa_crawl.py`）：NL Pass2 由 Codex 调用；近 1 年 GitHub Advisories（maven/npm/pip），相对 `vulnerabilities.json` / `known_vulnerabilities.json` 去重，输出 `ghsa_new.json`。
 - **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；`search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；运行中仅 status=running，全部完成后才返回 results；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
 
 ### 漏洞目录布局
@@ -113,7 +133,7 @@ data/jobs/{job_id}/
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`（可选 body `{ severities }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
-- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 3）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词，避免接续死循环上下文）。
+- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：**docker 接续**、**poc 新开**（新开仍按磁盘完成度注入 focus 提示词，避免接续死循环上下文）。
 
 ---
 
@@ -192,10 +212,12 @@ frontend/src/
 
 | 文件 | 用途 |
 |------|------|
-| `discover.md` / `discover_nl.md` | 爬虫 / 自然语言发现 |
+| `discover.md` / `discover_nl.md` | 爬虫说明（旧）/ 自然语言发现 Pass1 |
+| `discover_ghsa.md` / `discover_ghsa_conclude.md` | NL Pass2：调用 GHSA 脚本补漏并合并 |
 | `discover_closed.md` | 闭源文档判别建档 |
 | `docker.md` | 搭靶场 |
 | `poc.md` / `poc_closed.md` | 开源靶场 / 闭源外部目标复现与产物 |
+| `poc_review.md` | Worker 交卷后 Reviewer 审核 PoC/nuclei |
 | `*_resume.md` / `*_conclude.md` | 接续 / 强制收尾 |
 | `poc_resume_artifacts.md` / `poc_resume_reproduce.md` / `poc_resume_nuclei.md` | PoC 按完成度选提示词（接续或新开有产物时）：先扫磁盘与 `result.json`（缺产物 → 复现未 success → nuclei 未 hit） |
 | `hygiene.md` | 上下文卫生（勿读内部 log） |

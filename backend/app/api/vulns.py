@@ -387,10 +387,16 @@ def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
         raise HTTPException(404, "vulnerability not found")
     if body.phase == "discover":
         raise HTTPException(400, "use job rerun for discover")
-    if body.phase not in ("docker", "poc"):
+    if body.phase not in ("docker", "poc", "review"):
         raise HTTPException(400, "unsupported phase")
     if body.phase == "docker" and row.job and row.job.mode == "closed_source":
         raise HTTPException(400, "闭源漏洞无 Docker 靶场，请直接运行 poc")
+    if body.phase == "review":
+        row.status = "pending_review"
+        row.error = None
+        db.commit()
+        pipeline_manager.rerun_vuln_phase(vuln_id, "review")
+        return get_vuln(vuln_id, db)
     row.status = "queued"
     row.error = None
     db.commit()
