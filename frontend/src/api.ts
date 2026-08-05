@@ -204,6 +204,25 @@ export type HostStats = {
   disk_percent: number
 }
 
+export type TokenDailyPoint = {
+  date: string
+  avg_docker: number | null
+  avg_poc: number | null
+  avg_review: number | null
+  avg_observer: number | null
+  avg_total: number | null
+  n_docker: number
+  n_poc: number
+  n_review: number
+  n_observer: number
+  n_total: number
+}
+
+export type TokenDaily = {
+  days: number
+  series: TokenDailyPoint[]
+}
+
 export type AppSettings = {
   max_concurrent_vuln_phases: number
   default_container_memory: string
@@ -636,6 +655,8 @@ export const api = {
       body: JSON.stringify(body ?? {}),
     }),
   stats: () => request<HostStats>('/api/system/stats'),
+  getTokenDaily: (days = 30) =>
+    request<TokenDaily>(`/api/system/metrics/tokens-daily?days=${days}`),
   getSettings: () => request<AppSettings>('/api/system/settings'),
   updateSettings: (body: Partial<AppSettings>) =>
     request<AppSettings>('/api/system/settings', {

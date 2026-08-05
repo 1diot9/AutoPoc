@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
-import { cn, formatDateTime } from '@/lib/utils'
+import { cn, formatDateTime, formatTokens } from '@/lib/utils'
 import ExpandableCode from './ExpandableCode'
 import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
@@ -403,6 +403,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     isClosedSourceJob(vuln.job_mode) || env?.status === 'external'
   const canResumeDocker = !closed && Boolean(vuln.docker_session)
   const canResumePoc = Boolean(vuln.poc_session)
+  const tokenUsage = sumVulnTokens(vuln.phase_runs)
   const artifactTabs = (
     closed
       ? (['report', 'poc', 'nuclei', 'exp', 'logs', 'failure'] as Tab[])
@@ -534,6 +535,28 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
             </a>
           )}
           {error && <p className="text-sm text-destructive">{error}</p>}
+        </CardContent>
+      </Card>
+
+      {/* Token 用量 */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base">Token 用量</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {tokenUsage.hasAny ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-sm">
+              <TokenStat label="Docker" value={tokenUsage.docker} />
+              <TokenStat label="Worker" value={tokenUsage.poc} />
+              <TokenStat label="Reviewer" value={tokenUsage.review} />
+              <TokenStat label="Observer" value={tokenUsage.observer} hint="LLM + 打断后 resume" />
+              <TokenStat label="合计" value={tokenUsage.total} emphasize />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              暂无阶段 token 记录（新跑完的 docker / Worker / Reviewer 会落库）
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -772,6 +795,65 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
           )}
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+function runTokensTotal(r: PhaseRun): number {
+  if (r.tokens_total != null) return Number(r.tokens_total) || 0
+  return (Number(r.tokens_input) || 0) + (Number(r.tokens_output) || 0)
+}
+
+function runObserverTokens(r: PhaseRun): number {
+  if (r.tokens_observer_total != null) return Number(r.tokens_observer_total) || 0
+  return (Number(r.tokens_observer_input) || 0) + (Number(r.tokens_observer_output) || 0)
+}
+
+function sumVulnTokens(runs: PhaseRun[]) {
+  let docker = 0
+  let poc = 0
+  let review = 0
+  let observer = 0
+  for (const r of runs) {
+    if (r.phase === 'docker') docker += runTokensTotal(r)
+    else if (r.phase === 'poc') poc += runTokensTotal(r)
+    else if (r.phase === 'review') review += runTokensTotal(r)
+    observer += runObserverTokens(r)
+  }
+  const total = docker + poc + review
+  return {
+    docker,
+    poc,
+    review,
+    observer,
+    total,
+    hasAny: total > 0 || observer > 0,
+  }
+}
+
+function TokenStat({
+  label,
+  value,
+  hint,
+  emphasize,
+}: {
+  label: string
+  value: number
+  hint?: string
+  emphasize?: boolean
+}) {
+  return (
+    <div
+      className={cn(
+        'rounded-lg border border-border px-3 py-2',
+        emphasize && 'bg-muted/40',
+      )}
+      title={hint || (value > 0 ? String(value) : undefined)}
+    >
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-0.5 font-mono tabular-nums text-base font-semibold">
+        {value > 0 ? formatTokens(value) : '—'}
+      </div>
     </div>
   )
 }

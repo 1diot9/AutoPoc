@@ -1,7 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RefreshCw, Square, Trash2 } from 'lucide-react'
-import { api, type DockerContainer, type DockerImagePruneResult, type DockerImageUsage } from '../api'
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import {
+  api,
+  type DockerContainer,
+  type DockerImagePruneResult,
+  type DockerImageUsage,
+  type TokenDailyPoint,
+} from '../api'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -14,6 +30,37 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { StatusBadge } from '@/components/StatusBadge'
+import { formatTokens } from '@/lib/utils'
+
+const TOKEN_SERIES = [
+  { key: 'avg_docker', name: 'Docker', color: '#38bdf8' },
+  { key: 'avg_poc', name: 'Worker', color: '#a78bfa' },
+  { key: 'avg_review', name: 'Reviewer', color: '#34d399' },
+  { key: 'avg_observer', name: 'Observer', color: '#fbbf24' },
+  { key: 'avg_total', name: '总体', color: '#f87171' },
+] as const
+
+type ChartRow = {
+  date: string
+  label: string
+  avg_docker: number | null
+  avg_poc: number | null
+  avg_review: number | null
+  avg_observer: number | null
+  avg_total: number | null
+}
+
+function toChartRows(series: TokenDailyPoint[]): ChartRow[] {
+  return series.map((p) => ({
+    date: p.date,
+    label: p.date.slice(5),
+    avg_docker: p.avg_docker,
+    avg_poc: p.avg_poc,
+    avg_review: p.avg_review,
+    avg_observer: p.avg_observer,
+    avg_total: p.avg_total,
+  }))
+}
 
 export default function ContainersPage() {
   const [containers, setContainers] = useState<DockerContainer[]>([])
@@ -23,6 +70,9 @@ export default function ContainersPage() {
   const [error, setError] = useState<string | null>(null)
   const [imageUsage, setImageUsage] = useState<DockerImageUsage | null>(null)
   const [pruneResult, setPruneResult] = useState<DockerImagePruneResult | null>(null)
+  const [tokenDays, setTokenDays] = useState<30 | 90>(30)
+  const [tokenSeries, setTokenSeries] = useState<TokenDailyPoint[]>([])
+  const [tokenError, setTokenError] = useState<string | null>(null)
 
   const refresh = async () => {
     const list = await api.listContainers(runningOnly)
@@ -41,6 +91,16 @@ export default function ContainersPage() {
     }
   }
 
+  const refreshTokens = async (days: 30 | 90 = tokenDays) => {
+    try {
+      const data = await api.getTokenDaily(days)
+      setTokenSeries(data.series)
+      setTokenError(null)
+    } catch (e) {
+      setTokenError(String(e))
+    }
+  }
+
   useEffect(() => {
     refresh().catch((e) => setError(String(e)))
     refreshUsage().catch(() => undefined)
@@ -49,6 +109,24 @@ export default function ContainersPage() {
     }, 5000)
     return () => clearInterval(t)
   }, [runningOnly])
+
+  useEffect(() => {
+    refreshTokens(tokenDays).catch(() => undefined)
+  }, [tokenDays])
+
+  const chartData = useMemo(() => toChartRows(tokenSeries), [tokenSeries])
+  const hasChartData = useMemo(
+    () =>
+      chartData.some(
+        (r) =>
+          r.avg_docker != null ||
+          r.avg_poc != null ||
+          r.avg_review != null ||
+          r.avg_observer != null ||
+          r.avg_total != null,
+      ),
+    [chartData],
+  )
 
   const runningCount = useMemo(
     () => containers.filter((c) => c.status === 'running').length,
@@ -193,6 +271,7 @@ export default function ContainersPage() {
             onClick={() => {
               refresh().catch((e) => setError(String(e)))
               refreshUsage().catch(() => undefined)
+              refreshTokens().catch(() => undefined)
             }}
           >
             <RefreshCw className="size-3.5" />
@@ -212,6 +291,90 @@ export default function ContainersPage() {
           {pruneResult.errors.length > 0 ? `（部分错误：${pruneResult.errors.join('；')}）` : ''}
         </p>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Token 日均用量</CardTitle>
+          <CardDescription>
+            按阶段结束日（UTC）统计 docker / Worker / Reviewer / Observer 与总体日均 token
+          </CardDescription>
+          <CardAction>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant={tokenDays === 30 ? 'default' : 'outline'}
+                onClick={() => setTokenDays(30)}
+              >
+                近 30 天
+              </Button>
+              <Button
+                size="sm"
+                variant={tokenDays === 90 ? 'default' : 'outline'}
+                onClick={() => setTokenDays(90)}
+              >
+                近 90 天
+              </Button>
+            </div>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          {tokenError && (
+            <p className="text-sm text-destructive mb-3">{tokenError}</p>
+          )}
+          {!hasChartData ? (
+            <p className="text-sm text-muted-foreground py-10 text-center">
+              暂无带 token 落库的阶段记录，新跑完后会出现趋势
+            </p>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 11 }}
+                    className="text-muted-foreground"
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(v) => formatTokens(Number(v))}
+                    width={48}
+                    className="text-muted-foreground"
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      background: 'var(--popover)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                    labelFormatter={(_, payload) =>
+                      (payload?.[0]?.payload as ChartRow | undefined)?.date || ''
+                    }
+                    formatter={(value: number | string, name: string) => [
+                      typeof value === 'number' ? formatTokens(value) : '—',
+                      name,
+                    ]}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  {TOKEN_SERIES.map((s) => (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      name={s.name}
+                      stroke={s.color}
+                      strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
+                      dot={false}
+                      connectNulls
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

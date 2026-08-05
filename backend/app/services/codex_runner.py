@@ -41,6 +41,13 @@ class CodexResult:
     observer_aborted: bool = False
     observer_reason: str = ""
     observer_message: str = ""
+    tokens_input: int = 0
+    tokens_output: int = 0
+    tokens_total: int = 0
+    # Observer 相关：独立 LLM 审查 + 打断后的 Codex resume 轮次
+    tokens_observer_input: int = 0
+    tokens_observer_output: int = 0
+    tokens_observer_total: int = 0
 
     @property
     def parse_text(self) -> str:
@@ -82,6 +89,8 @@ class _StreamState:
     observer_reason: str = ""
     observer_message: str = ""
     proc_exited: bool = False
+    tokens_input: int = 0
+    tokens_output: int = 0
 
 def extract_session(
     stderr: str,
@@ -321,7 +330,12 @@ def _pump_jsonl(
                 if state.abort_event.is_set() and state.observer_aborted:
                     break
             ev = simplify_codex_event(raw)
-            if not ev or not on_event:
+            if not ev:
+                continue
+            if ev.get("kind") == "tokens":
+                state.tokens_input += int(ev.get("input") or 0)
+                state.tokens_output += int(ev.get("output") or 0)
+            if not on_event:
                 continue
             dedupe_key = f"{ev.get('kind')}:{ev.get('seq', '')}:{ev.get('phase', '')}"
             if ev.get("seq") and dedupe_key in state.seen_seq:
@@ -420,7 +434,34 @@ class CodexRunner:
         )
         merged_stdout: list[str] = []
         merged_stderr: list[str] = []
+        acc_tokens_in = 0
+        acc_tokens_out = 0
+        acc_obs_in = 0
+        acc_obs_out = 0
         result = CodexResult(returncode=1, stdout="", stderr="", session_id=session_id)
+
+        def _accumulate_tokens(r: CodexResult, *, observer_round: bool = False) -> None:
+            nonlocal acc_tokens_in, acc_tokens_out, acc_obs_in, acc_obs_out
+            tin = int(r.tokens_input or 0)
+            tout = int(r.tokens_output or 0)
+            acc_tokens_in += tin
+            acc_tokens_out += tout
+            # Codex resume after Observer interrupt counts toward Observer cost
+            if observer_round:
+                acc_obs_in += tin
+                acc_obs_out += tout
+            # Independent Observer LLM usage attached by _execute
+            acc_obs_in += int(r.tokens_observer_input or 0)
+            acc_obs_out += int(r.tokens_observer_output or 0)
+
+        def _stamp_tokens(r: CodexResult) -> CodexResult:
+            r.tokens_input = acc_tokens_in
+            r.tokens_output = acc_tokens_out
+            r.tokens_total = acc_tokens_in + acc_tokens_out
+            r.tokens_observer_input = acc_obs_in
+            r.tokens_observer_output = acc_obs_out
+            r.tokens_observer_total = acc_obs_in + acc_obs_out
+            return r
 
         while True:
             remaining = max(60, int(overall_deadline - time.time()))
@@ -450,6 +491,7 @@ class CodexRunner:
                 observer=observer if (observer and observer.enabled) else None,
                 observer_interrupts_remaining=max_interrupts - intervenes,
             )
+            _accumulate_tokens(result, observer_round=(intervenes > 0))
             if result.stdout:
                 merged_stdout.append(result.stdout)
             if result.stderr:
@@ -459,7 +501,7 @@ class CodexRunner:
                 result.cancelled = True
                 result.stdout = "\n".join(merged_stdout)
                 result.stderr = "\n".join(merged_stderr)
-                return result
+                return _stamp_tokens(result)
 
             if (
                 result.observer_aborted
@@ -496,11 +538,11 @@ class CodexRunner:
         # 用户取消：不再进入 conclude，尽快退出
         if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
             result.cancelled = True
-            return result
+            return _stamp_tokens(result)
 
         # Observer 打断若未再续跑（无 message / 达上限），不走 conclude
         if result.observer_aborted and not result.loop_aborted:
-            return result
+            return _stamp_tokens(result)
 
         should_conclude = False
         if conclude_prompt and result.session_id:
@@ -544,7 +586,7 @@ class CodexRunner:
                 ),
             )
             if time.time() >= overall_deadline:
-                return result
+                return _stamp_tokens(result)
             conclude = self._execute(
                 conclude_prompt,
                 cwd=cwd,
@@ -556,10 +598,11 @@ class CodexRunner:
                 stream_label=f"{stream_label}:conclude",
                 cancel_event=cancel_event,
             )
+            _accumulate_tokens(conclude)
             if conclude.cancelled or (cancel_event is not None and cancel_event.is_set()):
                 result.cancelled = True
                 result.returncode = 130
-                return result
+                return _stamp_tokens(result)
             # 收尾优先采用其产物；session 保持首轮/预置
             merged = CodexResult(
                 returncode=conclude.returncode if not conclude.timed_out else result.returncode,
@@ -583,9 +626,9 @@ class CodexRunner:
                 if not conclude.loop_aborted:
                     merged.returncode = 0
                     merged.timed_out = False
-            return merged
+            return _stamp_tokens(merged)
 
-        return result
+        return _stamp_tokens(result)
 
     def _execute(
         self,
@@ -792,7 +835,33 @@ class CodexRunner:
             observer_aborted=observer_aborted,
             observer_reason=observer_reason,
             observer_message=observer_message,
+            tokens_input=int(state.tokens_input or 0),
+            tokens_output=int(state.tokens_output or 0),
+            tokens_total=int(state.tokens_input or 0) + int(state.tokens_output or 0),
         )
+        if observer_runtime is not None:
+            # Wait briefly for in-flight Observer LLM reviews to finish accounting
+            for _ in range(20):
+                inflight = bool(getattr(observer_runtime, "_review_inflight", False))
+                if not inflight:
+                    break
+                time.sleep(0.25)
+            result.tokens_observer_input = int(
+                getattr(observer_runtime, "tokens_input", 0) or 0
+            )
+            result.tokens_observer_output = int(
+                getattr(observer_runtime, "tokens_output", 0) or 0
+            )
+            result.tokens_observer_total = int(
+                getattr(observer_runtime, "tokens_total", 0) or 0
+            )
+            if (
+                result.tokens_observer_total <= 0
+                and (result.tokens_observer_input or result.tokens_observer_output)
+            ):
+                result.tokens_observer_total = (
+                    result.tokens_observer_input + result.tokens_observer_output
+                )
 
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)

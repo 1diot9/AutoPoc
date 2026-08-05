@@ -20,3 +20,16 @@ export function formatDateTime(value: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
 }
+
+/** Token 数量可读化：1234 → 1.2k，1200000 → 1.2M */
+export function formatTokens(n: number | null | undefined): string {
+  if (n == null || Number.isNaN(n)) return '—'
+  const v = Math.round(n)
+  if (v < 1000) return String(v)
+  if (v < 1_000_000) {
+    const k = v / 1000
+    return `${k >= 100 ? Math.round(k) : k.toFixed(k >= 10 ? 1 : 1).replace(/\.0$/, '')}k`
+  }
+  const m = v / 1_000_000
+  return `${m.toFixed(m >= 10 ? 1 : 2).replace(/\.0$/, '')}M`
+}

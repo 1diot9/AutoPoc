@@ -382,6 +382,25 @@ class HostStatsOut(BaseModel):
     disk_percent: float
 
 
+class TokenDailyPointOut(BaseModel):
+    date: str
+    avg_docker: float | None = None
+    avg_poc: float | None = None
+    avg_review: float | None = None
+    avg_observer: float | None = None
+    avg_total: float | None = None
+    n_docker: int = 0
+    n_poc: int = 0
+    n_review: int = 0
+    n_observer: int = 0
+    n_total: int = 0
+
+
+class TokenDailyOut(BaseModel):
+    days: int
+    series: list[TokenDailyPointOut]
+
+
 class DockerContainerOut(BaseModel):
     id: str
     short_id: str

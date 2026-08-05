@@ -97,6 +97,9 @@ class ObserverVerdict:
 class ObserverLlmDecision:
     decision: str  # continue | interrupt
     message: str = ""
+    tokens_input: int = 0
+    tokens_output: int = 0
+    tokens_total: int = 0
 
 
 @dataclass
@@ -357,18 +360,38 @@ def _parse_observer_decision(text: str) -> ObserverLlmDecision:
     return ObserverLlmDecision(decision="continue", message="")
 
 
-def _chat_completions(url: str, headers: dict[str, str], payload: dict[str, Any]) -> str:
+def _usage_from_response(data: dict[str, Any]) -> tuple[int, int]:
+    """Best-effort parse input/output tokens from OpenAI-compatible payloads."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return 0, 0
+    tin = usage.get("input_tokens")
+    if tin is None:
+        tin = usage.get("prompt_tokens")
+    tout = usage.get("output_tokens")
+    if tout is None:
+        tout = usage.get("completion_tokens")
+    try:
+        return int(tin or 0), int(tout or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _chat_completions(
+    url: str, headers: dict[str, str], payload: dict[str, Any]
+) -> tuple[str, int, int]:
     with httpx.Client(timeout=45.0) as client:
         resp = client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
+    tin, tout = _usage_from_response(data if isinstance(data, dict) else {})
     # chat completions
     choices = data.get("choices") or []
     if choices:
         msg = choices[0].get("message") or {}
         content = msg.get("content")
         if isinstance(content, str):
-            return content
+            return content, tin, tout
         if isinstance(content, list):
             parts = []
             for p in content:
@@ -376,10 +399,10 @@ def _chat_completions(url: str, headers: dict[str, str], payload: dict[str, Any]
                     parts.append(str(p.get("text") or ""))
                 elif isinstance(p, str):
                     parts.append(p)
-            return "\n".join(parts)
+            return "\n".join(parts), tin, tout
     # responses API shape
     if isinstance(data.get("output_text"), str):
-        return data["output_text"]
+        return data["output_text"], tin, tout
     output = data.get("output") or []
     texts: list[str] = []
     for item in output:
@@ -388,7 +411,7 @@ def _chat_completions(url: str, headers: dict[str, str], payload: dict[str, Any]
         for part in item.get("content") or []:
             if isinstance(part, dict) and part.get("type") in ("output_text", "text"):
                 texts.append(str(part.get("text") or ""))
-    return "\n".join(texts)
+    return "\n".join(texts), tin, tout
 
 
 def call_observer_llm(
@@ -436,7 +459,7 @@ def call_observer_llm(
             )
             if not base:
                 url = "https://api.openai.com/v1/chat/completions"
-            text = _chat_completions(
+            text, tin, tout = _chat_completions(
                 url,
                 headers,
                 {
@@ -457,7 +480,7 @@ def call_observer_llm(
             if not base:
                 url = "https://api.openai.com/v1/responses"
                 headers["Authorization"] = f"Bearer {api_key}"
-            text = _chat_completions(
+            text, tin, tout = _chat_completions(
                 url,
                 headers,
                 {
@@ -483,8 +506,18 @@ def call_observer_llm(
         return ObserverLlmDecision(decision="continue", message="")
 
     if not (text or "").strip():
-        return ObserverLlmDecision(decision="continue", message="")
-    return _parse_observer_decision(text)
+        return ObserverLlmDecision(
+            decision="continue",
+            message="",
+            tokens_input=tin,
+            tokens_output=tout,
+            tokens_total=tin + tout,
+        )
+    decision = _parse_observer_decision(text)
+    decision.tokens_input = tin
+    decision.tokens_output = tout
+    decision.tokens_total = tin + tout
+    return decision
 
 
 def _snapshot_progress(cfg: PocObserverConfig) -> dict[str, Any]:
@@ -525,6 +558,17 @@ class PocObserverRuntime:
         self._lock = threading.Lock()
         self._review_inflight = False
         self._cooldown_until_turn = 0
+        self.tokens_input = 0
+        self.tokens_output = 0
+        self.tokens_total = 0
+
+    def _add_tokens(self, decision: ObserverLlmDecision) -> None:
+        tin = int(getattr(decision, "tokens_input", 0) or 0)
+        tout = int(getattr(decision, "tokens_output", 0) or 0)
+        with self._lock:
+            self.tokens_input += tin
+            self.tokens_output += tout
+            self.tokens_total += tin + tout
 
     def _emit(self, text: str, *, kind: str = "system") -> None:
         if self.on_event:
@@ -635,6 +679,7 @@ class PocObserverRuntime:
                 rule_reason=verdict.reason,
                 rule_evidence=list(verdict.evidence),
             )
+            self._add_tokens(decision)
         except Exception as exc:  # noqa: BLE001
             self._emit(f"Observer 审查失败（不打断）：{exc}", kind="system")
             decision = ObserverLlmDecision(decision="continue", message="")

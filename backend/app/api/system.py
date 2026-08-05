@@ -16,9 +16,11 @@ from ..schemas import (
     PocProxyUpdate,
     SettingsOut,
     SettingsUpdate,
+    TokenDailyOut,
 )
 from ..services.docker_service import docker_service
 from ..services.kb_mcp_manager import kb_mcp_manager
+from ..services.metrics import daily_token_averages
 from ..services.pipeline import pipeline_manager
 from .migration import backup_scheduler
 from ..services.proxy_pool import parse_proxy_lines, validate_proxy_url
@@ -45,6 +47,14 @@ def host_stats():
         docker_containers_total=total,
         disk_percent=disk.percent,
     )
+
+
+@router.get("/metrics/tokens-daily", response_model=TokenDailyOut)
+def tokens_daily(days: int = 30):
+    """各阶段 + 总体日均 token（按 PhaseRun.finished_at，UTC 日）。"""
+    if days < 1 or days > 365:
+        raise HTTPException(400, "days 必须在 1–365")
+    return TokenDailyOut.model_validate(daily_token_averages(days=days))
 
 
 @router.get("/settings", response_model=SettingsOut)

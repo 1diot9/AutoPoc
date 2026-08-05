@@ -246,6 +246,92 @@ def _by_cohort(completed: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
+    """按 finished_at 日期汇总各阶段日均 token（仅统计已落库 tokens 的 PhaseRun）。"""
+    from datetime import datetime, timedelta, timezone
+
+    from ..models import SessionLocal
+
+    days = max(1, min(int(days), 365))
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(days=days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    buckets: dict[str, dict[str, list[float]]] = {}
+    for i in range(days):
+        key = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        buckets[key] = {
+            "docker": [],
+            "poc": [],
+            "review": [],
+            "observer": [],
+            "total": [],
+        }
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(PhaseRun)
+            .filter(
+                PhaseRun.finished_at.isnot(None),
+                PhaseRun.finished_at >= start,
+                PhaseRun.phase.in_(("docker", "poc", "review")),
+            )
+            .all()
+        )
+        for run in rows:
+            finished = run.finished_at
+            if finished is None:
+                continue
+            if finished.tzinfo is None:
+                finished = finished.replace(tzinfo=timezone.utc)
+            day = finished.astimezone(timezone.utc).strftime("%Y-%m-%d")
+            if day not in buckets:
+                continue
+            phase = str(run.phase or "")
+            total = run.tokens_total
+            if total is None:
+                tin = int(run.tokens_input or 0)
+                tout = int(run.tokens_output or 0)
+                total = tin + tout if (tin or tout) else None
+            if total is not None and phase in ("docker", "poc", "review"):
+                buckets[day][phase].append(float(total))
+                buckets[day]["total"].append(float(total))
+            obs = run.tokens_observer_total
+            if obs is None:
+                oin = int(run.tokens_observer_input or 0)
+                oout = int(run.tokens_observer_output or 0)
+                if oin or oout:
+                    obs = oin + oout
+            if obs is not None:
+                buckets[day]["observer"].append(float(obs))
+
+    def _avg(vals: list[float]) -> float | None:
+        if not vals:
+            return None
+        return round(sum(vals) / len(vals), 2)
+
+    series = []
+    for day in sorted(buckets.keys()):
+        b = buckets[day]
+        series.append(
+            {
+                "date": day,
+                "avg_docker": _avg(b["docker"]),
+                "avg_poc": _avg(b["poc"]),
+                "avg_review": _avg(b["review"]),
+                "avg_observer": _avg(b["observer"]),
+                "avg_total": _avg(b["total"]),
+                "n_docker": len(b["docker"]),
+                "n_poc": len(b["poc"]),
+                "n_review": len(b["review"]),
+                "n_observer": len(b["observer"]),
+                "n_total": len(b["total"]),
+            }
+        )
+    return {"days": days, "series": series}
+
+
 def heuristic_artifact_checks(
     *,
     report_text: str,
