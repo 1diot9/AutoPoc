@@ -127,7 +127,7 @@ data/jobs/{job_id}/
 
 ## 自动模式
 
-- **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。
+- **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。**跳过**已在跑或待审的：`docker_building` / `poc_running` / `pending_review`，以及仍有 running `phase_run`（docker/poc/review）的条目，避免 PoC 写到一半被自动模式抢回去重开 docker。靶场：容器已在跑则跳过构建；已停但 `docker/` 有可复用产物（`env.json` accepted / 镜像 / Dockerfile·compose）时用 `lab_recreate` 拉起，**不**再跑 Codex docker；仅无产物或复用失败才重开 docker 阶段。
 - **严重度过滤**：启动时可勾选 `critical` / `high` / `medium` / `low`；默认只处理严重、高危、中危；写入 `summary.severities`，排队只纳入勾选级别。
 - **并发**：按设置 `max_concurrent_vuln_phases`（「并发阶段数」）并行处理多条漏洞；与手动 docker/poc 共用同一信号量。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。

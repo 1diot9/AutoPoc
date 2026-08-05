@@ -4,21 +4,59 @@ import json
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import joinedload
 
 from ...config import settings
-from ...models import SessionLocal, Vulnerability
+from ...models import PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..codex_runner import codex_runner
-from ..docker_service import docker_service
+from ..docker_service import build_target_url, docker_service
+from ..lab_recreate import (
+    LabRecreateError,
+    find_lab_compose_file,
+    find_lab_dockerfile,
+    recreate_and_start,
+)
 from ..live_log import live_log
-from .util import vuln_auto_sort_key
+from .util import load_json_file, vuln_auto_sort_key
+
+# 已有阶段在跑 / 等待 Reviewer：自动模式不得再抢，避免 PoC 写到一半被拖回 docker
+AUTO_BUSY_STATUSES = frozenset(
+    {
+        "docker_building",
+        "poc_running",
+        "pending_review",
+    }
+)
+_AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review"})
 
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def docker_lab_reusable(
+    work: Path,
+    *,
+    image: str | None = None,
+    container_name: str | None = None,
+) -> bool:
+    """磁盘上是否已有可直接拉起的靶场产物（无需再跑 Codex docker）。"""
+    meta = load_json_file(work / "env.json") or {}
+    if meta.get("accepted") is False:
+        return False
+    img = (image or meta.get("image") or "").strip()
+    name = (container_name or meta.get("container_name") or "").strip()
+    has_build = find_lab_dockerfile(work) is not None or find_lab_compose_file(work) is not None
+    # accepted 靶场，或至少有镜像/构建文件可供 recreate
+    if meta.get("accepted") is True and (img or name or has_build):
+        return True
+    if img and (name or has_build):
+        return True
+    return bool(has_build and name)
 
 
 def _normalize_completed_entry(val: Any) -> dict[str, Any]:
@@ -119,13 +157,198 @@ class AutoMixin:
             live_log.append(job_id, message, source="pipeline", level=level)
 
     def _vuln_container_running(self, vuln: Vulnerability) -> bool:
+        """靶场是否在跑。PoC 常重建容器导致 DB 里 container_id 过期，故同时按 label / 名称回退。"""
         env = vuln.docker_env
-        if not env or not env.container_id:
-            return False
+        cid = env.container_id if env else None
+        name = (env.container_name or "").strip() if env else ""
+        ident = (vuln.identifier or "").strip() or None
         try:
-            return docker_service.container_status(env.container_id) == "running"
+            if cid and docker_service.container_status(cid) == "running":
+                return True
+            if name and docker_service.container_status(name) == "running":
+                return True
+            for c in docker_service.list_containers_for_vuln(
+                identifier=ident,
+                primary_container_id=cid,
+            ):
+                if getattr(c, "status", None) == "running":
+                    return True
         except Exception:  # noqa: BLE001
             return False
+        return False
+
+    def _vuln_has_active_phase(self, db, vuln_id: int) -> str | None:
+        """若仍有 docker/poc/review 的 running phase_run，返回 phase 名。"""
+        row = (
+            db.query(PhaseRun.phase)
+            .filter(
+                PhaseRun.vulnerability_id == vuln_id,
+                PhaseRun.status == "running",
+                PhaseRun.phase.in_(tuple(_AUTO_ACTIVE_PHASES)),
+            )
+            .order_by(PhaseRun.id.desc())
+            .first()
+        )
+        return str(row[0]) if row else None
+
+    def _try_reuse_existing_lab(
+        self,
+        job_id: int,
+        vuln_id: int,
+        identifier: str,
+    ) -> bool:
+        """已有 docker 产物但容器已停时：直接 start/recreate，不跑 Codex docker。"""
+        work = paths.docker_dir(job_id, vuln_id)
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(joinedload(Vulnerability.docker_env))
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            if not vuln:
+                return False
+            env = vuln.docker_env
+            image = env.image if env else None
+            name = env.container_name if env else None
+            if not docker_lab_reusable(work, image=image, container_name=name):
+                return False
+
+            limits = self._get_limits(db)
+            max_containers = int(limits.max_containers)
+            host_port = env.host_port if env else None
+            container_port = env.container_port if env else None
+            jdwp_host = env.jdwp_host_port if env else None
+            jdwp_container = env.jdwp_container_port if env else None
+            inspect_host = env.inspect_host_port if env else None
+            inspect_container = env.inspect_container_port if env else None
+            debugpy_host = env.debugpy_host_port if env else None
+            debugpy_container = env.debugpy_container_port if env else None
+            memory = (env.memory_limit if env else None) or limits.default_container_memory
+            cpus = (env.cpu_limit if env else None)
+            if cpus is None:
+                cpus = limits.default_container_cpus
+            # 脱离 session 后再做 Docker 操作
+            env_id = env.id if env else None
+
+        if not self._wait_for_container_slot(
+            job_id=job_id,
+            vuln_id=vuln_id,
+            identifier=identifier,
+            max_containers=max_containers,
+            cancel_event=self._auto_stop,
+        ):
+            return False
+
+        meta = load_json_file(work / "env.json") or {}
+
+        def _port(*vals: Any) -> int | None:
+            for v in vals:
+                if v is None or v == "":
+                    continue
+                try:
+                    return int(v)
+                except (TypeError, ValueError):
+                    continue
+            return None
+
+        try:
+            result = recreate_and_start(
+                job_id=job_id,
+                vuln_id=vuln_id,
+                identifier=identifier,
+                image=(image or meta.get("image") or None),
+                container_name=(name or meta.get("container_name") or None),
+                host_port=_port(host_port, meta.get("host_port")),
+                container_port=_port(container_port, meta.get("container_port")),
+                jdwp_host_port=_port(jdwp_host, meta.get("jdwp_host_port")),
+                jdwp_container_port=_port(jdwp_container, meta.get("jdwp_container_port")),
+                inspect_host_port=_port(inspect_host, meta.get("inspect_host_port")),
+                inspect_container_port=_port(
+                    inspect_container, meta.get("inspect_container_port")
+                ),
+                debugpy_host_port=_port(debugpy_host, meta.get("debugpy_host_port")),
+                debugpy_container_port=_port(
+                    debugpy_container, meta.get("debugpy_container_port")
+                ),
+                memory_limit=memory,
+                cpu_limit=float(cpus) if cpus is not None else None,
+                force_recreate=False,
+            )
+        except LabRecreateError as exc:
+            self._auto_log(
+                f"{identifier} 复用已有靶场失败，将重跑 docker：{exc}",
+                job_id=job_id,
+                vuln_id=vuln_id,
+                level="WARNING",
+            )
+            return False
+        except Exception as exc:  # noqa: BLE001
+            self._auto_log(
+                f"{identifier} 复用已有靶场异常，将重跑 docker：{exc}",
+                job_id=job_id,
+                vuln_id=vuln_id,
+                level="WARNING",
+            )
+            return False
+
+        if result.get("status") != "running":
+            self._auto_log(
+                f"{identifier} 复用靶场后状态={result.get('status')}，将重跑 docker",
+                job_id=job_id,
+                vuln_id=vuln_id,
+                level="WARNING",
+            )
+            return False
+
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(joinedload(Vulnerability.docker_env))
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            if not vuln:
+                return True
+            env = vuln.docker_env
+            if env is None and env_id is None:
+                from ...models import DockerEnv
+
+                env = DockerEnv(vulnerability_id=vuln_id)
+                db.add(env)
+            if env is not None:
+                env.container_id = result.get("container_id") or env.container_id
+                if result.get("container_name"):
+                    env.container_name = result["container_name"]
+                if result.get("image"):
+                    env.image = result["image"]
+                target = result.get("target_url")
+                if target:
+                    env.target_url = target
+                elif env.host_port and not env.target_url:
+                    env.target_url = build_target_url(env.host_port)
+                env.status = "running"
+            # 勿覆盖 poc_running 等；仅在仍属 docker 前序状态时标 docker_ready
+            if vuln.status in (
+                "discovered",
+                "queued",
+                "failed",
+                "skipped",
+                "docker_building",
+                "docker_ready",
+                "review_rejected",
+            ):
+                vuln.status = "docker_ready"
+                vuln.error = None
+            db.commit()
+
+        how = "复用已停容器" if result.get("reused_by_name") else "按产物重建容器"
+        self._auto_log(
+            f"{identifier} 靶场已构建过，{how}，跳过 docker 构建",
+            job_id=job_id,
+            vuln_id=vuln_id,
+        )
+        return True
 
     def _stop_vuln_container(self, job_id: int, vuln_id: int) -> dict[str, Any] | None:
         """自动模式完成后关闭该漏洞全部相关容器（主服务 + DB 等附属），释放槽位。"""
@@ -310,7 +533,7 @@ class AutoMixin:
         return False, attempts
 
     def _list_pending_auto_vulns(self, *, exclude_ids: set[int] | None = None) -> list[dict[str, Any]]:
-        """从全局漏洞列表动态取待处理项（非 completed，且未在本轮尝试过）。"""
+        """从全局漏洞列表动态取待处理项（非 completed / 非进行中，且未在本轮尝试过）。"""
         skip = exclude_ids or set()
         sev_allow = {
             str(s).strip().lower()
@@ -318,6 +541,16 @@ class AutoMixin:
             if str(s).strip()
         }
         with SessionLocal() as db:
+            active_ids = {
+                int(vid)
+                for (vid,) in db.query(PhaseRun.vulnerability_id)
+                .filter(
+                    PhaseRun.vulnerability_id.isnot(None),
+                    PhaseRun.status == "running",
+                    PhaseRun.phase.in_(tuple(_AUTO_ACTIVE_PHASES)),
+                )
+                .all()
+            }
             vulns = (
                 db.query(Vulnerability)
                 .options(
@@ -326,12 +559,14 @@ class AutoMixin:
                     joinedload(Vulnerability.job),
                 )
                 .filter(Vulnerability.status != "completed")
+                .filter(Vulnerability.status.notin_(tuple(AUTO_BUSY_STATUSES)))
                 .all()
             )
             pending = [
                 v
                 for v in vulns
                 if v.id not in skip
+                and v.id not in active_ids
                 and not (v.job and v.job.mode == "closed_source")
                 and (not sev_allow or (v.severity or "").strip().lower() in sev_allow)
             ]
@@ -359,6 +594,7 @@ class AutoMixin:
         mark,
         persist_current,
         remaining_hint: int,
+        release_attempt=None,
     ) -> bool:
         """处理单条漏洞（docker → poc → 关容器）。返回 False 表示因停止请求中止。"""
         vuln_id = int(item["vuln_id"])
@@ -384,7 +620,28 @@ class AutoMixin:
                     f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id, level="DEBUG"
                 )
                 return True
-            docker_ok = self._vuln_container_running(vuln) or vuln.status == "docker_ready"
+            status = str(vuln.status or "")
+            if status in AUTO_BUSY_STATUSES:
+                self._auto_log(
+                    f"跳过进行中 {identifier}（status={status}，不抢跑）",
+                    job_id=job_id,
+                    vuln_id=vuln_id,
+                )
+                if release_attempt is not None:
+                    release_attempt(vuln_id)
+                return True
+            active_phase = self._vuln_has_active_phase(db, vuln_id)
+            if active_phase:
+                self._auto_log(
+                    f"跳过进行中 {identifier}（phase_run {active_phase} 仍在 running）",
+                    job_id=job_id,
+                    vuln_id=vuln_id,
+                )
+                if release_attempt is not None:
+                    release_attempt(vuln_id)
+                return True
+            # 只认容器真在跑；已停但有产物时下面复用拉起，勿直接重开 Codex docker
+            docker_ok = self._vuln_container_running(vuln)
 
         self._auto_log(
             f"处理 {identifier}（剩余待处理约 {remaining_hint}）",
@@ -392,32 +649,7 @@ class AutoMixin:
             vuln_id=vuln_id,
         )
 
-        if not docker_ok:
-            docker_ok, _ = self._run_phase_with_retries(
-                job_id,
-                vuln_id,
-                "docker",
-                max_resumes=max_resumes,
-                identifier=identifier,
-            )
-            if self._auto_stop.is_set() and not docker_ok:
-                return False
-            if docker_ok:
-                mark(identifier, docker=True)
-                persist_current()
-            else:
-                with SessionLocal() as db:
-                    vuln = db.get(Vulnerability, vuln_id)
-                    if vuln:
-                        vuln.status = "skipped"
-                        vuln.error = (
-                            f"自动模式：docker 失败，已接续 {max_resumes} 次后跳过"
-                            + (f"；原错误：{vuln.error}" if vuln.error else "")
-                        )
-                        db.commit()
-                self._stop_vuln_container(job_id, vuln_id)
-                return True
-        else:
+        if docker_ok:
             self._auto_log(
                 f"{identifier} 靶场已就绪，跳过 docker 构建",
                 job_id=job_id,
@@ -425,6 +657,36 @@ class AutoMixin:
             )
             mark(identifier, docker=True)
             persist_current()
+        else:
+            docker_ok = self._try_reuse_existing_lab(job_id, vuln_id, identifier)
+            if docker_ok:
+                mark(identifier, docker=True)
+                persist_current()
+            else:
+                docker_ok, _ = self._run_phase_with_retries(
+                    job_id,
+                    vuln_id,
+                    "docker",
+                    max_resumes=max_resumes,
+                    identifier=identifier,
+                )
+                if self._auto_stop.is_set() and not docker_ok:
+                    return False
+                if docker_ok:
+                    mark(identifier, docker=True)
+                    persist_current()
+                else:
+                    with SessionLocal() as db:
+                        vuln = db.get(Vulnerability, vuln_id)
+                        if vuln:
+                            vuln.status = "skipped"
+                            vuln.error = (
+                                f"自动模式：docker 失败，已接续 {max_resumes} 次后跳过"
+                                + (f"；原错误：{vuln.error}" if vuln.error else "")
+                            )
+                            db.commit()
+                    self._stop_vuln_container(job_id, vuln_id)
+                    return True
 
         poc_ok, _ = self._run_phase_with_retries(
             job_id,
@@ -624,6 +886,11 @@ class AutoMixin:
                 if not pending and not futures:
                     break
 
+                def release_attempt(vid: int) -> None:
+                    """进行中跳过时释放 attempted，待状态空闲后本轮可再纳入。"""
+                    with state_lock:
+                        attempted.discard(int(vid))
+
                 slots = max(0, concurrency - len(futures))
                 launched = 0
                 for item in pending[:slots]:
@@ -643,6 +910,7 @@ class AutoMixin:
                         mark=mark,
                         persist_current=persist_current,
                         remaining_hint=remaining,
+                        release_attempt=release_attempt,
                     )
                     futures.add(fut)
                     future_vuln[fut] = vuln_id
