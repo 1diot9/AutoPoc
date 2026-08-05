@@ -19,6 +19,13 @@ from .poc_observer import PocObserverConfig, PocObserverRuntime
 
 SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]{8,})", re.IGNORECASE)
 _STDERR_DIAG_LIMIT = 500
+# API 限流：不判失败，休眠后继续（docker / poc 等经 CodexRunner 的阶段）
+_RATE_LIMIT_SLEEP_SEC = 90
+_RATE_LIMIT_MAX_RETRIES = 20
+_RATE_LIMIT_RESUME_PROMPT = (
+    "刚才因 API 429 Too Many Requests 限流中断。"
+    "请从中断处继续完成任务，不要无故重来。"
+)
 
 ObserverConfig = PocObserverConfig | DockerObserverConfig
 ObserverRuntime = PocObserverRuntime | DockerObserverRuntime
@@ -73,6 +80,68 @@ class CodexResult:
             return ""
         lines = text.splitlines()
         return "\n".join(lines[-n:])
+
+
+def _looks_like_rate_limit(text: str) -> bool:
+    """识别 OpenAI / 兼容网关的 429 限流文案。"""
+    t = (text or "").lower()
+    if not t:
+        return False
+    if "too many request" in t:  # Request / Requests
+        return True
+    if "rate_limit" in t or "ratelimit" in t:
+        return True
+    if "rate limit" in t and ("exceed" in t or "429" in t or "error" in t):
+        return True
+    if "429" in t and ("too many" in t or "rate" in t):
+        return True
+    return False
+
+
+def _is_codex_rate_limited(result: CodexResult) -> bool:
+    """仅在进程失败时根据 stderr/stdout 判定限流，避免正文误伤。"""
+    if (
+        result.cancelled
+        or result.timed_out
+        or result.loop_aborted
+        or result.observer_aborted
+    ):
+        return False
+    if result.returncode in (0, None):
+        return False
+    blob = "\n".join(
+        x
+        for x in (
+            result.stderr,
+            result.stderr_snapshot,
+            result.stdout,
+            result.last_message,
+        )
+        if x
+    )
+    return _looks_like_rate_limit(blob)
+
+
+def _interruptible_sleep(
+    seconds: float,
+    cancel_event: threading.Event | None,
+) -> float:
+    """休眠最多 seconds 秒；若取消则提前返回。返回实际休眠秒数。"""
+    if seconds <= 0:
+        return 0.0
+    started = time.time()
+    end = started + seconds
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return max(0.0, time.time() - started)
+        remaining = end - time.time()
+        if remaining <= 0:
+            return max(0.0, time.time() - started)
+        wait = min(1.0, remaining)
+        if cancel_event is not None:
+            cancel_event.wait(timeout=wait)
+        else:
+            time.sleep(wait)
 
 
 @dataclass
@@ -427,6 +496,7 @@ class CodexRunner:
         current_prompt = prompt
         current_session = session_id
         intervenes = 0
+        rate_limit_retries = 0
         max_interrupts = (
             max(0, int(observer.max_interrupts))
             if observer is not None and observer.enabled
@@ -530,6 +600,42 @@ class CodexRunner:
                 intervenes += 1
                 continue
 
+            # 429 限流：不判失败，休眠后继续（有 session 则 resume）
+            if (
+                _is_codex_rate_limited(result)
+                and rate_limit_retries < _RATE_LIMIT_MAX_RETRIES
+            ):
+                rate_limit_retries += 1
+                if on_event:
+                    on_event(
+                        {
+                            "kind": "system",
+                            "text": (
+                                f"检测到 API 429 Too Many Requests，"
+                                f"休眠 {_RATE_LIMIT_SLEEP_SEC}s 后继续"
+                                f"（{rate_limit_retries}/{_RATE_LIMIT_MAX_RETRIES}）"
+                            ),
+                        }
+                    )
+                slept = _interruptible_sleep(
+                    _RATE_LIMIT_SLEEP_SEC, cancel_event
+                )
+                # 休眠不计入阶段工作预算
+                overall_deadline += max(0.0, slept)
+                if cancel_event is not None and cancel_event.is_set():
+                    result.cancelled = True
+                    result.returncode = 130
+                    result.stdout = "\n".join(merged_stdout)
+                    result.stderr = "\n".join(merged_stderr)
+                    return _stamp_tokens(result)
+                if result.session_id:
+                    current_session = result.session_id
+                    current_prompt = _RATE_LIMIT_RESUME_PROMPT
+                else:
+                    current_session = None
+                    current_prompt = prompt
+                continue
+
             break
 
         result.stdout = "\n".join(merged_stdout) if merged_stdout else result.stdout
@@ -587,22 +693,61 @@ class CodexRunner:
             )
             if time.time() >= overall_deadline:
                 return _stamp_tokens(result)
-            conclude = self._execute(
-                conclude_prompt,
-                cwd=cwd,
-                timeout=conclude_remaining,
-                log_path=log_path.with_suffix(".conclude.log") if log_path else None,
-                session_id=result.session_id,
-                on_event=on_event,
-                on_session=on_session,
-                stream_label=f"{stream_label}:conclude",
-                cancel_event=cancel_event,
-            )
-            _accumulate_tokens(conclude)
-            if conclude.cancelled or (cancel_event is not None and cancel_event.is_set()):
-                result.cancelled = True
-                result.returncode = 130
-                return _stamp_tokens(result)
+            conclude_rl = 0
+            while True:
+                conclude = self._execute(
+                    conclude_prompt,
+                    cwd=cwd,
+                    timeout=conclude_remaining,
+                    log_path=log_path.with_suffix(".conclude.log") if log_path else None,
+                    session_id=result.session_id,
+                    on_event=on_event,
+                    on_session=on_session,
+                    stream_label=f"{stream_label}:conclude",
+                    cancel_event=cancel_event,
+                )
+                _accumulate_tokens(conclude)
+                if conclude.cancelled or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    result.cancelled = True
+                    result.returncode = 130
+                    return _stamp_tokens(result)
+                if (
+                    _is_codex_rate_limited(conclude)
+                    and conclude_rl < _RATE_LIMIT_MAX_RETRIES
+                ):
+                    conclude_rl += 1
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": (
+                                    f"conclude 遇到 API 429，休眠 "
+                                    f"{_RATE_LIMIT_SLEEP_SEC}s 后继续"
+                                    f"（{conclude_rl}/{_RATE_LIMIT_MAX_RETRIES}）"
+                                ),
+                            }
+                        )
+                    slept = _interruptible_sleep(
+                        _RATE_LIMIT_SLEEP_SEC, cancel_event
+                    )
+                    overall_deadline += max(0.0, slept)
+                    if cancel_event is not None and cancel_event.is_set():
+                        result.cancelled = True
+                        result.returncode = 130
+                        return _stamp_tokens(result)
+                    conclude_remaining = max(
+                        60,
+                        min(
+                            conclude_timeout or settings.codex_timeout_conclude,
+                            int(overall_deadline - time.time()),
+                        ),
+                    )
+                    if time.time() >= overall_deadline:
+                        break
+                    continue
+                break
             # 收尾优先采用其产物；session 保持首轮/预置
             merged = CodexResult(
                 returncode=conclude.returncode if not conclude.timed_out else result.returncode,
