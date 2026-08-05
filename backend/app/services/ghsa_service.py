@@ -16,7 +16,7 @@ from ..vuln_types import resolve_vuln_type_and_severity
 
 GHSA_ADVISORIES = "https://api.github.com/advisories"
 DEFAULT_ECOSYSTEMS = ("maven", "npm", "pip")
-DEFAULT_SINCE_DAYS = 365
+DEFAULT_SINCE_DAYS = 365 * 3  # 近 3 年
 _CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.I)
 _GHSA_RE = re.compile(r"GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}", re.I)
 

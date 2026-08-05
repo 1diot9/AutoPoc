@@ -86,7 +86,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 ### 开源 vs 闭源
 
 - **开源**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。
-  - **自然语言**：两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 1 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
+  - **自然语言**：两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
   - **爬虫模式**：仍走后端 Maven + OSV（+ 旧 GHSA code search），不经 Codex 两轮。
 - **闭源**（`closed_source`）：文档落在 `data/jobs/{id}/docs/`；正式 `identifier` 为 `CS-{job_id}-{seq}`（可编辑 `aliases`）；建档后任务内自动 `poc`，**不搭 docker、不用 shell/动态调试**；全局 `/auto` **不纳入**闭源条目。
 

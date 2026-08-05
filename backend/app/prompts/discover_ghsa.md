@@ -17,7 +17,7 @@ python3 <script_path> --keyword <product-slug> \
 
 Use a short product slug for `--keyword` (e.g. `n8n`, `lodash`), derived from `input.json` / existing entries — not the full Chinese user sentence. Add `--affects <pkg>` if you know extra package names.
 
-5. Read `ghsa_new.json`. The script already filtered to roughly the last year and deduped against baseline/known — candidates are **new only**.
+5. Read `ghsa_new.json`. The script already filtered to roughly the last **3 years** and deduped against baseline/known — candidates are **new only**.
 6. For each candidate, **verify** it is real and matches the user's request (Java / Node.js / Python ecosystem; same product / related packages). Spot-check via advisory URL or public CVE/GHSA pages when unsure. Drop unrelated noise, withdrawn issues, or wrong ecosystem.
 7. **Merge** verified new entries into `vulnerabilities.json` by **appending** (keep all prior entries). Fix `vuln_type` if the script inferred poorly. Do **not** output `severity`.
 8. Print a short confirmation of how many candidates were kept vs dropped.
