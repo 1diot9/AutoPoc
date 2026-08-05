@@ -235,43 +235,89 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 定位：定组件后查库 → `run_nuclei` 启动后台扫描 → `get_nuclei_result` 轮询 →（可选）`get_poc_meta` / `run_poc` / `get_poc_result` 验证 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s；`run_poc` 单次超时默认取服务配置（最长 600s）。
 
+不接 MCP 时可用下方 **漏洞库 CLI**（子命令为 kebab-case；`run-poc` / `run-nuclei` 默认在本进程内等到结束，而非 MCP 的 `job_id` 轮询）。
+
 ---
 
 ## 漏洞库 CLI（`autopoc-kb`）
 
-与 MCP **同一套能力**，面向终端 / shell 脚本 / 不接 MCP 的 Agent。**独立包**位于 [`tools/autopoc-kb/`](tools/autopoc-kb/)（标准库，仅扫可移植 `kb/`，不依赖 backend / `app.db`）。
+与 MCP **同一套检索 / 读产物 / Nuclei / PoC 能力**，适合终端、shell 脚本或不支持 MCP 的 Agent。子命令与 MCP 工具一一对应（见下表）。
 
-跨项目：拷贝 `tools/autopoc-kb/` + `kb/`（或导出 zip 解压）即可：
+### 两种数据源
 
-```bash
-./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
-./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb get-vuln --id CVE-2024-21683
-./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb run-poc --id cve-2024-21683 -- --target http://x
-# 仓库内也可：./scripts/autopoc-kb.sh --kb-dir …（转调独立包）
-# 或：export AUTOPOC_KB_DIR=/path/to/kb
+| 模式 | 何时使用 | 入口 | `--id` / `--ids` |
+|------|----------|------|------------------|
+| **kb-only（推荐便携）** | 只有 `kb/` 导出、未装 AutoPoc backend、或要拷到其他项目 | [`tools/autopoc-kb/`](tools/autopoc-kb/) 或 `./scripts/autopoc-kb.sh`（转调前者） | 数字稳定 id、CVE identifier、目录 slug |
+| **app.db** | 本机已跑过流水线 / 设置页同步过仓库 `kb/`，数据在 `data/app.db` | `cd backend && .venv/bin/python -m app.cli …` | **仅数字**数据库 id |
+
+**kb-only** 仅需系统 **Python 3**（标准库，无 pip 依赖）；执行 `run-nuclei` 时本机还需已安装 `nuclei`。必须指定知识库路径：`--kb-dir PATH`，或环境变量 `AUTOPOC_KB_DIR`。
+
+### 便携部署（kb-only）
+
+拷贝 **`tools/autopoc-kb/`** 与 **`kb/`**（或漏洞列表导出的 zip 解压结果）到任意机器即可，**不需要**本仓库 backend、venv 或 `app.db`：
+
+```text
+your-machine/
+├── autopoc-kb/          # 即 tools/autopoc-kb 整目录
+│   ├── autopoc_kb/
+│   └── autopoc-kb.sh
+└── kb/
+    └── {slug}/meta.json + report.md + poc/ + nuclei/ + …
 ```
 
-`--id` / `--ids` 可用数字稳定 id、CVE identifier 或目录 slug。`run-poc` / `run-nuclei` **默认在本进程等待完成**。仅对已授权目标使用。
+### 示例
 
-本机已入库的 `app.db` 模式：`cd backend && .venv/bin/python -m app.cli …`（`--id` 须为数字）。
+```bash
+# Linux / macOS（仓库内）
+./scripts/autopoc-kb.sh --kb-dir ./kb help
+./scripts/autopoc-kb.sh --kb-dir ./kb search-vulns --component confluence --severity critical,high
+./scripts/autopoc-kb.sh --kb-dir ./kb get-vuln --id CVE-2024-21683
+./scripts/autopoc-kb.sh --kb-dir ./kb get-artifact --id cve-2024-21683 --path report.md
+./scripts/autopoc-kb.sh --kb-dir ./kb get-poc-meta --id CVE-2024-21683
+./scripts/autopoc-kb.sh --kb-dir ./kb run-nuclei --ids CVE-2024-21683 --target http://127.0.0.1:8090
+./scripts/autopoc-kb.sh --kb-dir ./kb run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090 --check
+
+# 等价：直接调用独立包
+./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns -c confluence
+
+# 或模块方式（需 PYTHONPATH 指向 tools/autopoc-kb）
+export AUTOPOC_KB_DIR=/path/to/kb
+export PYTHONPATH=/path/to/AutoPoc/tools/autopoc-kb
+python3 -m autopoc_kb search-vulns -c confluence
+```
 
 ```bat
 REM Windows
-tools\autopoc-kb\autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns --component confluence
+scripts\autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns --component confluence
 ```
 
-| 子命令 | 对应 MCP | 说明 |
-|--------|----------|------|
-| `help` | — | 总览；`help <command>` 看子命令详情 |
-| `search-vulns` | `search_vulns` | 检索（严重度默认 critical） |
-| `get-vuln` | `get_vuln` | 元数据 + 相对路径清单 |
-| `get-artifact` | `get_artifact` | 读产物（`--raw` 只打 content） |
-| `get-poc-meta` | `get_poc_meta` | 可运行 `.py` 与 flag |
-| `run-poc` | `run_poc` + 等待 | 默认等到结束；`--` 后传 PoC flag，或 `--args-json` |
-| `run-nuclei` | `run_nuclei` + 等待 | 默认等到结束；`--ids` 逗号分隔 |
-| `get-poc-result` / `get-nuclei-result` | 同名 | 仅对本进程 `--async` 启动的 job 有效 |
+```bash
+# 本机 app.db（须先 ./scripts/start.sh 或同步过知识库）
+cd backend
+.venv/bin/python -m app.cli search-vulns --component confluence
+.venv/bin/python -m app.cli get-vuln --id 365
+.venv/bin/python -m app.cli run-poc --id 365 -- --target http://127.0.0.1:8090
+```
 
-输出均为 JSON（stdout）；业务错误也为 JSON 且退出码非 0。细则见 [`tools/autopoc-kb/README.md`](tools/autopoc-kb/README.md)、[`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)。
+PoC 参数写在 `--` 之后（与 MCP 的 flag 对象相同语义），或用 `run-poc --args-json '{"--url":"http://x"}'`。`run-poc` / `run-nuclei` **默认阻塞到任务结束**；若只要 `job_id` 在同进程内再查，可加 `--async`，并用 `get-poc-result` / `get-nuclei-result`。**仅对已授权目标**使用。
+
+### 子命令对照
+
+| CLI 子命令 | MCP 工具 | 说明 |
+|------------|----------|------|
+| `help` | — | 总览；`help <command>` 看单条帮助 |
+| `search-vulns` | `search_vulns` | 检索 completed；严重度默认 `critical` |
+| `get-vuln` | `get_vuln` | 元数据 + report/poc 相对路径清单 |
+| `get-artifact` | `get_artifact` | 读产物文本；`--raw` 只输出 content |
+| `get-poc-meta` | `get_poc_meta` | 可运行 `.py` 与 CLI flag 元数据 |
+| `run-poc` | `run_poc` | 默认等到结束（CLI 内轮询） |
+| `get-poc-result` | `get_poc_result` | 仅配合本进程 `run-poc --async` |
+| `run-nuclei` | `run_nuclei` | 默认等到结束；`--ids` 最多 10 条 |
+| `get-nuclei-result` | `get_nuclei_result` | 仅配合本进程 `run-nuclei --async` |
+
+stdout 默认 **JSON**（kb-only 结果含 `"source": "kb-dir"`）；业务错误亦为 JSON，退出码非 0。PoC 非 0 退出码时 `run-poc` 进程退出码为 1。
+
+更多细节：[`tools/autopoc-kb/README.md`](tools/autopoc-kb/README.md)、[`kb/README.md`](kb/README.md)（仅用 kb、不入库）、[`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)（参数与 MCP 契约）。
 
 ---
 
