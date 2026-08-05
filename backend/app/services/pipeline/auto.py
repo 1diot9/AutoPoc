@@ -507,6 +507,7 @@ class AutoMixin:
         """
         首次：docker 自动接续（有 session 则续）；poc 新开。
         失败重试（最多 max_resumes 次）：无真实产物 → 接续；有真实产物 → 全新。
+        用户中断（自动模式停止）不计入失败次数，也不再重试。
         poc 磁盘完成度仍由 `_phase_poc` 注入 focus 提示词。
         返回 (是否成功, 总尝试次数)。
         """
@@ -514,11 +515,12 @@ class AutoMixin:
             sem = self._semaphore(db)
 
         attempts = 0
-        for resume_idx in range(0, 1 + max_resumes):
+        failure_count = 0  # 仅真实失败计入；用户中断不计入
+        while True:
             if self._auto_stop.is_set():
                 return False, attempts
             attempts += 1
-            if resume_idx == 0:
+            if failure_count == 0:
                 if phase == "poc":
                     resume: bool | None = False
                     label = "新开"
@@ -529,10 +531,14 @@ class AutoMixin:
                 has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
                 if has_outputs:
                     resume = False
-                    label = f"新开重试（有产出，第 {resume_idx}/{max_resumes} 次）"
+                    label = (
+                        f"新开重试（有产出，第 {failure_count}/{max_resumes} 次）"
+                    )
                 else:
                     resume = True
-                    label = f"接续重试（无产出，第 {resume_idx}/{max_resumes} 次）"
+                    label = (
+                        f"接续重试（无产出，第 {failure_count}/{max_resumes} 次）"
+                    )
             self._auto_log(
                 f"{identifier} {phase} {label}",
                 job_id=job_id,
@@ -550,15 +556,27 @@ class AutoMixin:
             if ok:
                 return True, attempts
             if self._auto_stop.is_set():
+                counted = (
+                    f"（已计失败 {failure_count}/{max_resumes}）"
+                    if failure_count
+                    else ""
+                )
+                self._auto_log(
+                    f"{identifier} {phase} 用户中断，不计入失败次数{counted}",
+                    job_id=job_id,
+                    vuln_id=vuln_id,
+                    level="WARNING",
+                )
                 return False, attempts
 
-            if resume_idx >= max_resumes:
+            failure_count += 1
+            if failure_count > max_resumes:
                 break
             has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
             retry_verb = "新开重试（有产出）" if has_outputs else "接续重试（无产出）"
             self._auto_log(
                 f"{identifier} {phase} 失败，准备{retry_verb} "
-                f"({resume_idx + 1}/{max_resumes})",
+                f"({failure_count}/{max_resumes})",
                 job_id=job_id,
                 vuln_id=vuln_id,
                 level="WARNING",
@@ -849,7 +867,7 @@ class AutoMixin:
             f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
             f"（严重度：{sev_label}；严重度优先，其次 CVE 新鲜度；"
             f"失败最多重试 {max_resumes} 次"
-            f"（无产出接续 / 有产出全新）；"
+            f"（无产出接续 / 有产出全新；用户中断不计入）；"
             f"运行中新增漏洞会自动纳入）"
         )
         for i, item in enumerate(initial, start=1):

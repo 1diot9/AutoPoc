@@ -137,7 +137,7 @@ data/jobs/{job_id}/
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`（可选 body `{ severities }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
-- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：**无真实产物则接续**，**有产物则全新**（全新仍按磁盘完成度注入 focus 提示词）。
+- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：**无真实产物则接续**，**有产物则全新**（全新仍按磁盘完成度注入 focus 提示词）。**用户中断（停止自动模式）不计入失败次数**，也不标 `skipped`。
 
 ---
 
