@@ -9,6 +9,7 @@ from .auto import AutoMixin
 from .closed import ClosedSourceMixin
 from .discover import DiscoverMixin
 from .docker import DockerMixin
+from .extra_artifacts import ExtraArtifactsMixin
 from .phase_run import PhaseRunMixin
 from .poc import PocMixin
 from .review import ReviewMixin
@@ -23,6 +24,7 @@ class PipelineManager(
     DockerMixin,
     PocMixin,
     ReviewMixin,
+    ExtraArtifactsMixin,
     AutoMixin,
     ClosedSourceMixin,
 ):
@@ -32,6 +34,8 @@ class PipelineManager(
         self._sem: threading.Semaphore | None = None
         self._auto_stop = threading.Event()
         self._auto_severities: list[str] = ["critical", "high", "medium"]
+        self._auto_produce_enten: bool = False
+        self._auto_custom_names: list[str] = []
 
     def _get_limits(self, db: Session) -> AppSettings:
         row = db.query(AppSettings).first()
@@ -74,8 +78,14 @@ class PipelineManager(
             self._threads[key] = t
         t.start()
 
-    def start_auto_pipeline(self, severities: list[str] | None = None) -> bool:
-        """对全局漏洞列表启动自动 docker/poc。若已在跑则返回 False。"""
+    def start_auto_pipeline(
+        self,
+        severities: list[str] | None = None,
+        *,
+        produce_enten: bool = False,
+        custom_names: list[str] | None = None,
+    ) -> bool:
+        """对全局漏洞列表启动自动 docker/poc / 可选补产出。若已在跑则返回 False。"""
         key = "global-auto"
         with self._lock:
             existing = self._threads.get(key)
@@ -83,6 +93,8 @@ class PipelineManager(
                 return False
             if severities is not None:
                 self._auto_severities = list(severities)
+            self._auto_produce_enten = bool(produce_enten)
+            self._auto_custom_names = list(custom_names or [])
             self._auto_stop.clear()
             t = threading.Thread(
                 target=self._run_auto_pipeline,
@@ -109,11 +121,12 @@ class PipelineManager(
         *,
         resume: bool | None = None,
         instruction: str | None = None,
+        custom_name: str | None = None,
     ) -> None:
         key = f"vuln:{vuln_id}:{phase}:{utcnow().timestamp()}"
         t = threading.Thread(
             target=self._run_vuln_phase,
-            args=(vuln_id, phase, resume, instruction),
+            args=(vuln_id, phase, resume, instruction, custom_name),
             daemon=True,
             name=key,
         )
@@ -127,6 +140,7 @@ class PipelineManager(
         phase: str,
         resume: bool | None = None,
         instruction: str | None = None,
+        custom_name: str | None = None,
     ) -> None:
         with SessionLocal() as db:
             sem = self._semaphore(db)
@@ -136,8 +150,13 @@ class PipelineManager(
             elif phase == "poc":
                 self._phase_poc(vuln_id, resume=resume, instruction=instruction)
             elif phase == "review":
-                # 手动触发审核：仅当产物已齐时有意义；结果写入 pending_review / completed
                 self._phase_review(vuln_id)
+            elif phase == "enten":
+                self._phase_enten(vuln_id)
+            elif phase == "custom":
+                if not custom_name:
+                    return
+                self._phase_custom(vuln_id, custom_name)
 
 
 pipeline_manager = PipelineManager()

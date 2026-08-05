@@ -4,6 +4,7 @@ import {
   api,
   type AutoCompletedItem,
   type AutoStatus,
+  type CustomArtifact,
   type LogEvent,
   type VulnerabilityListItem,
 } from '../api'
@@ -39,6 +40,9 @@ export default function AutoPage() {
   const [selectedSeverities, setSelectedSeverities] = useState<Set<string>>(
     () => new Set(DEFAULT_SEVERITIES),
   )
+  const [produceEnten, setProduceEnten] = useState(false)
+  const [customArtifacts, setCustomArtifacts] = useState<CustomArtifact[]>([])
+  const [selectedCustoms, setSelectedCustoms] = useState<Set<string>>(() => new Set())
   const completedLimitRef = useRef(COMPLETED_PAGE_SIZE)
 
   const refreshCompleted = useCallback(async (limit?: number) => {
@@ -52,8 +56,13 @@ export default function AutoPage() {
   }, [])
 
   const refresh = useCallback(async () => {
-    const [a, v] = await Promise.all([api.getAutoStatus(), api.listVulns()])
+    const [a, v, customs] = await Promise.all([
+      api.getAutoStatus(),
+      api.listVulns(),
+      api.listCustomArtifacts().catch(() => [] as CustomArtifact[]),
+    ])
     setAuto(a)
+    setCustomArtifacts(customs)
     setVulns((prev) => {
       if (
         prev.length === v.length &&
@@ -148,6 +157,16 @@ export default function AutoPage() {
     })
   }
 
+  const toggleCustom = (name: string, checked: boolean) => {
+    if (running) return
+    setSelectedCustoms((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(name)
+      else next.delete(name)
+      return next
+    })
+  }
+
   const onStart = async () => {
     if (!severitySelected) {
       setError('请至少勾选一个严重度')
@@ -158,7 +177,12 @@ export default function AutoPage() {
     try {
       setEvents([])
       completedLimitRef.current = COMPLETED_PAGE_SIZE
-      setAuto(await api.startAuto([...selectedSeverities]))
+      setAuto(
+        await api.startAuto([...selectedSeverities], {
+          produce_enten: produceEnten,
+          custom_names: [...selectedCustoms],
+        }),
+      )
       await refresh()
     } catch (e) {
       setError(String(e))
@@ -213,7 +237,7 @@ export default function AutoPage() {
         <CardHeader>
           <CardTitle>自动模式</CardTitle>
           <CardDescription>
-            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC；默认只处理严重 / 高危 / 中危；并发度与设置中的「并发阶段数」一致；运行中新增的同级漏洞会自动纳入；失败最多重试 2 次（无产出接续 / 有产出全新；用户中断不计入），每个漏洞完成后关闭容器。
+            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC（默认 report / poc / nuclei）；可另勾选补跑 Enten 或设置中的自定义单文件产出（对已完成但缺该项的漏洞也会处理）；并发度与设置中的「并发阶段数」一致。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -257,6 +281,55 @@ export default function AutoPage() {
                 )
               })}
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-sm text-muted-foreground">可选补产出</div>
+            <div className="flex flex-wrap gap-4">
+              <label
+                htmlFor="auto-produce-enten"
+                className={cn(
+                  'flex items-center gap-2 text-sm',
+                  running ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+                )}
+              >
+                <Checkbox
+                  id="auto-produce-enten"
+                  checked={produceEnten}
+                  disabled={running || stopping}
+                  onCheckedChange={(next) => {
+                    if (!running) setProduceEnten(next === true)
+                  }}
+                />
+                Enten exp（exp/ 配对 .go+.yml）
+              </label>
+              {customArtifacts.map((tpl) => {
+                const id = `auto-custom-${tpl.name}`
+                return (
+                  <label
+                    key={tpl.name}
+                    htmlFor={id}
+                    className={cn(
+                      'flex items-center gap-2 text-sm',
+                      running ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+                    )}
+                  >
+                    <Checkbox
+                      id={id}
+                      checked={selectedCustoms.has(tpl.name)}
+                      disabled={running || stopping}
+                      onCheckedChange={(next) => toggleCustom(tpl.name, next === true)}
+                    />
+                    {tpl.name}/{tpl.name}.{tpl.ext}
+                  </label>
+                )
+              })}
+            </div>
+            {customArtifacts.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                尚未安装自定义产出模版，可在「设置」中粘贴 JSON 添加。
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">

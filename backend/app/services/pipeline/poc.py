@@ -237,8 +237,7 @@ class PocMixin:
                     load_prompt(focus_prompt)
                     + progress_ctx
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
-                    + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`,"
-                    + f" and Enten exp under `{exp}`.\n"
+                    + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`.\n"
                     + failure_ctx
                     + review_ctx
                     + memory_ctx
@@ -277,8 +276,7 @@ class PocMixin:
                     load_prompt(main_prompt)
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` "
                     "(JSON already on disk; do not expect them inline)."
-                    + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`,"
-                    + f" and Enten exp (paired .go+.yml under `{{app}}/`) in `{exp}`.\n"
+                    + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`.\n"
                     + failure_ctx
                     + review_ctx
                     + memory_ctx
@@ -299,32 +297,10 @@ class PocMixin:
                     "(prefer `JNDIInject-*.jar` for JNDI/LDAP; see prompt `tools/java` section).\n"
                 )
 
-            enten_format = ROOT_DIR / "templates" / "enten-format.md"
-            if enten_format.exists():
-                prompt += (
-                    "\n\n## Enten format reference (inlined)\n\n"
-                    + enten_format.read_text(encoding="utf-8")
-                    + "\n"
-                )
-            enten_example = (
-                ROOT_DIR / "templates" / "examples" / "enten" / "ecology9" / "mod_rce.go"
-            )
-            enten_example_yml = (
-                ROOT_DIR / "templates" / "examples" / "enten" / "ecology9" / "mod_rce.yml"
-            )
-            if enten_example.exists() and enten_example_yml.exists():
-                prompt += (
-                    "\n\n## Enten skeleton example (.go)\n\n```go\n"
-                    + enten_example.read_text(encoding="utf-8")
-                    + "\n```\n\n## Enten skeleton example (.yml)\n\n```yaml\n"
-                    + enten_example_yml.read_text(encoding="utf-8")
-                    + "\n```\n"
-                )
-
             conclude_name = "poc_closed_conclude.md" if is_closed else "poc_conclude.md"
             conclude_prompt = (
                 load_prompt(conclude_name)
-                + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`; exp dir: `{exp}`.\n"
+                + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`.\n"
             )
             if memory_write_ctx:
                 conclude_prompt += memory_write_ctx
@@ -352,7 +328,7 @@ class PocMixin:
             focus = str(progress_for_observer.get("focus") or "artifacts")
             goal_summary = (
                 "PoC phase goals: Chinese report.md; generic Python PoC; "
-                "nuclei/*.yaml; Enten paired exp .go+.yml; result.json with "
+                "nuclei/*.yaml; result.json with "
                 "reproduction_result=success and nuclei_result=hit. "
                 f"Current focus={focus}. "
                 + (
@@ -465,7 +441,7 @@ class PocMixin:
             artifact.nuclei_output = result_meta.get("nuclei_output")
             artifact.notes = result_meta.get("notes")
 
-            # completed：全套 report/poc/nuclei/exp(.go+.yml) + 复现 success + nuclei hit
+            # completed：核心 report/poc/nuclei + 复现 success + nuclei hit（Enten 可选）
             # 优先认磁盘 result.json（路径容错）；聊天抽到的字段不能单独算完成
             disk_meta = load_poc_result_meta(work)
             complete = poc_is_completed(work, report, nuclei, exp, disk_meta)

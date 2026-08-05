@@ -10,10 +10,10 @@ If a **PoC memory catalog** section is present, you may `Read` listed `_memory/*
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when this MCP is available):
 
-1. `search_vulns` with `component` / `vuln_type` / `identifier` / `q` (default `status=completed`).
-2. Optionally `run_nuclei` on candidates against **this lab** `target_url` to see which templates hit (never other hosts).
-3. `get_vuln` for metadata + **relative** file lists (`report` / `poc` / `nuclei` / `exp`).
-4. `get_artifact` to read report / PoC / nuclei / exp text. If `truncated=true`, continue with `offset=next_offset` (or `full=true`) until done.
+1. `search_vulns` with `component` / `q` (status fixed to completed; severity defaults to critical).
+2. Optionally `run_nuclei` on candidates against **this lab** `target_url` (returns `job_id` immediately), then poll `get_nuclei_result` until `status=done` (never other hosts).
+3. `get_vuln` for metadata + **relative** file lists (`report` / `poc`).
+4. `get_artifact` with `path` from `get_vuln` files (e.g. `report.md`, `cve_….py`). If `truncated=true`, continue with `offset=next_offset` (or `full=true`) until done.
 5. **Never** rely on host absolute paths or local `Read` of another job’s disk — content must come from MCP tools (works for remote/team HTTP MCP too).
 6. Treat historical artifacts as **reference only**. Do **not** copy a past PoC/report/exp verbatim as the current deliverable; adapt techniques to this vuln and lab.
 
@@ -65,7 +65,6 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
    - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files); lab is only for self-test
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue (**search public templates first**, then author — see Nuclei rules)
-   - `../exp/{app}/*.go` + `../exp/{app}/*.yml` — Enten format exploit module (paired files under component dir)
 5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
 6. Write `result.json`.
 
@@ -84,22 +83,6 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
 - PoC scripts: **`-h` / `--help` 文案、用户可见提示、以及代码注释一律用中文**；变量名/函数名可保持英文。
 - `poc/README.md` 用中文写清用法、**目标参数**、依赖与示例命令（示例形如 `python cve_2023_46604.py -u http://TARGET:PORT ...`，文件名与实际主入口一致；可用靶场地址作示例，但说明其为示例目标）。
 - Nuclei `info.name` / `description` 可用英文（与社区模板习惯一致）；不强制中文。
-
-## Enten exp — deep exploitation (mandatory when exploitation is understood)
-- **Role**: Enten exp is **deep exploitation**, not a Go rewrite of the Python PoC. PoC is the generic verifier; exp packages stronger, composable attacks for Enten.
-- Format spec: read repo `templates/enten-format.md` (or the copy in the prompt context). Skeleton: `templates/examples/enten/`.
-- Write **paired** files under `../exp/{app}/` where `{app}` matches `vuln.json` `component` / `info.app` / `AppName` (Enten `modules/exps/{app}/` layout):
-   - `../exp/{app}/<module>.go` — implements `Info` / `Attacks` / `Execute` + `init` with `core.RegisterFuncs`; `<module>` naming: `cve_{year}_{number}` when CVE exists (e.g. `cve_2023_46604`), else `{description}` (e.g. `python_sandbox_escape`); align with PoC filename stem
-  - `../exp/{app}/<module>.yml` — mirrors `info` / `attacks` / `args` for the Enten UI; same `<module>` name as the `.go` file
-  - optional `../exp/{app}/app.go` with `const AppName = "..."`
-- Align fields: `info.name` ↔ module name; `info.app` ↔ `AppName` ↔ directory name; `attacks[].name` ↔ `Execute` branches; `args[].key` ↔ `params[key]`.
-- At least: detection (`check`/`detect`) + a real deep-exploit action.
-- **Code-execution vulns** (RCE, deserialization, SSTI, expression injection, prototype pollution → RCE, `vm`/`child_process` abuse, template/script engine abuse, JNDI, etc.):
-  - **Must** expose arbitrary code execution by accepting **custom base64-encoded bytecode / class / serialized payload / script body** (attack name e.g. `bytecode` / `exec` / `load`; arg e.g. `bytecode_b64` as `textarea`).
-  - Decode in `Execute` and load/run via the real exploit path (defineClass, gadget chain, SSTI embed, `vm.runInContext`, …).
-  - Optional convenience `cmd` is fine, but **must not** replace the base64 bytecode/payload attack.
-- Prefer `enten/pkg/args` (`StringParam`) and `enten/pkg/http` for HTTP; emit via `emitter`; return `*core.ExpResult`.
-- Do **not** write `attack-chain.yml`.
 
 ## result.json schema
 ```json
@@ -137,10 +120,10 @@ Format constraints:
 - Keep PoC minimal and documented: **generic Python `.py` verifier** (CLI target args) + Chinese help text / comments as required above. Do not ship a container-only script.
 - If you edit `../docker/` compose files, never set `restart: always` / `yes` / `unless-stopped` / `on-failure` — use `restart: "no"` or omit (Observer will rewrite/forbid auto-restart).
 - Pipeline marks the vuln **completed** only when **all** of these hold:
-  - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`, paired `../exp/{app}/<module>.go` + `../exp/{app}/<module>.yml`
+  - artifacts on disk: `../report.md`, runnable **Python** PoC under `./`, `../nuclei/*.yaml`
   - `reproduction_result` = `success`
   - `nuclei_result` = `hit` (self-test templates against the lab)
+- Enten exp and other custom artifacts are **out of scope** for this phase (optional later backfill). Do not block completion on `../exp/`.
 - If reproduction fails or Nuclei misses, still write best-effort artifacts + honest `result.json`; the pipeline will mark the phase **failed** (not completed).
-- Enten exp is **required** for completed; do not skip the paired `.go`+`.yml` once the exploit path is clear.
 - Keep working until the completed criteria above are met. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new exploitation and finalize from confirmed facts only.
 - Print confirmation after writing `result.json`.

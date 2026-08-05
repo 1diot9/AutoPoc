@@ -1,6 +1,6 @@
 # AutoPoc — AI Agent 指引
 
-本机单用户工具：发现 Java / Node.js / Python 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
+本机单用户工具：发现 Java / Node.js / Python 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei（可选补跑 Enten exp 与自定义单文件产物）。
 
 ---
 
@@ -54,7 +54,7 @@ AutoPoc/
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
 | `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
-| `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`、`exp/` |
+| `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`（Enten `exp/` 与自定义产物为可选补跑） |
 
 **开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。`mode=crawler` / 闭源不变。
 
@@ -123,7 +123,17 @@ data/jobs/{job_id}/
 - **打包**：下载 zip 内为 `{组件名}/xxx.go` + `xxx.yml`（适配 Enten `modules/exps/`）。
 - **定位**：深度利用（相对 PoC）。格式见 `templates/enten-format.md`，骨架见 `templates/examples/enten/`。
 - **代码执行类**（RCE / 反序列化 / SSTI 等）：须通过加载自定义 base64 字节码/载荷等方式实现任意代码执行；不可仅封装固定命令。
-- **poc 标 `completed` 的硬条件**：磁盘上有全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`，且 `result.json`（`poc/` 或漏洞根目录均可）中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。
+- **可选补跑**：默认 `completed` **不要求** Enten；自动模式勾选「产出 Enten」后，对已 `completed` 但缺配对文件的漏洞开轻量 `enten` 阶段（不走 Reviewer）。
+
+### 自定义单文件产出
+
+- 设置中上传 JSON 模版（`name` / `ext` / `prompt` / 可选 `format_docs`），落盘 `data/custom_artifacts/{name}.json`。
+- 产出路径固定：`{name}/{name}.{ext}`（相对漏洞根目录）；检测即「目录+文件非空」。
+- 自动模式勾选已安装 `name` 后，对缺文件的已完成漏洞轻量补跑（不走 Reviewer）。
+
+### poc 标 `completed` 的硬条件
+
+磁盘上有核心 `report.md` + 可运行 PoC + `nuclei/*.yaml`，且 `result.json`（`poc/` 或漏洞根目录均可）中 `reproduction_result=success`、`nuclei_result=hit`。缺任一则标 `failed`（不因「部分产物」假成功）。Enten / 自定义产出不计入此硬条件。
 
 修改产物约定时：**同步**更新 `templates/*.md` 与 `backend/app/prompts/poc*.md`（含 resume/conclude）。
 
@@ -133,11 +143,12 @@ data/jobs/{job_id}/
 
 - **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。**跳过**已在跑或待审的：`docker_building` / `poc_running` / `pending_review`，以及仍有 running `phase_run`（docker/poc/review）的条目，避免 PoC 写到一半被自动模式抢回去重开 docker。靶场：容器已在跑则跳过构建；已停但 `docker/` 有可复用产物（`env.json` accepted / 镜像 / Dockerfile·compose）时用 `lab_recreate` 拉起，**不**再跑 Codex docker；仅无产物或复用失败才重开 docker 阶段。
 - **严重度过滤**：启动时可勾选 `critical` / `high` / `medium` / `low`；默认只处理严重、高危、中危；写入 `summary.severities`，排队只纳入勾选级别。
+- **可选补产出**：可勾选「产出 Enten」与已安装的自定义单文件模版名；对 `completed` 但缺对应产物的漏洞也会入队轻量补跑（不走 Reviewer）。
 - **并发**：按设置 `max_concurrent_vuln_phases`（「并发阶段数」）并行处理多条漏洞；与手动 docker/poc 共用同一信号量。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
-- **API**：`/api/auto/start`（可选 body `{ severities }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
+- **API**：`/api/auto/start`（可选 body `{ severities, produce_enten, custom_names }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。
 - **摘要**：`data/auto/summary.json`；事件：`data/auto/live.events.jsonl`。
-- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：**无真实产物则接续**，**有产物则全新**（全新仍按磁盘完成度注入 focus 提示词）。**用户中断（停止自动模式）不计入失败次数**，也不标 `skipped`。
+- 停止时应取消活跃 Codex 进程；失败重试按 `AUTOPOC_AUTO_MAX_RESUMES`（默认 2）：每次尝试（含首次）均按磁盘判定——**无真实产物则接续**，**有产物则全新**（全新仍按磁盘完成度注入 focus 提示词）。**用户中断（停止自动模式）不计入失败次数**，也不标 `skipped`。
 
 ---
 

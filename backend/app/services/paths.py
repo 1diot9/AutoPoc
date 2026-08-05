@@ -132,6 +132,30 @@ def auto_live_events_path() -> Path:
     return auto_dir() / "live.events.jsonl"
 
 
+def custom_artifacts_dir() -> Path:
+    """用户安装的自定义单文件产出模版：data/custom_artifacts/"""
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "custom_artifacts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def custom_artifact_path(name: str) -> Path:
+    return custom_artifacts_dir() / f"{name}.json"
+
+
+def custom_output_dir(job_id: int, vuln_id: int, name: str) -> Path:
+    """漏洞根下的自定义产出目录：{name}/"""
+    path = vuln_dir(job_id, vuln_id) / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def custom_output_file(job_id: int, vuln_id: int, name: str, ext: str) -> Path:
+    return custom_output_dir(job_id, vuln_id, name) / f"{name}.{ext}"
+
+
 # --- Reviewer ---
 
 REVIEW_RESULT_NAME = "review_result.json"

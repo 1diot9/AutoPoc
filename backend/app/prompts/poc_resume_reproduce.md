@@ -5,7 +5,7 @@ Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
 do not assume prior chat memory.
 
 ## Focus (this turn)
-Pipeline scanned disk: **required artifacts are already on disk** (report / PoC / nuclei / Enten), but
+Pipeline scanned disk: **required artifacts are already on disk** (report / PoC / nuclei), but
 `reproduction_result` is **not** `success` (see **Pipeline progress scan** below).
 **Priority this turn: make reproduction succeed against the lab**, then refresh `result.json`.
 Do **not** rewrite artifacts from scratch. Reuse and minimally fix existing scripts/templates on disk.
@@ -21,7 +21,7 @@ If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` o
 4. Fix the **generic Python PoC** only as needed so it reliably verifies the vuln via CLI target args (still Chinese help/comments; no lab-hardcoded targets).
 5. Once reproduction is confirmed, set `reproduction_result=success` in `result.json` with factual notes.
 6. If time allows and reproduction is solid, self-test nuclei and move `nuclei_result` toward `hit`; otherwise leave an honest nuclei status.
-7. Do **not** delete working Enten/nuclei/report files unless they are clearly wrong; prefer surgical edits.
+7. Do **not** delete working nuclei/report/PoC files unless they are clearly wrong; prefer surgical edits.
 
 ## Language (mandatory)
 - Keep `../report.md` Chinese; if you update report evidence, write those sections in Chinese.

@@ -70,9 +70,11 @@ export type PhaseRun = {
   error: string | null
   tokens_input?: number | null
   tokens_output?: number | null
+  tokens_cached?: number | null
   tokens_total?: number | null
   tokens_observer_input?: number | null
   tokens_observer_output?: number | null
+  tokens_observer_cached?: number | null
   tokens_observer_total?: number | null
   started_at: string | null
   finished_at: string | null
@@ -152,11 +154,21 @@ export type AutoSummary = {
   current?: string | null
   /** 本轮勾选的严重度（critical / high / medium / low） */
   severities?: string[]
+  produce_enten?: boolean
+  custom_names?: string[]
   /** 最近完成记录预览（状态接口仅返回最多 10 条） */
   completed?: Record<string, AutoCompletedEntry>
   completed_total?: number
   docker_done?: number
   poc_done?: number
+}
+
+export type CustomArtifact = {
+  name: string
+  version: number
+  ext: string
+  prompt: string
+  format_docs: { title: string; body: string }[]
 }
 
 export type AutoStatus = {
@@ -211,6 +223,11 @@ export type TokenDailyPoint = {
   avg_review: number | null
   avg_observer: number | null
   avg_total: number | null
+  avg_input?: number | null
+  avg_output?: number | null
+  avg_cached?: number | null
+  /** 0–100；无 cached 落库时为 null */
+  cache_hit_rate?: number | null
   n_docker: number
   n_poc: number
   n_review: number
@@ -481,11 +498,16 @@ export const api = {
       }),
     }),
   getAutoStatus: () => request<AutoStatus>('/api/auto'),
-  startAuto: (severities?: string[]) =>
+  startAuto: (
+    severities?: string[],
+    opts?: { produce_enten?: boolean; custom_names?: string[] },
+  ) =>
     request<AutoStatus>('/api/auto/start', {
       method: 'POST',
       body: JSON.stringify({
         severities: severities ?? ['critical', 'high', 'medium'],
+        produce_enten: Boolean(opts?.produce_enten),
+        custom_names: opts?.custom_names ?? [],
       }),
     }),
   stopAuto: () => request<AutoStatus>('/api/auto/stop', { method: 'POST' }),
@@ -493,6 +515,27 @@ export const api = {
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listAutoCompleted: (offset = 0, limit = 10) =>
     request<AutoCompletedList>(`/api/auto/completed?offset=${offset}&limit=${limit}`),
+  listCustomArtifacts: () => request<CustomArtifact[]>('/api/custom-artifacts'),
+  validateCustomArtifact: (text: string) =>
+    request<{ ok: boolean; template: CustomArtifact | null; error: string | null }>(
+      '/api/custom-artifacts/validate',
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ),
+  createCustomArtifact: (text: string) =>
+    request<CustomArtifact>('/api/custom-artifacts', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  updateCustomArtifact: (name: string, text: string) =>
+    request<CustomArtifact>(`/api/custom-artifacts/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
+  deleteCustomArtifact: (name: string) =>
+    request<{ ok: boolean; name: string }>(
+      `/api/custom-artifacts/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
   listVulns: (params?: { q?: string }) => {
     const q = params?.q?.trim()
     const qs = q ? `?q=${encodeURIComponent(q)}` : ''

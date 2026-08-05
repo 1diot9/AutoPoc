@@ -145,8 +145,10 @@ exp/
 
 poc 阶段仅在同时满足以下条件时标为 `completed`，否则为 `failed`：
 
-1. 磁盘全套产物：`report.md`、可运行 PoC、`nuclei/*.yaml`、`exp/{组件名}/<module>.go` + `exp/{组件名}/<module>.yml`
+1. 磁盘核心产物：`report.md`、可运行 PoC、`nuclei/*.yaml`
 2. `result.json.reproduction_result` = `success`（`poc/result.json` 或漏洞根目录 `result.json`）
 3. `result.json.nuclei_result` = `hit`
+
+Enten（`exp/{组件名}/` 配对 `.go`+`.yml`）与其它自定义产出为**可选补跑**，不计入默认 `completed`。
 
 半成品（仅有部分脚本、无 report、nuclei miss、复现 fail/unknown 等）一律不算完成。

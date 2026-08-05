@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type BackupFile, type BackupStatus, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type CustomArtifact, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 
 const NAV_ITEMS = [
   { id: 'container', label: '容器资源' },
+  { id: 'custom-artifacts', label: '自定义产出' },
   { id: 'observer', label: 'PoC Observer' },
   { id: 'proxy', label: 'PoC 代理池' },
   { id: 'mcp', label: '漏洞库 MCP' },
@@ -68,6 +69,32 @@ function proxySummary(url: string): string {
   }
 }
 
+const SAMPLE_CUSTOM_ARTIFACT = {
+  name: 'mytool',
+  version: 1,
+  ext: 'md',
+  prompt:
+    '根据已有 report.md 与 poc/，为本漏洞写一份给 MyTool 使用的说明文件。\n只写到指定路径，不要改写 PoC / nuclei / result.json。',
+  format_docs: [
+    {
+      title: '输出格式',
+      body: '正文用中文；按你的工具需要的章节组织即可。',
+    },
+  ],
+} as const
+
+function downloadJsonFile(filename: string, data: unknown) {
+  const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], {
+    type: 'application/json;charset=utf-8',
+  })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [mcp, setMcp] = useState<KbMcpStatus | null>(null)
@@ -78,6 +105,11 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null)
   const [mcpError, setMcpError] = useState<string | null>(null)
   const [proxyError, setProxyError] = useState<string | null>(null)
+  const [customArtifacts, setCustomArtifacts] = useState<CustomArtifact[]>([])
+  const [customJson, setCustomJson] = useState('')
+  const [customBusy, setCustomBusy] = useState(false)
+  const [customError, setCustomError] = useState<string | null>(null)
+  const [customMsg, setCustomMsg] = useState<string | null>(null)
   const [proxyMsg, setProxyMsg] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [batchText, setBatchText] = useState('')
@@ -102,11 +134,63 @@ export default function SettingsPage() {
     }
   }, [])
 
+  const refreshCustoms = useCallback(async () => {
+    try {
+      setCustomArtifacts(await api.listCustomArtifacts())
+      setCustomError(null)
+    } catch (e) {
+      setCustomError(String(e))
+    }
+  }, [])
+
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => setError(String(e)))
     void refreshMcp()
     void refreshProxies()
-  }, [refreshMcp, refreshProxies])
+    void refreshCustoms()
+  }, [refreshMcp, refreshProxies, refreshCustoms])
+
+  const saveCustomArtifact = async () => {
+    setCustomBusy(true)
+    setCustomError(null)
+    setCustomMsg(null)
+    try {
+      const validated = await api.validateCustomArtifact(customJson)
+      if (!validated.ok || !validated.template) {
+        throw new Error(validated.error || '模版校验失败')
+      }
+      const name = validated.template.name
+      const exists = customArtifacts.some((t) => t.name === name)
+      if (exists) {
+        await api.updateCustomArtifact(name, customJson)
+        setCustomMsg(`已更新模版 ${name}`)
+      } else {
+        await api.createCustomArtifact(customJson)
+        setCustomMsg(`已添加模版 ${name}`)
+      }
+      setCustomJson('')
+      await refreshCustoms()
+    } catch (e) {
+      setCustomError(String(e))
+    } finally {
+      setCustomBusy(false)
+    }
+  }
+
+  const removeCustomArtifact = async (name: string) => {
+    setCustomBusy(true)
+    setCustomError(null)
+    setCustomMsg(null)
+    try {
+      await api.deleteCustomArtifact(name)
+      setCustomMsg(`已删除 ${name}`)
+      await refreshCustoms()
+    } catch (e) {
+      setCustomError(String(e))
+    } finally {
+      setCustomBusy(false)
+    }
+  }
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -347,6 +431,76 @@ export default function SettingsPage() {
           ) : (
             <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
           )}
+        </CardContent>
+      </Card>
+
+      <Card id="section-custom-artifacts">
+        <CardHeader>
+          <CardTitle className="text-base">自定义产出</CardTitle>
+          <CardDescription>
+            可先「下载示例模版」编辑后粘贴保存（字段：name / ext / prompt / 可选 format_docs）。产出路径固定为{' '}
+            <code className="text-xs">{'{name}/{name}.{ext}'}</code>
+            ；已安装模版可单独下载。自动模式勾选后对缺文件的已完成漏洞轻量补跑。Enten 请在自动模式单独勾选，不走此 JSON。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {customArtifacts.length > 0 ? (
+            <ul className="space-y-2">
+              {customArtifacts.map((tpl) => (
+                <li
+                  key={tpl.name}
+                  className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm"
+                >
+                  <span className="font-mono">
+                    {tpl.name}/{tpl.name}.{tpl.ext}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => downloadJsonFile(`${tpl.name}.json`, tpl)}
+                    >
+                      下载
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={customBusy}
+                      onClick={() => void removeCustomArtifact(tpl.name)}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">尚未添加自定义模版。</p>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="custom-json">模版 JSON</Label>
+            <Textarea
+              id="custom-json"
+              rows={10}
+              value={customJson}
+              onChange={(e) => setCustomJson(e.target.value)}
+              placeholder={`{\n  "name": "mytool",\n  "version": 1,\n  "ext": "md",\n  "prompt": "根据 report 与 poc 写……",\n  "format_docs": [{ "title": "格式", "body": "……" }]\n}`}
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              onClick={() => downloadJsonFile('custom-artifact-example.json', SAMPLE_CUSTOM_ARTIFACT)}
+            >
+              下载示例模版
+            </Button>
+            <Button onClick={() => void saveCustomArtifact()} disabled={customBusy || !customJson.trim()}>
+              {customBusy ? '保存中…' : '校验并保存'}
+            </Button>
+            {customMsg && <span className="text-sm text-green-400">{customMsg}</span>}
+            {customError && <span className="text-sm text-destructive">{customError}</span>}
+          </div>
         </CardContent>
       </Card>
 

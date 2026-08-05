@@ -16,7 +16,7 @@ If a **PoC memory catalog** section is present, you may `Read` listed `_memory/*
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when available):
 
 1. `search_vulns` with `component` / `q` (severity defaults to critical).
-2. Optionally `run_nuclei` on candidates against this job's `target_url` only.
+2. Optionally `run_nuclei` on candidates against this job's `target_url` only (returns `job_id`), then poll `get_nuclei_result`.
 3. `get_vuln` / `get_artifact` for reference techniques.
 4. Treat historical artifacts as **reference only** — do not copy verbatim; adapt a new PoC.
 
@@ -39,7 +39,6 @@ When the closed-source case needs an attacker-controlled JNDI / LDAP listener (a
    - `../report.md` — **全文中文** report
    - `./` — **generic Python** PoC (`.py` + CLI target args) + short Chinese `README.md`
    - `../nuclei/*.yaml` — Nuclei template(s)
-   - `../exp/{app}/*.go` + `../exp/{app}/*.yml` — Enten paired module
 3. If `nuclei` CLI exists, self-test against `target_url` and record outcome.
 4. Write `result.json`.
 
@@ -57,8 +56,10 @@ When the closed-source case needs an attacker-controlled JNDI / LDAP listener (a
 
 ## Completed bar (hard)
 Pipeline marks `completed` only when **all** exist:
-- `report.md` + runnable Python PoC + `nuclei/*.yaml` + Enten paired `.go`+`.yml`
+- `report.md` + runnable Python PoC + `nuclei/*.yaml`
 - `result.json` with `reproduction_result=success` and `nuclei_result=hit`
+
+Enten / other custom artifacts are out of scope for this phase.
 
 Otherwise the phase is failed / incomplete — be honest in `result.json`.
 

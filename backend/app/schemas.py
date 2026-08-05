@@ -71,9 +71,11 @@ class PhaseRunOut(BaseModel):
     error: str | None
     tokens_input: int | None = None
     tokens_output: int | None = None
+    tokens_cached: int | None = None
     tokens_total: int | None = None
     tokens_observer_input: int | None = None
     tokens_observer_output: int | None = None
+    tokens_observer_cached: int | None = None
     tokens_observer_total: int | None = None
     started_at: datetime | None
     finished_at: datetime | None
@@ -179,11 +181,13 @@ DEFAULT_AUTO_SEVERITIES = ("critical", "high", "medium")
 
 
 class AutoStartIn(BaseModel):
-    """启动全局自动模式：按勾选严重度过滤待处理漏洞。"""
+    """启动全局自动模式：按勾选严重度过滤待处理漏洞；可选补产出。"""
 
     severities: list[str] = Field(
         default_factory=lambda: list(DEFAULT_AUTO_SEVERITIES)
     )
+    produce_enten: bool = False
+    custom_names: list[str] = Field(default_factory=list)
 
 
 class AutoStatusOut(BaseModel):
@@ -192,6 +196,32 @@ class AutoStatusOut(BaseModel):
     running: bool
     stopping: bool = False
     summary: dict[str, Any] | None = None
+
+
+class CustomArtifactFormatDoc(BaseModel):
+    title: str
+    body: str
+
+
+class CustomArtifactOut(BaseModel):
+    name: str
+    version: int = 1
+    ext: str
+    prompt: str
+    format_docs: list[CustomArtifactFormatDoc] = []
+
+
+class CustomArtifactValidateIn(BaseModel):
+    """粘贴完整 JSON 文本或对象进行校验。"""
+
+    text: str | None = None
+    data: dict[str, Any] | None = None
+
+
+class CustomArtifactValidateOut(BaseModel):
+    ok: bool
+    template: CustomArtifactOut | None = None
+    error: str | None = None
 
 
 class AutoCompletedEntryOut(BaseModel):
@@ -391,6 +421,10 @@ class TokenDailyPointOut(BaseModel):
     avg_review: float | None = None
     avg_observer: float | None = None
     avg_total: float | None = None
+    avg_input: float | None = None
+    avg_output: float | None = None
+    avg_cached: float | None = None
+    cache_hit_rate: float | None = None  # 0–100；无 cached 落库时为 null
     n_docker: int = 0
     n_poc: int = 0
     n_review: int = 0

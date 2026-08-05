@@ -87,7 +87,9 @@ _POC_SETUP_NAMES = frozenset(
         "env.json",
         "result.json",
         "failure_reason.md",
+        "memory_update.md",
         "logs",
+        "_memory",
         "__pycache__",
     }
 )
@@ -274,16 +276,15 @@ def poc_has_enten_pair(exp: Path) -> bool:
 
 
 def poc_artifact_suite_complete(
-    work: Path, report: Path, nuclei: Path, exp: Path
+    work: Path, report: Path, nuclei: Path, exp: Path | None = None
 ) -> bool:
-    """磁盘上是否具备全套产物：report + poc + nuclei + Enten(.go+.yml)。"""
+    """磁盘上是否具备核心产物：report + poc + nuclei（Enten 为可选补产出，不计入）。"""
+    del exp  # 兼容旧调用签名；不再要求 Enten
     if not (report.exists() and report.stat().st_size > 0):
         return False
     if not poc_has_poc_files(work):
         return False
     if not poc_has_nuclei_templates(nuclei):
-        return False
-    if not poc_has_enten_pair(exp):
         return False
     return True
 
@@ -292,12 +293,13 @@ def poc_is_completed(
     work: Path,
     report: Path,
     nuclei: Path,
-    exp: Path,
+    exp: Path | None,
     result_meta: dict[str, Any] | None,
 ) -> bool:
     """
     poc 阶段 completed 判定：
-    全套 report/poc/nuclei/exp(.go+.yml)，且 reproduction_result=success、nuclei_result=hit。
+    核心 report/poc/nuclei，且 reproduction_result=success、nuclei_result=hit。
+    Enten / 自定义产出由独立补跑阶段处理，不在此强制。
     """
     if not poc_artifact_suite_complete(work, report, nuclei, exp):
         return False
@@ -313,7 +315,7 @@ def poc_incomplete_reason(
     work: Path,
     report: Path,
     nuclei: Path,
-    exp: Path,
+    exp: Path | None,
     result_meta: dict[str, Any] | None,
 ) -> str:
     """生成未达 completed 条件的简短原因（用于 vuln.error）。"""
@@ -354,14 +356,14 @@ def assess_poc_progress(
     work: Path,
     report: Path,
     nuclei: Path,
-    exp: Path,
+    exp: Path | None = None,
     result_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """接续前扫描产物落盘与 result.json 复现/nuclei 状态。"""
     has_report = report.exists() and report.stat().st_size > 0
     has_poc = poc_has_poc_files(work)
     has_nuclei = poc_has_nuclei_templates(nuclei)
-    has_exp = poc_has_enten_pair(exp)
+    has_exp = poc_has_enten_pair(exp) if exp is not None else False
     missing: list[str] = []
     if not has_report:
         missing.append("report.md")
@@ -369,8 +371,6 @@ def assess_poc_progress(
         missing.append("poc")
     if not has_nuclei:
         missing.append("nuclei/*.yaml")
-    if not has_exp:
-        missing.append("exp(.go+.yml)")
 
     meta = result_meta if result_meta is not None else load_poc_result_meta(work)
     result_path = find_poc_result_json(work)
@@ -426,7 +426,7 @@ def format_poc_progress_context(
     result_path = progress.get("result_json_path") or "MISSING"
     focus = progress.get("focus") or "artifacts"
     focus_hint = {
-        "artifacts": "Complete missing on-disk artifacts first (report / PoC / nuclei / Enten).",
+        "artifacts": "Complete missing on-disk artifacts first (report / PoC / nuclei).",
         "reproduce": "Artifacts exist — re-run / fix reproduction until reproduction_result=success.",
         "nuclei": "Reproduction already success — get nuclei_result=hit (fix/self-test templates).",
     }.get(focus, "")
@@ -436,7 +436,7 @@ def format_poc_progress_context(
         session_note = (
             "This is a **new** Codex session (not chat-resume). "
             "Prior conversational context is gone — rely on on-disk files "
-            "(`report.md`, PoC, nuclei, exp, `result.json`, `failure_reason.md`) "
+            "(`report.md`, PoC, nuclei, `result.json`, `failure_reason.md`) "
             "and this scan; do not assume chat memory.\n\n"
         )
 
@@ -445,12 +445,12 @@ def format_poc_progress_context(
         + session_note
         + "This inventory was scanned by the pipeline before this turn. "
         "Treat it as the starting point; only re-check files if you suspect drift.\n\n"
-        "### Artifacts on disk\n"
+        "### Core artifacts on disk\n"
         f"- report.md: {_yn(bool(progress.get('has_report')))}\n"
         f"- poc scripts: {_yn(bool(progress.get('has_poc')))}\n"
         f"- nuclei/*.yaml: {_yn(bool(progress.get('has_nuclei')))}\n"
-        f"- exp (.go+.yml pair): {_yn(bool(progress.get('has_exp')))}\n"
-        f"- missing: {missing_line}\n\n"
+        f"- missing (required): {missing_line}\n"
+        f"- exp (.go+.yml pair, optional): {_yn(bool(progress.get('has_exp')))}\n\n"
         "### result.json\n"
         f"- path: `{result_path}`\n"
         f"- reproduction_result: `{progress.get('reproduction_result')}` "

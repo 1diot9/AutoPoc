@@ -11,7 +11,7 @@ from sqlalchemy.orm import joinedload
 
 from ...config import settings
 from ...models import PhaseRun, SessionLocal, Vulnerability
-from .. import paths
+from .. import custom_artifacts, paths
 from ..codex_runner import codex_runner
 from ..docker_service import build_target_url, docker_service
 from ..lab_recreate import (
@@ -36,7 +36,12 @@ AUTO_BUSY_STATUSES = frozenset(
         "pending_review",
     }
 )
-_AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review"})
+_AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review", "enten"})
+
+
+def _is_auto_active_phase(phase: str | None) -> bool:
+    p = str(phase or "")
+    return p in _AUTO_ACTIVE_PHASES or p.startswith("custom:")
 
 
 def _utc_iso() -> str:
@@ -193,18 +198,36 @@ class AutoMixin:
         return False
 
     def _vuln_has_active_phase(self, db, vuln_id: int) -> str | None:
-        """若仍有 docker/poc/review 的 running phase_run，返回 phase 名。"""
-        row = (
+        """若仍有 docker/poc/review/enten/custom 的 running phase_run，返回 phase 名。"""
+        rows = (
             db.query(PhaseRun.phase)
             .filter(
                 PhaseRun.vulnerability_id == vuln_id,
                 PhaseRun.status == "running",
-                PhaseRun.phase.in_(tuple(_AUTO_ACTIVE_PHASES)),
             )
             .order_by(PhaseRun.id.desc())
-            .first()
+            .all()
         )
-        return str(row[0]) if row else None
+        for (phase,) in rows:
+            if _is_auto_active_phase(phase):
+                return str(phase)
+        return None
+
+    def _missing_backfills(self, job_id: int, vuln_id: int) -> list[str]:
+        """返回仍缺的补产出任务标签：'enten' 或自定义 name。"""
+        missing: list[str] = []
+        if getattr(self, "_auto_produce_enten", False):
+            if not poc_has_enten_pair(paths.exp_dir(job_id, vuln_id)):
+                missing.append("enten")
+        for name in getattr(self, "_auto_custom_names", None) or []:
+            tpl = custom_artifacts.get_template(str(name))
+            if not tpl:
+                continue
+            if not custom_artifacts.custom_single_file_present_for_vuln(
+                job_id, vuln_id, tpl.name, tpl.ext
+            ):
+                missing.append(tpl.name)
+        return missing
 
     def _try_reuse_existing_lab(
         self,
@@ -505,9 +528,8 @@ class AutoMixin:
         identifier: str,
     ) -> tuple[bool, int]:
         """
-        首次：docker 自动接续（有 session 则续）；poc 新开。
-        失败重试（最多 max_resumes 次）：无真实产物 → 接续；有真实产物 → 全新。
-        用户中断（自动模式停止）不计入失败次数，也不再重试。
+        每次尝试（含首次）按磁盘真实产物决定：无产出 → 接续；有产出 → 全新。
+        失败最多再试 max_resumes 次；用户中断不计入失败次数。
         poc 磁盘完成度仍由 `_phase_poc` 注入 focus 提示词。
         返回 (是否成功, 总尝试次数)。
         """
@@ -520,25 +542,19 @@ class AutoMixin:
             if self._auto_stop.is_set():
                 return False, attempts
             attempts += 1
-            if failure_count == 0:
-                if phase == "poc":
-                    resume: bool | None = False
-                    label = "新开"
+            has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
+            if has_outputs:
+                resume: bool | None = False
+                if failure_count == 0:
+                    label = "新开（有产出）"
                 else:
-                    resume = None
-                    label = "首次"
+                    label = f"新开重试（有产出，第 {failure_count}/{max_resumes} 次）"
             else:
-                has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
-                if has_outputs:
-                    resume = False
-                    label = (
-                        f"新开重试（有产出，第 {failure_count}/{max_resumes} 次）"
-                    )
+                resume = True
+                if failure_count == 0:
+                    label = "接续（无产出）"
                 else:
-                    resume = True
-                    label = (
-                        f"接续重试（无产出，第 {failure_count}/{max_resumes} 次）"
-                    )
+                    label = f"接续重试（无产出，第 {failure_count}/{max_resumes} 次）"
             self._auto_log(
                 f"{identifier} {phase} {label}",
                 job_id=job_id,
@@ -585,23 +601,34 @@ class AutoMixin:
         return False, attempts
 
     def _list_pending_auto_vulns(self, *, exclude_ids: set[int] | None = None) -> list[dict[str, Any]]:
-        """从全局漏洞列表动态取待处理项（非 completed / 非进行中，且未在本轮尝试过）。"""
+        """从全局漏洞列表动态取待处理项（非 completed / 非进行中，或 completed 缺勾选补产出）。"""
         skip = exclude_ids or set()
         sev_allow = {
             str(s).strip().lower()
             for s in (getattr(self, "_auto_severities", None) or [])
             if str(s).strip()
         }
+        produce_enten = bool(getattr(self, "_auto_produce_enten", False))
+        custom_names = [
+            str(n).strip().lower()
+            for n in (getattr(self, "_auto_custom_names", None) or [])
+            if str(n).strip()
+        ]
+        want_backfill = produce_enten or bool(custom_names)
+
         with SessionLocal() as db:
-            active_ids = {
-                int(vid)
-                for (vid,) in db.query(PhaseRun.vulnerability_id)
+            active_phase_rows = (
+                db.query(PhaseRun.vulnerability_id, PhaseRun.phase)
                 .filter(
                     PhaseRun.vulnerability_id.isnot(None),
                     PhaseRun.status == "running",
-                    PhaseRun.phase.in_(tuple(_AUTO_ACTIVE_PHASES)),
                 )
                 .all()
+            )
+            active_ids = {
+                int(vid)
+                for vid, phase in active_phase_rows
+                if _is_auto_active_phase(phase)
             }
             vulns = (
                 db.query(Vulnerability)
@@ -610,33 +637,109 @@ class AutoMixin:
                     joinedload(Vulnerability.artifact),
                     joinedload(Vulnerability.job),
                 )
-                .filter(Vulnerability.status != "completed")
                 .filter(Vulnerability.status.notin_(tuple(AUTO_BUSY_STATUSES)))
                 .all()
             )
-            pending = [
-                v
-                for v in vulns
-                if v.id not in skip
-                and v.id not in active_ids
-                and not (v.job and v.job.mode == "closed_source")
-                and (not sev_allow or (v.severity or "").strip().lower() in sev_allow)
-            ]
-            pending.sort(key=vuln_auto_sort_key)
-            return [
-                {
-                    "vuln_id": v.id,
-                    "job_id": v.job_id,
-                    "identifier": v.identifier,
-                    "severity": v.severity,
-                    "status": v.status,
-                }
-                for v in pending
-            ]
+            selected: list[tuple[Any, dict[str, Any]]] = []
+            for v in vulns:
+                if v.id in skip or v.id in active_ids:
+                    continue
+                if v.job and v.job.mode == "closed_source":
+                    continue
+                if sev_allow and (v.severity or "").strip().lower() not in sev_allow:
+                    continue
+                status = str(v.status or "")
+                if status == "completed":
+                    if not want_backfill:
+                        continue
+                    missing = self._missing_backfills(v.job_id, v.id)
+                    if not missing:
+                        continue
+                    selected.append(
+                        (
+                            v,
+                            {
+                                "vuln_id": v.id,
+                                "job_id": v.job_id,
+                                "identifier": v.identifier,
+                                "severity": v.severity,
+                                "status": status,
+                                "mode": "backfill",
+                                "backfill": missing,
+                            },
+                        )
+                    )
+                else:
+                    selected.append(
+                        (
+                            v,
+                            {
+                                "vuln_id": v.id,
+                                "job_id": v.job_id,
+                                "identifier": v.identifier,
+                                "severity": v.severity,
+                                "status": status,
+                                "mode": "core",
+                                "backfill": [],
+                            },
+                        )
+                    )
+            selected.sort(key=lambda pair: vuln_auto_sort_key(pair[0]))
+            return [item for _, item in selected]
 
     def _auto_concurrency(self) -> int:
         with SessionLocal() as db:
             return max(1, int(self._get_limits(db).max_concurrent_vuln_phases))
+
+    def _run_backfills(
+        self,
+        job_id: int,
+        vuln_id: int,
+        identifier: str,
+        *,
+        backfill: list[str] | None = None,
+    ) -> None:
+        """按勾选补跑 Enten / 自定义；失败不降级 completed。"""
+        tasks = list(backfill) if backfill is not None else self._missing_backfills(job_id, vuln_id)
+        if not tasks:
+            return
+        # 补跑可能需要靶场：尽量复用/拉起
+        with SessionLocal() as db:
+            vuln = (
+                db.query(Vulnerability)
+                .options(
+                    joinedload(Vulnerability.docker_env),
+                    joinedload(Vulnerability.job),
+                )
+                .filter(Vulnerability.id == vuln_id)
+                .first()
+            )
+            need_lab = bool(vuln and not (vuln.job and vuln.job.mode == "closed_source"))
+            docker_ok = self._vuln_container_running(vuln) if vuln else False
+        if need_lab and not docker_ok:
+            docker_ok = self._try_reuse_existing_lab(job_id, vuln_id, identifier)
+
+        with SessionLocal() as db:
+            sem = self._semaphore(db)
+
+        for task in tasks:
+            if self._auto_stop.is_set():
+                return
+            with sem:
+                if task == "enten":
+                    self._auto_log(
+                        f"{identifier} 补跑 Enten",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                    )
+                    self._phase_enten(vuln_id, cancel_event=self._auto_stop)
+                else:
+                    self._auto_log(
+                        f"{identifier} 补跑自定义产出 {task}",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                    )
+                    self._phase_custom(vuln_id, task, cancel_event=self._auto_stop)
 
     def _process_auto_vuln(
         self,
@@ -648,10 +751,12 @@ class AutoMixin:
         remaining_hint: int,
         release_attempt=None,
     ) -> bool:
-        """处理单条漏洞（docker → poc → 关容器）。返回 False 表示因停止请求中止。"""
+        """处理单条漏洞（docker → poc → 可选补产出 → 关容器）。返回 False 表示因停止请求中止。"""
         vuln_id = int(item["vuln_id"])
         job_id = int(item["job_id"])
         identifier = str(item["identifier"])
+        mode = str(item.get("mode") or "core")
+        backfill = list(item.get("backfill") or [])
 
         with SessionLocal() as db:
             vuln = (
@@ -659,18 +764,12 @@ class AutoMixin:
                 .options(
                     joinedload(Vulnerability.docker_env),
                     joinedload(Vulnerability.artifact),
+                    joinedload(Vulnerability.job),
                 )
                 .filter(Vulnerability.id == vuln_id)
                 .first()
             )
             if not vuln:
-                return True
-            if vuln.status == "completed":
-                mark(identifier, docker=True, poc=True)
-                persist_current()
-                self._auto_log(
-                    f"跳过已完成 {identifier}", job_id=job_id, vuln_id=vuln_id, level="DEBUG"
-                )
                 return True
             status = str(vuln.status or "")
             if status in AUTO_BUSY_STATUSES:
@@ -692,7 +791,30 @@ class AutoMixin:
                 if release_attempt is not None:
                     release_attempt(vuln_id)
                 return True
-            # 只认容器真在跑；已停但有产物时下面复用拉起，勿直接重开 Codex docker
+
+            if mode == "backfill" or status == "completed":
+                missing = backfill or self._missing_backfills(job_id, vuln_id)
+                if not missing:
+                    mark(identifier, docker=True, poc=True)
+                    persist_current()
+                    self._auto_log(
+                        f"跳过已完成 {identifier}（无待补产出）",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                        level="DEBUG",
+                    )
+                    return True
+                self._auto_log(
+                    f"补产出 {identifier}（{', '.join(missing)}；剩余约 {remaining_hint}）",
+                    job_id=job_id,
+                    vuln_id=vuln_id,
+                )
+                self._run_backfills(job_id, vuln_id, identifier, backfill=missing)
+                mark(identifier, docker=True, poc=True)
+                persist_current()
+                self._stop_vuln_container(job_id, vuln_id)
+                return True
+
             docker_ok = self._vuln_container_running(vuln)
 
         self._auto_log(
@@ -754,6 +876,10 @@ class AutoMixin:
         if poc_ok:
             mark(identifier, poc=True)
             persist_current()
+            # 核心完成后若勾选补产出，立即补跑
+            missing = self._missing_backfills(job_id, vuln_id)
+            if missing and not self._auto_stop.is_set():
+                self._run_backfills(job_id, vuln_id, identifier, backfill=missing)
         else:
             with SessionLocal() as db:
                 vuln = db.get(Vulnerability, vuln_id)
@@ -785,8 +911,18 @@ class AutoMixin:
         if not severities:
             severities = ["critical", "high", "medium"]
         self._auto_severities = severities
-
-        # 保留历史已完成记录，本轮继续追加
+        produce_enten = bool(getattr(self, "_auto_produce_enten", False))
+        custom_names = list(getattr(self, "_auto_custom_names", None) or [])
+        extra_bits = []
+        if produce_enten:
+            extra_bits.append("Enten")
+        if custom_names:
+            extra_bits.append("自定义:" + ",".join(custom_names))
+        extra_label = f"；补产出：{'、'.join(extra_bits)}" if extra_bits else ""
+        live_log.append_auto(
+            f"自动模式启动（严重度：{'、'.join(severities)}{extra_label}）",
+            source="system",
+        )
         prev = self.get_auto_summary() or {}
         completed: dict[str, dict[str, Any]] = {}
         for key, val in (prev.get("completed") or {}).items():
@@ -850,6 +986,8 @@ class AutoMixin:
                 "stopping": stopping,
                 "current": current,
                 "severities": list(severities),
+                "produce_enten": bool(getattr(self, "_auto_produce_enten", False)),
+                "custom_names": list(getattr(self, "_auto_custom_names", None) or []),
                 "cohort": cohort,
                 "completed": completed_copy,
             }
@@ -867,7 +1005,7 @@ class AutoMixin:
             f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
             f"（严重度：{sev_label}；严重度优先，其次 CVE 新鲜度；"
             f"失败最多重试 {max_resumes} 次"
-            f"（无产出接续 / 有产出全新；用户中断不计入）；"
+            f"（每次均按无产出接续 / 有产出全新；用户中断不计入）；"
             f"运行中新增漏洞会自动纳入）"
         )
         for i, item in enumerate(initial, start=1):

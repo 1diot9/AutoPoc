@@ -117,7 +117,7 @@ class ReviewMixin:
                 + "\n\n## Context files\n"
                 "Read `review_context.json`, `vuln.json`, `env.json`, `result.json`, "
                 f"`{report.name}` (at `{report}`), PoC under this directory, "
-                f"nuclei under `{nuclei}`, and Enten under `{exp}`.\n"
+                f"and nuclei under `{nuclei}`.\n"
                 "Write `review_result.json` in this working directory when done.\n"
             )
 

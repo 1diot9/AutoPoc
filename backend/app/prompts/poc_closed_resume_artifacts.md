@@ -11,13 +11,12 @@ On-disk files and the progress scan are authoritative — do not assume prior ch
 - JNDI / LDAP callback (when needed and target can reach this host): prefer AutoPoc `tools/java/` (absolute path in **Context files**).
 
 ## Focus: artifacts
-Finish the full suite on disk:
+Finish the core suite on disk:
 - `../report.md`（中文）
 - generic Python PoC + Chinese README
 - `../nuclei/*.yaml`（先搜公开 nuclei-templates，再自建）
-- `../exp/{app}/` paired `.go`+`.yml`
 - honest `result.json`
 
-Completed requires suite + `reproduction_result=success` + `nuclei_result=hit`.
+Completed requires core suite + `reproduction_result=success` + `nuclei_result=hit`. Enten is out of scope here.
 
 If a **User direction** section is present, follow it preferentially.

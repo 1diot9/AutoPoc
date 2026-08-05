@@ -151,7 +151,7 @@ class PhaseRun(Base):
     vulnerability_id: Mapped[int | None] = mapped_column(
         ForeignKey("vulnerabilities.id"), nullable=True
     )
-    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    phase: Mapped[str] = mapped_column(String(96), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending")
     codex_session: Mapped[str | None] = mapped_column(String(128), nullable=True)
     log_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
@@ -159,9 +159,11 @@ class PhaseRun(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     tokens_input: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_cached: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_observer_input: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_observer_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_observer_cached: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_observer_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -359,6 +361,8 @@ def _migrate_phase_runs() -> None:
             conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_input INTEGER"))
         if "tokens_output" not in names:
             conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_output INTEGER"))
+        if "tokens_cached" not in names:
+            conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_cached INTEGER"))
         if "tokens_total" not in names:
             conn.execute(text("ALTER TABLE phase_runs ADD COLUMN tokens_total INTEGER"))
         if "tokens_observer_input" not in names:
@@ -368,6 +372,10 @@ def _migrate_phase_runs() -> None:
         if "tokens_observer_output" not in names:
             conn.execute(
                 text("ALTER TABLE phase_runs ADD COLUMN tokens_observer_output INTEGER")
+            )
+        if "tokens_observer_cached" not in names:
+            conn.execute(
+                text("ALTER TABLE phase_runs ADD COLUMN tokens_observer_cached INTEGER")
             )
         if "tokens_observer_total" not in names:
             conn.execute(

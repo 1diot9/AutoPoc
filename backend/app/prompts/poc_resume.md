@@ -4,7 +4,7 @@ Pipeline selects a **focus-specific** prompt at runtime (resume **or** fresh ses
 
 | Focus | Prompt file | When |
 |-------|-------------|------|
-| artifacts | `poc_resume_artifacts.md` | Missing `report.md` / PoC / nuclei / Enten on disk |
+| artifacts | `poc_resume_artifacts.md` | Missing `report.md` / PoC / nuclei on disk |
 | reproduce | `poc_resume_reproduce.md` | Suite on disk but `reproduction_result` ≠ `success` |
 | nuclei | `poc_resume_nuclei.md` | Suite on disk, repro=`success`, but `nuclei_result` ≠ `hit` |
 
@@ -22,9 +22,9 @@ Continue AutoPoc PoC work for the vulnerability in `vuln.json` / `env.json`
 
 ## Goals (unchanged completed bar)
 1. Finish reproducing against the lab only (`target_url` / host ports in `env.json`).
-2. Produce / update full suite: `../report.md`（中文）+ generic Python PoC + `../nuclei/*.yaml` + `../exp/{app}/` paired `.go`+`.yml`.
+2. Produce / update core suite: `../report.md`（中文）+ generic Python PoC + `../nuclei/*.yaml`.
 3. **Update `result.json`** with honest `reproduction_result` / `nuclei_result`.
-4. Pipeline **completed** requires suite + `reproduction_result=success` + `nuclei_result=hit`.
+4. Pipeline **completed** requires core suite + `reproduction_result=success` + `nuclei_result=hit`（Enten 不在此阶段）。
 
 ## Rules
 - If a **User direction** section is present below, follow it preferentially while still completing Goals.

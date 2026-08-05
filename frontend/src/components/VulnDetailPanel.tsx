@@ -5,7 +5,7 @@ import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
 import { api, isClosedSourceJob, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -18,7 +18,7 @@ import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
 import PocRunPanel from './PocRunPanel'
 
-type Tab = 'report' | 'poc' | 'nuclei' | 'exp' | 'logs' | 'shell' | 'failure'
+type Tab = 'report' | 'poc' | 'nuclei' | 'logs' | 'shell' | 'failure'
 
 type Props = {
   vulnId: number
@@ -406,8 +406,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const tokenUsage = sumVulnTokens(vuln.phase_runs)
   const artifactTabs = (
     closed
-      ? (['report', 'poc', 'nuclei', 'exp', 'logs', 'failure'] as Tab[])
-      : (['report', 'poc', 'nuclei', 'exp', 'logs', 'shell', 'failure'] as Tab[])
+      ? (['report', 'poc', 'nuclei', 'logs', 'failure'] as Tab[])
+      : (['report', 'poc', 'nuclei', 'logs', 'shell', 'failure'] as Tab[])
   )
 
   const saveAliases = async () => {
@@ -450,7 +450,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 disabled={busy || !vuln.artifact}
                 title={
                   vuln.artifact
-                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei / exp；闭源含 docs）'
+                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei；有 Enten 时一并打包；闭源含 docs）'
                     : '暂无产物'
                 }
                 onClick={async () => {
@@ -542,15 +542,20 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Token 用量</CardTitle>
+          <CardDescription>缓存命中计入输入，非额外叠加</CardDescription>
         </CardHeader>
         <CardContent>
           {tokenUsage.hasAny ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-sm">
-              <TokenStat label="Docker" value={tokenUsage.docker} />
-              <TokenStat label="Worker" value={tokenUsage.poc} />
-              <TokenStat label="Reviewer" value={tokenUsage.review} />
-              <TokenStat label="Observer" value={tokenUsage.observer} hint="LLM + 打断后 resume" />
-              <TokenStat label="合计" value={tokenUsage.total} emphasize />
+              <TokenStat label="Docker" {...tokenUsage.docker} />
+              <TokenStat label="Worker" {...tokenUsage.poc} />
+              <TokenStat label="Reviewer" {...tokenUsage.review} />
+              <TokenStat
+                label="Observer"
+                {...tokenUsage.observer}
+                hint="LLM + 打断后 resume"
+              />
+              <TokenStat label="合计" {...tokenUsage.total} emphasize />
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -720,7 +725,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                   <TabsTrigger key={t} value={t}>{t}</TabsTrigger>
                 ))}
               </TabsList>
-              {(tab === 'report' || tab === 'poc' || tab === 'nuclei' || tab === 'exp') && (
+              {(tab === 'report' || tab === 'poc' || tab === 'nuclei') && (
                 <a
                   href={api.artifactDownloadUrl(vulnId, tab)}
                   download
@@ -731,7 +736,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 </a>
               )}
             </div>
-            {(['report', 'poc', 'nuclei', 'exp', 'logs', 'failure'] as Tab[]).map((t) => (
+            {(['report', 'poc', 'nuclei', 'logs', 'failure'] as Tab[]).map((t) => (
               <TabsContent key={t} value={t}>
                 {t === 'poc' && (
                   <PocRunPanel vulnId={vulnId} dockerStatus={env?.status} />
@@ -799,61 +804,113 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   )
 }
 
-function runTokensTotal(r: PhaseRun): number {
-  if (r.tokens_total != null) return Number(r.tokens_total) || 0
-  return (Number(r.tokens_input) || 0) + (Number(r.tokens_output) || 0)
+function runTokensParts(r: PhaseRun): { input: number; output: number; cached: number; total: number } {
+  const input = Number(r.tokens_input) || 0
+  const output = Number(r.tokens_output) || 0
+  const cached = Number(r.tokens_cached) || 0
+  const total =
+    r.tokens_total != null ? Number(r.tokens_total) || 0 : input + output
+  return { input, output, cached, total }
 }
 
-function runObserverTokens(r: PhaseRun): number {
-  if (r.tokens_observer_total != null) return Number(r.tokens_observer_total) || 0
-  return (Number(r.tokens_observer_input) || 0) + (Number(r.tokens_observer_output) || 0)
+function runObserverParts(r: PhaseRun): {
+  input: number
+  output: number
+  cached: number
+  total: number
+} {
+  const input = Number(r.tokens_observer_input) || 0
+  const output = Number(r.tokens_observer_output) || 0
+  const cached = Number(r.tokens_observer_cached) || 0
+  const total =
+    r.tokens_observer_total != null
+      ? Number(r.tokens_observer_total) || 0
+      : input + output
+  return { input, output, cached, total }
+}
+
+type TokenParts = { input: number; output: number; cached: number; total: number }
+
+function emptyParts(): TokenParts {
+  return { input: 0, output: 0, cached: 0, total: 0 }
+}
+
+function addParts(a: TokenParts, b: TokenParts): TokenParts {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cached: a.cached + b.cached,
+    total: a.total + b.total,
+  }
 }
 
 function sumVulnTokens(runs: PhaseRun[]) {
-  let docker = 0
-  let poc = 0
-  let review = 0
-  let observer = 0
+  let docker = emptyParts()
+  let poc = emptyParts()
+  let review = emptyParts()
+  let observer = emptyParts()
   for (const r of runs) {
-    if (r.phase === 'docker') docker += runTokensTotal(r)
-    else if (r.phase === 'poc') poc += runTokensTotal(r)
-    else if (r.phase === 'review') review += runTokensTotal(r)
-    observer += runObserverTokens(r)
+    const parts = runTokensParts(r)
+    if (r.phase === 'docker') docker = addParts(docker, parts)
+    else if (r.phase === 'poc') poc = addParts(poc, parts)
+    else if (r.phase === 'review') review = addParts(review, parts)
+    observer = addParts(observer, runObserverParts(r))
   }
-  const total = docker + poc + review
+  const total = addParts(addParts(docker, poc), review)
   return {
     docker,
     poc,
     review,
     observer,
     total,
-    hasAny: total > 0 || observer > 0,
+    hasAny: total.total > 0 || observer.total > 0,
   }
 }
 
 function TokenStat({
   label,
-  value,
+  input,
+  output,
+  cached,
+  total,
   hint,
   emphasize,
 }: {
   label: string
-  value: number
+  input: number
+  output: number
+  cached: number
+  total: number
   hint?: string
   emphasize?: boolean
 }) {
+  const titleBits = [
+    hint,
+    total > 0
+      ? `输入 ${input} · 输出 ${output}` +
+        (cached > 0 ? ` · 缓存命中 ${cached}` : '') +
+        ` · 合计 ${total}`
+      : undefined,
+  ].filter(Boolean)
   return (
     <div
       className={cn(
         'rounded-lg border border-border px-3 py-2',
         emphasize && 'bg-muted/40',
       )}
-      title={hint || (value > 0 ? String(value) : undefined)}
+      title={titleBits.join(' · ') || undefined}
     >
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="mt-0.5 font-mono tabular-nums text-base font-semibold">
-        {value > 0 ? formatTokens(value) : '—'}
+        {total > 0 ? formatTokens(total) : '—'}
       </div>
+      {total > 0 && (
+        <div className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted-foreground font-mono tabular-nums">
+          <div>入 {formatTokens(input)}</div>
+          <div>出 {formatTokens(output)}</div>
+          {cached > 0 && <div>缓存 {formatTokens(cached)}</div>}
+        </div>
+      )}
     </div>
   )
 }

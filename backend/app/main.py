@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api import auto, docker_api, exploit, jobs, kb, migration, shell, system, vulns
+from .api import auto, custom_artifacts, docker_api, exploit, jobs, kb, migration, shell, system, vulns
 from .models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, init_db
 from .services.live_log import live_log
 
@@ -24,6 +24,7 @@ app.include_router(auto.router)
 app.include_router(exploit.router)
 app.include_router(migration.router)
 app.include_router(kb.router)
+app.include_router(custom_artifacts.router)
 
 
 @app.on_event("startup")

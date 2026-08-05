@@ -99,6 +99,7 @@ class ObserverLlmDecision:
     message: str = ""
     tokens_input: int = 0
     tokens_output: int = 0
+    tokens_cached: int = 0
     tokens_total: int = 0
 
 
@@ -352,7 +353,7 @@ def _parse_observer_decision(text: str) -> ObserverLlmDecision:
             message = (
                 "## Observer correction\n"
                 "Stop drifting. Return to the frozen PoC goals: complete report.md, "
-                "generic Python PoC, nuclei templates, Enten exp pair, and result.json "
+                "generic Python PoC, nuclei templates, and result.json "
                 "with reproduction_result=success and nuclei_result=hit. "
                 "Do not expand scope; act on the current focus gap first."
             )
@@ -360,38 +361,50 @@ def _parse_observer_decision(text: str) -> ObserverLlmDecision:
     return ObserverLlmDecision(decision="continue", message="")
 
 
-def _usage_from_response(data: dict[str, Any]) -> tuple[int, int]:
-    """Best-effort parse input/output tokens from OpenAI-compatible payloads."""
+def _usage_from_response(data: dict[str, Any]) -> tuple[int, int, int]:
+    """Best-effort parse input/output/cached tokens from OpenAI-compatible payloads.
+
+    cached 是 input 的子集（prompt cache hit），不是额外叠加。
+    """
     usage = data.get("usage") if isinstance(data, dict) else None
     if not isinstance(usage, dict):
-        return 0, 0
+        return 0, 0, 0
     tin = usage.get("input_tokens")
     if tin is None:
         tin = usage.get("prompt_tokens")
     tout = usage.get("output_tokens")
     if tout is None:
         tout = usage.get("completion_tokens")
+    cached = usage.get("cached_input_tokens")
+    if cached is None:
+        details = usage.get("input_tokens_details")
+        if isinstance(details, dict) and details.get("cached_tokens") is not None:
+            cached = details.get("cached_tokens")
+    if cached is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict) and details.get("cached_tokens") is not None:
+            cached = details.get("cached_tokens")
     try:
-        return int(tin or 0), int(tout or 0)
+        return int(tin or 0), int(tout or 0), int(cached or 0)
     except (TypeError, ValueError):
-        return 0, 0
+        return 0, 0, 0
 
 
 def _chat_completions(
     url: str, headers: dict[str, str], payload: dict[str, Any]
-) -> tuple[str, int, int]:
+) -> tuple[str, int, int, int]:
     with httpx.Client(timeout=45.0) as client:
         resp = client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
-    tin, tout = _usage_from_response(data if isinstance(data, dict) else {})
+    tin, tout, tcached = _usage_from_response(data if isinstance(data, dict) else {})
     # chat completions
     choices = data.get("choices") or []
     if choices:
         msg = choices[0].get("message") or {}
         content = msg.get("content")
         if isinstance(content, str):
-            return content, tin, tout
+            return content, tin, tout, tcached
         if isinstance(content, list):
             parts = []
             for p in content:
@@ -399,10 +412,10 @@ def _chat_completions(
                     parts.append(str(p.get("text") or ""))
                 elif isinstance(p, str):
                     parts.append(p)
-            return "\n".join(parts), tin, tout
+            return "\n".join(parts), tin, tout, tcached
     # responses API shape
     if isinstance(data.get("output_text"), str):
-        return data["output_text"], tin, tout
+        return data["output_text"], tin, tout, tcached
     output = data.get("output") or []
     texts: list[str] = []
     for item in output:
@@ -411,7 +424,7 @@ def _chat_completions(
         for part in item.get("content") or []:
             if isinstance(part, dict) and part.get("type") in ("output_text", "text"):
                 texts.append(str(part.get("text") or ""))
-    return "\n".join(texts), tin, tout
+    return "\n".join(texts), tin, tout, tcached
 
 
 def call_observer_llm(
@@ -459,7 +472,7 @@ def call_observer_llm(
             )
             if not base:
                 url = "https://api.openai.com/v1/chat/completions"
-            text, tin, tout = _chat_completions(
+            text, tin, tout, tcached = _chat_completions(
                 url,
                 headers,
                 {
@@ -480,7 +493,7 @@ def call_observer_llm(
             if not base:
                 url = "https://api.openai.com/v1/responses"
                 headers["Authorization"] = f"Bearer {api_key}"
-            text, tin, tout = _chat_completions(
+            text, tin, tout, tcached = _chat_completions(
                 url,
                 headers,
                 {
@@ -511,11 +524,13 @@ def call_observer_llm(
             message="",
             tokens_input=tin,
             tokens_output=tout,
+            tokens_cached=tcached,
             tokens_total=tin + tout,
         )
     decision = _parse_observer_decision(text)
     decision.tokens_input = tin
     decision.tokens_output = tout
+    decision.tokens_cached = tcached
     decision.tokens_total = tin + tout
     return decision
 
@@ -560,14 +575,17 @@ class PocObserverRuntime:
         self._cooldown_until_turn = 0
         self.tokens_input = 0
         self.tokens_output = 0
+        self.tokens_cached = 0
         self.tokens_total = 0
 
     def _add_tokens(self, decision: ObserverLlmDecision) -> None:
         tin = int(getattr(decision, "tokens_input", 0) or 0)
         tout = int(getattr(decision, "tokens_output", 0) or 0)
+        tcached = int(getattr(decision, "tokens_cached", 0) or 0)
         with self._lock:
             self.tokens_input += tin
             self.tokens_output += tout
+            self.tokens_cached += tcached
             self.tokens_total += tin + tout
 
     def _emit(self, text: str, *, kind: str = "system") -> None:

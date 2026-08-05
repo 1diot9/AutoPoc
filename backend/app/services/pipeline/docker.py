@@ -407,7 +407,7 @@ class DockerMixin:
                         level="INFO",
                     )
                 # 重跑 docker 时：若磁盘上已有完整 poc 产物，恢复 completed，勿降为 docker_ready
-                poc_work = paths.vuln_dir(job_id, vuln.id)
+                poc_work = paths.poc_dir(job_id, vuln.id)
                 report = paths.report_path(job_id, vuln.id)
                 nuclei = paths.nuclei_dir(job_id, vuln.id)
                 exp = paths.exp_dir(job_id, vuln.id)
