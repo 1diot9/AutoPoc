@@ -36,9 +36,10 @@ kb/
 ```bash
 ./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
 # 或：export AUTOPOC_KB_DIR=/path/to/kb
+# 仓库内也可：./scripts/autopoc-kb.sh --kb-dir ./kb …
 ```
 
-`--id` 可用 CVE identifier 或目录 slug。不必先同步进数据库；不依赖 AutoPoc backend。
+`--id` 可用 CVE identifier 或目录 slug。CLI **只读 kb 目录**，不依赖 AutoPoc backend / `app.db`。
 
 ## 贡献流程
 

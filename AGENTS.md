@@ -22,7 +22,6 @@ AutoPoc/
 │       │   ├── kb_pack.py   # 可提交知识库打包 / 导入
 │       │   └── vuln_kb.py   # Agent 漏洞库查询
 │       ├── mcp/             # autopoc-vuln-kb MCP（stdio + HTTP）
-│       ├── cli/             # app.db 模式 CLI（python -m app.cli）
 │       ├── models.py
 │       ├── schemas.py
 │       └── config.py        # AUTOPOC_* 环境变量
@@ -32,7 +31,7 @@ AutoPoc/
 │   ├── enten-format.md      # Enten exp（.go + .yml）
 │   └── examples/enten/
 ├── tools/                   # Codex 复现用宿主侧辅助工具（可提交）
-│   ├── autopoc-kb/          # 可移植 kb-only CLI（标准库，对齐 MCP）
+│   ├── autopoc-kb/          # 可移植 kb CLI（标准库，仅扫 kb/，对齐 MCP）
 │   ├── java/                # JNDI/LDAP 等 Java 复现工具（如 JNDIInject jar）
 │   └── discover/            # discover 补漏：GHSA 爬虫脚本（供 NL 第二轮 Codex 调用）
 ├── kb/                      # 可提交知识库种子（completed 产物；gitignore 不忽略）
@@ -94,7 +93,7 @@ AutoPoc/
 - **Java 宿主工具**（`tools/java/`）：JNDI / LDAP 回连等复现优先用仓库内工具（如 `JNDIInject-*.jar`），勿临时下载同类工具；提示词见 `poc.md` / `poc_resume_*.md`，流水线会注入该目录绝对路径。
 - **Discover GHSA 脚本**（`tools/discover/ghsa_crawl.py`）：NL Pass2 由 Codex 调用；近 3 年 GitHub Advisories（maven/npm/pip），相对 `vulnerabilities.json` / `known_vulnerabilities.json` 去重，输出 `ghsa_new.json`。
 - **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；`search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；运行中仅 status=running，全部完成后才返回 results；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
-- **漏洞库 CLI**（`autopoc-kb`）：与 MCP 同能力；**独立包** [`tools/autopoc-kb/`](tools/autopoc-kb/) 仅扫可移植 `kb/`（`--kb-dir` / `AUTOPOC_KB_DIR`，零 backend 依赖）。子命令 `search-vulns` / `get-vuln` / `get-artifact` / `get-poc-meta` / `run-poc` / `run-nuclei`。入口：`./tools/autopoc-kb/autopoc-kb.sh`、`./scripts/autopoc-kb.sh`（转调）。本机 `app.db`：`python -m app.cli`。仅对已授权目标使用。
+- **漏洞库 CLI**（`autopoc-kb`）：与 MCP 同能力；**独立包** [`tools/autopoc-kb/`](tools/autopoc-kb/) 仅扫可移植 `kb/`（`--kb-dir` / `AUTOPOC_KB_DIR`，零 backend / `app.db` 依赖）。子命令 `search-vulns` / `get-vuln` / `get-artifact` / `get-poc-meta` / `run-poc` / `run-nuclei`。入口：`./tools/autopoc-kb/autopoc-kb.sh`、`./scripts/autopoc-kb.sh`（转调）。仅对已授权目标使用。
 
 ### 漏洞目录布局
 
