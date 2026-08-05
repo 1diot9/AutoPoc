@@ -10,6 +10,43 @@ from ...models import Vulnerability
 from ..codex_runner import CodexResult, extract_json_objects
 from ..crawler_service import SEVERITY_ORDER
 
+# Codex commentary 死循环中止码（见 codex_runner._execute）
+COMMENTARY_LOOP_EXIT_CODE = 125
+_COMMENTARY_LOOP_TAG = "commentary死循环"
+
+
+def commentary_loop_error_text(result: CodexResult, *, base: str | None = None) -> str:
+    """为 phase_run / vuln.error 生成可识别的死循环标记（供自动模式强制新开）。"""
+    reason = (getattr(result, "loop_reason", None) or "watchdog").strip() or "watchdog"
+    tag = f"{_COMMENTARY_LOOP_TAG}（{reason}）"
+    base_text = (base or "").strip()
+    if base_text and _COMMENTARY_LOOP_TAG not in base_text:
+        return f"{tag}；{base_text}"
+    return tag if not base_text else base_text
+
+
+def is_commentary_loop_failure(
+    *,
+    exit_code: int | None = None,
+    error: str | None = None,
+) -> bool:
+    """根据 phase_run 的 exit_code / error 判定是否为 commentary 死循环失败。"""
+    if exit_code == COMMENTARY_LOOP_EXIT_CODE:
+        return True
+    text = error or ""
+    if _COMMENTARY_LOOP_TAG in text:
+        return True
+    lower = text.lower()
+    return "commentary" in lower and ("loop" in lower or "死循环" in text)
+
+
+def phase_exit_code(result: CodexResult) -> int | None:
+    """落盘 phase_run.exit_code；死循环优先保留 125（即使 conclude 把 returncode 清 0）。"""
+    if getattr(result, "loop_aborted", False):
+        return COMMENTARY_LOOP_EXIT_CODE
+    rc = getattr(result, "returncode", None)
+    return int(rc) if rc is not None else None
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)

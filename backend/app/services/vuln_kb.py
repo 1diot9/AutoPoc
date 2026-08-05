@@ -47,8 +47,10 @@ _nuclei_jobs: dict[str, dict[str, Any]] = {}
 _poc_jobs_lock = threading.Lock()
 _poc_jobs: dict[str, dict[str, Any]] = {}
 
-_POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
-_POC_SKIP_NAMES = frozenset({"result.json", "env.json", "vuln.json", "failure_reason.md"})
+_POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules", "_memory"})
+_POC_SKIP_NAMES = frozenset(
+    {"result.json", "env.json", "vuln.json", "failure_reason.md", "memory_update.md"}
+)
 _TEXT_EXTS = frozenset(
     {
         ".py",

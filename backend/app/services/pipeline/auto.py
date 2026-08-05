@@ -22,6 +22,7 @@ from ..lab_recreate import (
 )
 from ..live_log import live_log
 from .util import (
+    is_commentary_loop_failure,
     load_json_file,
     poc_has_enten_pair,
     poc_has_real_outputs,
@@ -518,6 +519,25 @@ class AutoMixin:
             return True
         return poc_has_enten_pair(paths.exp_dir(job_id, vuln_id))
 
+    def _latest_phase_was_commentary_loop(self, vuln_id: int, phase: str) -> bool:
+        """最近一次该阶段 phase_run 是否因 commentary 死循环失败。"""
+        with SessionLocal() as db:
+            run = (
+                db.query(PhaseRun)
+                .filter(
+                    PhaseRun.vulnerability_id == vuln_id,
+                    PhaseRun.phase == phase,
+                    PhaseRun.status != "running",
+                )
+                .order_by(PhaseRun.id.desc())
+                .first()
+            )
+            if not run:
+                return False
+            return is_commentary_loop_failure(
+                exit_code=run.exit_code, error=run.error
+            )
+
     def _run_phase_with_retries(
         self,
         job_id: int,
@@ -528,7 +548,8 @@ class AutoMixin:
         identifier: str,
     ) -> tuple[bool, int]:
         """
-        每次尝试（含首次）按磁盘真实产物决定：无产出 → 接续；有产出 → 全新。
+        每次尝试（含首次）：commentary 死循环 → 一律全新；
+        否则按磁盘真实产物：无产出 → 接续；有产出 → 全新。
         失败最多再试 max_resumes 次；用户中断不计入失败次数。
         poc 磁盘完成度仍由 `_phase_poc` 注入 focus 提示词。
         返回 (是否成功, 总尝试次数)。
@@ -542,10 +563,19 @@ class AutoMixin:
             if self._auto_stop.is_set():
                 return False, attempts
             attempts += 1
+            loop_force_fresh = self._latest_phase_was_commentary_loop(vuln_id, phase)
             has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
-            if has_outputs:
+            if loop_force_fresh or has_outputs:
                 resume: bool | None = False
-                if failure_count == 0:
+                if loop_force_fresh:
+                    if failure_count == 0:
+                        label = "新开（commentary死循环）"
+                    else:
+                        label = (
+                            f"新开重试（commentary死循环，"
+                            f"第 {failure_count}/{max_resumes} 次）"
+                        )
+                elif failure_count == 0:
                     label = "新开（有产出）"
                 else:
                     label = f"新开重试（有产出，第 {failure_count}/{max_resumes} 次）"
@@ -588,8 +618,14 @@ class AutoMixin:
             failure_count += 1
             if failure_count > max_resumes:
                 break
+            loop_force_fresh = self._latest_phase_was_commentary_loop(vuln_id, phase)
             has_outputs = self._phase_has_real_outputs(job_id, vuln_id, phase)
-            retry_verb = "新开重试（有产出）" if has_outputs else "接续重试（无产出）"
+            if loop_force_fresh:
+                retry_verb = "新开重试（commentary死循环）"
+            elif has_outputs:
+                retry_verb = "新开重试（有产出）"
+            else:
+                retry_verb = "接续重试（无产出）"
             self._auto_log(
                 f"{identifier} {phase} 失败，准备{retry_verb} "
                 f"({failure_count}/{max_resumes})",
@@ -1005,7 +1041,7 @@ class AutoMixin:
             f"全局自动模式开始：当前待处理 {len(initial)} 条，并发 {concurrency}"
             f"（严重度：{sev_label}；严重度优先，其次 CVE 新鲜度；"
             f"失败最多重试 {max_resumes} 次"
-            f"（每次均按无产出接续 / 有产出全新；用户中断不计入）；"
+            f"（无产出接续 / 有产出全新；commentary 死循环一律全新；用户中断不计入）；"
             f"运行中新增漏洞会自动纳入）"
         )
         for i, item in enumerate(initial, start=1):

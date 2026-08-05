@@ -18,12 +18,14 @@ from ..poc_observer import PocObserverConfig
 from .review import format_review_feedback_context
 from .util import (
     assess_poc_progress,
+    commentary_loop_error_text,
     ensure_failure_reason,
     first_json_from_result,
     format_failure_reason_context,
     format_poc_progress_context,
     format_resume_instruction,
     load_poc_result_meta,
+    phase_exit_code,
     poc_has_prior_work,
     poc_incomplete_reason,
     poc_is_completed,
@@ -495,6 +497,8 @@ class PocMixin:
                 or stderr_hint
                 or f"poc phase failed (exit {result.returncode})"
             )
+            if result.loop_aborted:
+                vuln.error = commentary_loop_error_text(result, base=vuln.error)
             ensure_failure_reason(
                 work,
                 phase="poc",
@@ -505,7 +509,7 @@ class PocMixin:
                 db,
                 run,
                 status="failed",
-                exit_code=result.returncode,
+                exit_code=phase_exit_code(result),
                 session_id=result.session_id or session_id,
                 error=vuln.error,
                 **self._tokens_from_result(result),

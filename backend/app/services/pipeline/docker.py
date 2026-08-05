@@ -17,6 +17,7 @@ from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
 from ..metrics import record_vuln_outcome
 from .util import (
+    commentary_loop_error_text,
     ensure_failure_reason,
     first_json_from_result,
     format_failure_reason_context,
@@ -24,6 +25,7 @@ from .util import (
     lab_container_naming,
     load_json_file,
     load_poc_result_meta,
+    phase_exit_code,
     poc_is_completed,
 )
 
@@ -451,6 +453,8 @@ class DockerMixin:
 
             vuln.status = "failed"
             vuln.error = env_meta.get("notes") or f"docker phase failed (exit {result.returncode})"
+            if result.loop_aborted:
+                vuln.error = commentary_loop_error_text(result, base=vuln.error)
             ensure_failure_reason(
                 work,
                 phase="docker",
@@ -461,7 +465,7 @@ class DockerMixin:
                 db,
                 run,
                 status="failed",
-                exit_code=result.returncode,
+                exit_code=phase_exit_code(result),
                 session_id=final_session,
                 error=vuln.error,
                 **self._tokens_from_result(result),

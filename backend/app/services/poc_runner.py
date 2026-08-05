@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 from ..config import settings
 
 _IS_WIN = sys.platform == "win32"
-_POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules"})
+_POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules", "_memory"})
 
 _HOST_ARG_NAMES = frozenset({"host", "ip"})
 _PORT_ARG_NAMES = frozenset({"port"})

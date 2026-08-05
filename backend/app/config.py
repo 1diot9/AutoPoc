@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     default_container_memory: str = "1g"
     default_container_cpus: float = 1.0
     max_containers: int = 5
-    # 自动模式：docker/poc 失败后最多重试次数（不含首次；无产出接续 / 有产出全新；用户中断不计入）
+    # 自动模式：失败后最多重试次数（不含首次；无产出接续 / 有产出全新；commentary 死循环一律全新；用户中断不计入）
     auto_max_resumes: int = 2
     target_host: str = "127.0.0.1"
     bypass_codex_sandbox: bool = True
