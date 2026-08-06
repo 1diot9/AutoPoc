@@ -170,15 +170,15 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 | `AUTOPOC_CODEX_WIRE_API` | `responses` | `responses` \| `chat` |
 | `AUTOPOC_CODEX_ENV_KEY` | `OPENAI_API_KEY` | API Key 环境变量名 |
 | `AUTOPOC_CODEX_REASONING_EFFORT` | 空 | `minimal` \| `low` \| `medium` \| `high` |
-| `AUTOPOC_CODEX_TIMEOUT_DISCOVER` | `900` | discover 超时（秒） |
+| `AUTOPOC_CODEX_TIMEOUT_DISCOVER` | `1800` | discover 超时（秒） |
 | `AUTOPOC_CODEX_TIMEOUT_DOCKER` | `1800` | docker 超时（秒） |
 | `AUTOPOC_CODEX_TIMEOUT_POC` | `3600` | poc 超时（秒） |
-| `AUTOPOC_CODEX_TIMEOUT_CONCLUDE` | `600` | 失败后 conclude 超时（秒） |
+| `AUTOPOC_CODEX_TIMEOUT_CONCLUDE` | `1800` | 失败后 conclude 超时（秒） |
 | `AUTOPOC_MAX_CONCURRENT_VULN_PHASES` | `1` | 并发 docker/poc 数 |
 | `AUTOPOC_AUTO_MAX_RESUMES` | `2` | 自动模式失败重试次数（不含首次） |
 | `AUTOPOC_DEFAULT_CONTAINER_MEMORY` | `1g` | 默认容器内存 |
 | `AUTOPOC_DEFAULT_CONTAINER_CPUS` | `1.0` | 默认容器 CPU |
-| `AUTOPOC_MAX_CONTAINERS` | `5` | 最大 autopoc 容器数 |
+| `AUTOPOC_MAX_CONTAINERS` | `8` | 最大 autopoc 容器数 |
 | `AUTOPOC_TARGET_HOST` | `127.0.0.1` | 靶场对外访问主机名 |
 | `AUTOPOC_POC_RUN_TIMEOUT` | `120` | 网页/API 一键跑 PoC 超时（秒） |
 | `AUTOPOC_KB_MCP_HOST` | `127.0.0.1` | 漏洞库 MCP HTTP 绑定 |

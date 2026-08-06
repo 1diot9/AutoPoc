@@ -755,8 +755,8 @@ class CodexRunner:
                 should_conclude = (
                     result.timed_out or result.loop_aborted or result.returncode != 0
                 )
-            # 死循环中止时强制收尾，避免假成功跳过 conclude
-            if result.loop_aborted:
+            # 墙钟超时 / 死循环中止时强制收尾，避免 needs_conclude 跳过
+            if result.timed_out or result.loop_aborted:
                 should_conclude = True
 
         if should_conclude and conclude_prompt and result.session_id:
@@ -767,7 +767,16 @@ class CodexRunner:
                             "kind": "system",
                             "text": (
                                 f"检测到 commentary 死循环（{result.loop_reason}），"
-                                "中止并进入 conclude 收尾"
+                                "中止并立刻接续 conclude 收尾"
+                            ),
+                        }
+                    )
+                elif result.timed_out:
+                    on_event(
+                        {
+                            "kind": "system",
+                            "text": (
+                                "首轮因 timeout 结束，立刻接续 conclude 收尾"
                             ),
                         }
                     )
@@ -776,12 +785,12 @@ class CodexRunner:
                         {
                             "kind": "system",
                             "text": (
-                                f"首轮未干净结束（exit={result.returncode}, "
-                                f"timeout={result.timed_out}），进入 conclude 收尾"
+                                f"首轮未干净结束（exit={result.returncode}），"
+                                "进入 conclude 收尾"
                             ),
                         }
                     )
-            # conclude 用独立预算（默认 600s），不与首轮 overall_deadline 抢时间。
+            # conclude 用独立预算（默认 1800s），不与首轮 overall_deadline 抢时间。
             # 否则首轮耗尽后 min(conclude, 剩余墙钟) 会落到 floor=60s。
             conclude_budget = max(
                 60, int(conclude_timeout or settings.codex_timeout_conclude)

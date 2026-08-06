@@ -179,7 +179,7 @@ class AppSettings(Base):
     max_concurrent_vuln_phases: Mapped[int] = mapped_column(Integer, default=1)
     default_container_memory: Mapped[str] = mapped_column(String(32), default="1g")
     default_container_cpus: Mapped[float] = mapped_column(Float, default=1.0)
-    max_containers: Mapped[int] = mapped_column(Integer, default=5)
+    max_containers: Mapped[int] = mapped_column(Integer, default=8)
     # 漏洞库 MCP HTTP
     kb_mcp_host: Mapped[str] = mapped_column(String(128), default="127.0.0.1")
     kb_mcp_port: Mapped[int] = mapped_column(Integer, default=8765)

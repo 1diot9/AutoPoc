@@ -21,11 +21,11 @@ class Settings(BaseSettings):
     codex_wire_api: str = "responses"  # responses | chat
     codex_env_key: str = "OPENAI_API_KEY"
     codex_reasoning_effort: str = ""  # minimal|low|medium|high，空=不覆盖
-    codex_timeout_discover: int = 900
+    codex_timeout_discover: int = 1800
     codex_timeout_docker: int = 1800
     codex_timeout_poc: int = 3600
     codex_timeout_review: int = 900  # PoC/nuclei Reviewer 阶段
-    codex_timeout_conclude: int = 600  # 超时/失败后 resume 收尾
+    codex_timeout_conclude: int = 1800  # 超时/失败后 resume 收尾
     # commentary 死循环看门狗（JSONL 流式检测）
     codex_loop_watchdog: bool = True
     codex_loop_max_think_tags: int = 8
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     max_concurrent_vuln_phases: int = 1
     default_container_memory: str = "1g"
     default_container_cpus: float = 1.0
-    max_containers: int = 5
+    max_containers: int = 8
     # 自动模式：失败后最多重试次数（不含首次；无产出接续 / 有产出全新；commentary 死循环一律全新；用户中断不计入）
     auto_max_resumes: int = 2
     target_host: str = "127.0.0.1"
