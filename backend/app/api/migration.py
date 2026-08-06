@@ -1,6 +1,6 @@
 """跨机器迁移 API — 导出 / 导入整个 data/ 目录（DB + 产物文件）。
 
-导出：打包 data/app.db + data/jobs/ → tar.gz 流式下载
+导出：打包 data/app.db + data/jobs/ + data/memory/ → tar.gz 流式下载
 导入：上传 tar.gz → 解压合并（DB 用 SQLite ATTACH 合并，文件直接覆盖）→ 重置运行态
 定时备份：后台 asyncio 任务，按设定间隔将导出包写入本地目录并保留最近 N 份。
 """
@@ -24,7 +24,7 @@ from ..schemas import BackupFileOut, BackupStatusOut
 router = APIRouter(prefix="/api/migration", tags=["migration"])
 
 # 打包时包含的路径（相对 DATA_DIR）
-_EXPORT_INCLUDE = ["app.db", "jobs", "auto"]
+_EXPORT_INCLUDE = ["app.db", "jobs", "auto", "memory"]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -58,7 +58,7 @@ def _iter_tar(buf: io.BytesIO) -> Generator[bytes, None, None]:
 
 @router.get("/export")
 def export_data():
-    """将 data/app.db + data/jobs/ + data/auto/ 打包为 tar.gz 下载。"""
+    """将 data/app.db + data/jobs/ + data/auto/ + data/memory/ 打包为 tar.gz 下载。"""
     raw = _build_tar_bytes()
     buf = io.BytesIO(raw)
     return StreamingResponse(
@@ -141,7 +141,12 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
         except tarfile.TarError as e:
             raise HTTPException(400, f"解压失败：{e}") from e
 
-        stats = {"db_merged": False, "jobs_copied": 0, "auto_copied": False}
+        stats = {
+            "db_merged": False,
+            "jobs_copied": 0,
+            "auto_copied": False,
+            "memory_copied": False,
+        }
 
         src_db = tmp / "app.db"
         if src_db.exists():
@@ -180,6 +185,14 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
                 shutil.copy2(str(f), str(dst_auto / f.name))
             stats["auto_copied"] = True
 
+        src_memory = tmp / "memory"
+        if src_memory.exists():
+            dst_memory = DATA_DIR / "memory"
+            if dst_memory.exists() and not merge:
+                shutil.rmtree(str(dst_memory))
+            shutil.copytree(str(src_memory), str(dst_memory), dirs_exist_ok=True)
+            stats["memory_copied"] = True
+
     return stats
 
 
@@ -203,6 +216,7 @@ async def import_data(file: UploadFile, merge: bool = True):
         "db_merged": stats["db_merged"],
         "jobs_copied": stats["jobs_copied"],
         "auto_copied": stats["auto_copied"],
+        "memory_copied": stats["memory_copied"],
         "message": "导入成功，请刷新页面",
     }
 

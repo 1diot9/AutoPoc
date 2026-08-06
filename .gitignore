@@ -7,6 +7,7 @@ venv/
 .DS_Store
 data/app.db
 data/jobs/
+data/memory/
 node_modules/
 frontend/dist/
 *.log

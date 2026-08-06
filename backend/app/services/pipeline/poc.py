@@ -215,16 +215,29 @@ class PocMixin:
                     work, vuln_id=vuln.id, db=mdb
                 )
             if mem_on:
-                poc_memory.link_component_memory(work, component_label)
+                memory_link = poc_memory.link_component_memory(work, component_label)
                 memory_ctx = poc_memory.format_memory_catalog_context(
-                    component_label, work=work
+                    component_label,
+                    runtime=env_meta.get("runtime") if isinstance(env_meta, dict) else None,
+                    vuln_type=vuln.vuln_type,
+                    affected_versions=vuln.affected_versions,
+                    work=work,
                 )
-                doc_names = poc_memory.list_docs(component_label)
+                selected_memory = poc_memory.select_entries(
+                    component_label,
+                    runtime=env_meta.get("runtime") if isinstance(env_meta, dict) else None,
+                    vuln_type=vuln.vuln_type,
+                    affected_versions=vuln.affected_versions,
+                )
                 live_log.append_vuln(
                     vuln.job_id,
                     vuln.id,
-                    f"注入 poc memory 目录（component={component_label or '?'}，"
-                    f"文档 {len(doc_names)} 篇，仅文件名）",
+                    (
+                        f"注入已筛选 poc memory（component={component_label or '?'}，"
+                        f"条目 {len(selected_memory)} 篇）"
+                        if memory_link
+                        else "未注入 poc memory（组件无法识别或符号链接不可用）"
+                    ),
                     source="pipeline",
                     level="INFO",
                 )
@@ -235,7 +248,8 @@ class PocMixin:
                     live_log.append_vuln(
                         vuln.job_id,
                         vuln.id,
-                        "检测到曾失败记录：成功收尾时将要求写入/更新组件复现记忆文档",
+                        "检测到曾失败记录：成功收尾时将要求生成组件复现记忆候选，"
+                        "仅 Reviewer 正常通过后发布",
                         source="pipeline",
                         level="INFO",
                     )
@@ -482,14 +496,13 @@ class PocMixin:
                     artifact.notes = (
                         f"{artifact.notes}\n{extra}" if artifact.notes else extra
                     )
-                # 仅「曾失败 → 最终成功」时沉淀组件复现记忆（先写再清 failure_reason）
-                self._ingest_poc_memory(
+                # 仅「曾失败 → 最终成功」时检查本轮 Memory 候选；发布必须等待 Reviewer 正常通过。
+                self._prepare_poc_memory_candidate(
                     work,
                     vuln=vuln,
-                    runtime=env_meta.get("runtime") if isinstance(env_meta, dict) else None,
                     success=True,
+                    phase_run_id=run_id,
                     had_prior_failure=had_prior_fail,
-                    phase_started_at=run.started_at,
                 )
                 self._finish_phase_run(
                     db,
@@ -539,17 +552,16 @@ class PocMixin:
             return "baseline"
         return str(getattr(row, "metrics_cohort", None) or "baseline").strip() or "baseline"
 
-    def _ingest_poc_memory(
+    def _prepare_poc_memory_candidate(
         self,
         work,
         *,
         vuln: Vulnerability,
-        runtime: str | None,
         success: bool,
+        phase_run_id: int,
         had_prior_failure: bool = False,
-        phase_started_at=None,
     ) -> None:
-        """仅在成功且曾失败时写入/确认组件 Markdown 复现记忆。"""
+        """仅检查本轮候选；共享 Memory 由 Reviewer pass 后的 completed 分支发布。"""
         if not success or not had_prior_failure:
             return
         with SessionLocal() as db:
@@ -563,18 +575,14 @@ class PocMixin:
             vuln.job.component if getattr(vuln, "job", None) else None
         )
         try:
-            result = poc_memory.finalize_after_success(
-                work,
-                component=component,
-                identifier=vuln.identifier,
-                runtime=runtime,
-                phase_started_at=phase_started_at,
+            result = poc_memory.prepare_candidate_after_success(
+                work, component=component, phase_run_id=phase_run_id
             )
         except Exception as exc:  # noqa: BLE001
             live_log.append_vuln(
                 vuln.job_id,
                 vuln.id,
-                f"poc memory 写入失败：{exc}",
+                f"poc memory 候选检查失败：{exc}",
                 source="pipeline",
                 level="WARNING",
             )
@@ -583,16 +591,25 @@ class PocMixin:
             live_log.append_vuln(
                 vuln.job_id,
                 vuln.id,
-                "曾失败后成功，但未产生可沉淀的复现记忆文档",
+                "曾失败后成功，但未产生组件复现记忆候选",
                 source="pipeline",
                 level="DEBUG",
             )
             return
-        docs = ", ".join(result.get("docs") or []) or "?"
+        action = str(result.get("action") or "")
+        if action != "candidate_ready":
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"poc memory 候选未采纳：{result.get('reason') or '格式不合规'}",
+                source="pipeline",
+                level="WARNING",
+            )
+            return
         live_log.append_vuln(
             vuln.job_id,
             vuln.id,
-            f"已沉淀 poc memory（{result.get('action')}）：{docs} → {result.get('dir')}",
+            f"poc memory 候选已就绪：{result.get('candidate')}（等待 Reviewer 正常通过）",
             source="pipeline",
             level="INFO",
         )
@@ -638,6 +655,29 @@ class PocMixin:
                 vuln.artifact.notes = (
                     f"{vuln.artifact.notes}\n{extra}" if vuln.artifact.notes else extra
                 )
+            if reviewed and not forced:
+                memory_result = self._publish_poc_memory_after_review(
+                    db, vuln=vuln, work=work
+                )
+                if memory_result:
+                    action = str(memory_result.get("action") or "")
+                    if action == "published":
+                        docs = ", ".join(memory_result.get("docs") or []) or "?"
+                        live_log.append_vuln(
+                            vuln.job_id,
+                            vuln.id,
+                            f"Reviewer 通过后发布 poc memory：{docs}",
+                            source="pipeline",
+                            level="INFO",
+                        )
+                    elif action == "candidate_skipped":
+                        live_log.append_vuln(
+                            vuln.job_id,
+                            vuln.id,
+                            f"poc memory 候选未发布：{memory_result.get('reason') or '格式不合规'}",
+                            source="pipeline",
+                            level="WARNING",
+                        )
             cohort = self._cohort_label(db)
             record_vuln_outcome(
                 db,
@@ -663,6 +703,50 @@ class PocMixin:
                     )
             db.commit()
             return True
+
+    def _publish_poc_memory_after_review(
+        self, db: Session, *, vuln: Vulnerability, work
+    ) -> dict[str, Any] | None:
+        """Reviewer 正常通过后才允许将本轮候选发布为跨漏洞条目。"""
+        row = db.query(AppSettings).first()
+        if row is not None and not bool(getattr(row, "poc_memory_enabled", True)):
+            return None
+        component = vuln.component or (
+            vuln.job.component if getattr(vuln, "job", None) else None
+        )
+        try:
+            env_meta = json.loads((work / "env.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            env_meta = {}
+        latest_run = (
+            db.query(PhaseRun)
+            .filter(
+                PhaseRun.vulnerability_id == vuln.id,
+                PhaseRun.phase == "poc",
+                PhaseRun.status.in_(("succeeded", "succeeded_with_warnings")),
+            )
+            .order_by(PhaseRun.id.desc())
+            .first()
+        )
+        try:
+            return poc_memory.publish_candidate_after_review(
+                work,
+                component=component,
+                identifier=vuln.identifier,
+                vulnerability_id=vuln.id,
+                phase_run_id=latest_run.id if latest_run else None,
+                runtime=str(env_meta.get("runtime") or "") or None,
+                vuln_type=vuln.vuln_type,
+            )
+        except Exception as exc:  # noqa: BLE001
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"Reviewer 通过后的 poc memory 发布失败：{exc}",
+                source="pipeline",
+                level="WARNING",
+            )
+            return None
 
     def _finalize_poc_with_review(
         self,

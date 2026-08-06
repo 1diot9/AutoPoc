@@ -10,12 +10,14 @@ This is the **conclude** phase. It **overrides** keep-working instructions. **St
 5. Completed bar still requires core suite + `reproduction_result=success` + `nuclei_result=hit`. If not met, leave honest failure values and optionally `failure_reason.md`.
 
 ## Cross-vuln poc memory (conditional)
-If the prompt includes a **PoC memory write** section (prior failure → recovery), update or create Markdown under `_memory/` (symlink to the component memory directory):
+If the prompt includes a **PoC memory write** section (prior failure → recovery), create only
+`memory_candidate.json` in this working directory. **Do not modify `_memory/`**: it contains
+published cross-vulnerability entries and the pipeline publishes a candidate only after a normal
+Reviewer pass.
 
-- Prefer **updating** an existing `.md` when one fits; otherwise create `reproduce.md` (or a clear topic name).
-- Document must include: **复现要点** (critical reproduction path) and **复现注意点** (pitfalls).
-- Concise Chinese. Do not dump unrelated session chatter.
+- Follow the JSON schema injected with the memory-write section.
+- Write concise Chinese, reusable diagnostic conditions and harmless validation signals only.
+- Do not include a CVE ID, exploit/payload chain, command, endpoint, target address, wait timing,
+  or a completion claim; those belong in this vulnerability’s artifacts.
 
 If there is no memory-write section, do **not** create memory docs (first-try clean success is not persisted).
-
-Optional: you may also leave `memory_update.md` in this working directory; the pipeline will merge it into the component memory dir if `_memory/` was not updated.

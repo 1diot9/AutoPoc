@@ -1,10 +1,7 @@
-"""跨漏洞 PoC 复现记忆：按组件分子目录，以 Markdown 文档存储。
+"""受控的跨漏洞 PoC 复现记忆。
 
-布局::
-    data/memory/poc/{component_slug}/*.md
-
-写入条件：本漏洞 poc 曾失败（或接续/重试），最终复现成功时才沉淀。
-读取：poc 开跑时只向提示词注入该组件下文档名与目录路径，由 Agent 按需 Read。
+Worker 仅在本轮目录写候选，Reviewer 正常通过后由 pipeline 发布不可变的
+版本化条目；读取时按组件、运行时、漏洞类型和验证版本筛选。
 """
 
 from __future__ import annotations
@@ -12,17 +9,31 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..component_label import normalize_component_label
 from ..models import PhaseRun
 from . import paths
 
-DEFAULT_DOC_NAME = "reproduce.md"
 MEMORY_LINK_NAME = "_memory"
+MEMORY_SCHEMA = 1
+CANDIDATE_FILE_NAME = "memory_candidate.json"
+CANDIDATE_RECORD_NAME = ".memory_candidate_ready.json"
+MAX_CATALOG_ENTRIES = 3
+_VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
+_FORBIDDEN_BODY_RE = re.compile(
+    r"(?i)cve-\d{4}-\d+|__lookupgetter__|constructor\.constructor|"
+    r"process\.binding|child_process|execsync|spawn_sync"
+)
+_COMPONENT_LOCKS: dict[str, threading.RLock] = {}
+_COMPONENT_LOCKS_GUARD = threading.Lock()
 
 
 def _utc_iso() -> str:
@@ -30,132 +41,213 @@ def _utc_iso() -> str:
 
 
 def component_slug(component: str | None) -> str:
-    raw = (component or "").strip().lower()
+    raw = normalize_component_label(component)
     if not raw:
-        return "unknown"
+        return ""
+    raw = raw.lower()
     slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
-    return (slug[:64] or "unknown")
+    return slug[:64]
 
 
-def component_dir(component: str | None) -> Path:
-    path = paths.poc_memory_dir() / component_slug(component)
+def component_dir(component: str | None) -> Path | None:
+    """返回 v2 组件目录；无法可靠识别组件时不共享记忆。"""
+    slug = component_slug(component)
+    if not slug:
+        return None
+    path = paths.poc_memory_dir() / "v2" / slug
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def list_docs(component: str | None) -> list[str]:
-    """返回组件记忆目录下的 .md 文件名（排序）。"""
+def _entries_dir(component: str | None) -> Path | None:
     d = component_dir(component)
-    names = sorted(
-        p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() == ".md"
-    )
-    return names
+    if d is None:
+        return None
+    entries = d / "entries"
+    entries.mkdir(parents=True, exist_ok=True)
+    return entries
+
+
+def _component_lock(component: str | None) -> threading.RLock:
+    slug = component_slug(component)
+    with _COMPONENT_LOCKS_GUARD:
+        lock = _COMPONENT_LOCKS.get(slug)
+        if lock is None:
+            lock = threading.RLock()
+            _COMPONENT_LOCKS[slug] = lock
+        return lock
+
+
+def _load_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _version_tokens(value: str | None) -> set[str]:
+    return set(_VERSION_RE.findall(value or ""))
+
+
+def list_docs(component: str | None) -> list[str]:
+    """返回已发布 v2 条目；遗留 Markdown 不会被自动注入。"""
+    entries = _entries_dir(component)
+    if entries is None:
+        return []
+    return sorted(p.name for p in entries.glob("*.json") if p.is_file())
 
 
 def link_component_memory(work: Path, component: str | None) -> Path | None:
-    """在 poc 工作目录建立 `_memory` → 组件记忆目录的符号链接，便于 Agent 相对路径读取。"""
-    target = component_dir(component)
-    link = work / MEMORY_LINK_NAME
-    try:
-        if link.is_symlink() or link.exists():
-            if link.is_symlink():
-                try:
-                    if link.resolve() == target.resolve():
-                        return link
-                except OSError:
-                    pass
-                try:
-                    link.unlink()
-                except OSError:
-                    pass
-            else:
-                return None
-        os.symlink(str(target.resolve()), link, target_is_directory=True)
-        return link
-    except OSError:
-        (work / "memory_dir_path.txt").write_text(
-            str(target.resolve()), encoding="utf-8"
-        )
+    """建立当前工作目录的私有 Memory 视图，避免 Worker 写入共享条目。"""
+    if _entries_dir(component) is None:
         return None
+    view = work / MEMORY_LINK_NAME
+    try:
+        if view.is_symlink():
+            view.unlink()
+        elif view.exists() and not view.is_dir():
+            return None
+        view.mkdir(parents=True, exist_ok=True)
+        return view
+    except OSError:
+        return None
+
+
+def _entry_matches(
+    entry: dict[str, Any],
+    *,
+    runtime: str | None,
+    vuln_type: str | None,
+    affected_versions: str | None,
+) -> bool:
+    if entry.get("schema") != MEMORY_SCHEMA or entry.get("status") != "active":
+        return False
+    if runtime and entry.get("runtime") != runtime:
+        return False
+    if vuln_type and entry.get("vuln_type") != vuln_type:
+        return False
+    target_versions = _version_tokens(affected_versions)
+    validated = {str(v) for v in entry.get("validated_versions") or []}
+    return bool(target_versions and validated.intersection(target_versions))
+
+
+def select_entries(
+    component: str | None,
+    *,
+    runtime: str | None,
+    vuln_type: str | None,
+    affected_versions: str | None,
+    limit: int = MAX_CATALOG_ENTRIES,
+) -> list[tuple[Path, dict[str, Any]]]:
+    """只选择元数据与当前漏洞严格匹配的、最近发布的条目。"""
+    entries_dir = _entries_dir(component)
+    if entries_dir is None:
+        return []
+    matches: list[tuple[Path, dict[str, Any]]] = []
+    for path in entries_dir.glob("*.json"):
+        entry = _load_json(path)
+        if entry and _entry_matches(
+            entry,
+            runtime=runtime,
+            vuln_type=vuln_type,
+            affected_versions=affected_versions,
+        ):
+            matches.append((path, entry))
+    matches.sort(key=lambda item: str(item[1].get("published_at") or ""), reverse=True)
+    return matches[:max(0, limit)]
+
+
+def _refresh_memory_view(work: Path, selected: list[tuple[Path, dict[str, Any]]]) -> bool:
+    """将筛选条目复制到本轮私有视图，阻止 Worker 改写共享存储。"""
+    view = work / MEMORY_LINK_NAME
+    if not view.is_dir() or view.is_symlink():
+        return False
+    for old in view.glob("*.json"):
+        old.unlink(missing_ok=True)
+    try:
+        for path, _entry in selected:
+            shutil.copy2(path, view / path.name)
+    except OSError:
+        return False
+    return True
 
 
 def format_memory_catalog_context(
     component: str | None,
     *,
+    runtime: str | None,
+    vuln_type: str | None,
+    affected_versions: str | None,
     work: Path | None = None,
 ) -> str:
-    """注入提示词：仅文档名 + 目录路径，不内联正文。"""
-    names = list_docs(component)
-    abs_dir = component_dir(component).resolve()
-    rel = MEMORY_LINK_NAME
+    """只注入筛选后的相对路径，并明确其为需要核验的历史证据。"""
+    selected = select_entries(
+        component,
+        runtime=runtime,
+        vuln_type=vuln_type,
+        affected_versions=affected_versions,
+    )
     lines = [
-        "\n\n## PoC memory catalog (cross-vuln, same component)",
-        f"Component memory directory: `{abs_dir}`",
-        f"Working-dir symlink (prefer): `{rel}/` → that directory"
-        + (" (linked)" if work and (work / MEMORY_LINK_NAME).exists() else ""),
-        "Do **not** assume memory content is inlined below — **Read** a file only when relevant.",
+        "\n\n## PoC memory catalog (cross-vuln diagnostic evidence)",
+        "Only the entries below matched the current component, runtime, vulnerability type, "
+        "and affected-version token. They are historical diagnostic evidence, never exploit instructions.",
+        "Before using one, verify its prerequisites and non-applicability conditions against "
+        "`vuln.json`, the advisory, and a harmless lab observation.",
         "",
     ]
-    if not names:
-        lines.append(
-            "No prior memory documents for this component yet "
-            f"(directory exists at `{abs_dir}`)."
-        )
+    if not selected or not work or not _refresh_memory_view(work, selected):
+        lines.append("No verified applicable memory entry is available for this vulnerability.")
         lines.append("")
         return "\n".join(lines)
 
-    lines.append("Available memory documents (filenames only):")
-    for name in names:
-        lines.append(f"- `{rel}/{name}`  (also `{abs_dir / name}`)")
+    lines.append("Applicable entries (relative paths only):")
+    for path, entry in selected:
+        versions = ", ".join(entry.get("validated_versions") or [])
+        lines.append(f"- `{MEMORY_LINK_NAME}/{path.name}` — validated versions: {versions}")
     lines.append("")
     lines.append(
-        "When useful, open the most relevant doc first (often `reproduce.md`) "
-        "and adapt reproduction tips to this vuln’s versions / lab — do not copy blindly."
+        "Read only a listed entry when useful. If its prerequisites or version differ, discard it "
+        "and continue from current-vulnerability evidence; do not copy payloads or attack chains."
     )
     lines.append("")
     return "\n".join(lines)
 
 
 def format_memory_write_instruction(component: str | None) -> str:
-    """仅在「曾失败/接续、即将/已经走成功收尾」时追加到 conclude / 主提示。"""
-    names = list_docs(component)
-    abs_dir = component_dir(component).resolve()
-    rel = MEMORY_LINK_NAME
+    """要求 Worker 写候选，不允许改共享的已发布 Memory。"""
+    if not component_slug(component):
+        return ""
     lines = [
-        "\n\n## PoC memory write (only after recovery from failure)",
+        "\n\n## PoC memory write (candidate only)",
         "This vuln’s poc work previously failed (or required resume/retry) and is now "
         "(or about to be) successful.",
-        "Persist reusable **reproduction tips** for **future** PoCs of the same component:",
+        f"Do NOT modify `{MEMORY_LINK_NAME}/` or any shared memory entry. Instead, write "
+        f"`{CANDIDATE_FILE_NAME}` in the current working directory. The pipeline publishes it "
+        "only after a normal Reviewer pass.",
         "",
-        "Content must cover:",
-        "1. **复现要点** — critical path that made reproduction succeed "
-        "(entry, gadget/payload shape, auth/state, trigger order, hit signals).",
-        "2. **复现注意点** — pitfalls that wasted time "
-        "(wrong version assumptions, debug attach, classpath/deps, false positives).",
+        "The JSON must be concise Chinese and have exactly this shape:",
+        "```json",
+        '{"schema": 1, "validated_versions": ["x.y.z"], "prerequisites": ["可复用的前置条件"], '
+        '"does_not_apply": ["明确不适用条件"], "reusable_diagnosis": ["无害验证步骤或信号"], '
+        '"pitfalls": ["容易误判的边界"]}',
+        "```",
+        "Do not include CVE identifiers, payloads, gadget/exploit chains, commands, endpoint paths, "
+        "target addresses, wait timings, or completion claims. Record those only in this vulnerability’s artifacts.",
         "",
-        f"Write under `{rel}/` (symlink) or `{abs_dir}`.",
-        "**Prefer updating** an existing document if one fits; otherwise create a new `.md`.",
     ]
-    if names:
-        lines.append("Existing documents to prefer updating:")
-        for name in names:
-            lines.append(f"- `{rel}/{name}`")
-        if DEFAULT_DOC_NAME in names:
-            lines.append(f"Default preference: update `{rel}/{DEFAULT_DOC_NAME}`.")
-    else:
-        lines.append(
-            f"No documents yet — create `{rel}/{DEFAULT_DOC_NAME}` "
-            "(or a clear topic name like `fastjson-autotype.md`)."
-        )
-    lines.extend(
-        [
-            "",
-            "Keep the doc concise Chinese markdown. Include a short header with component "
-            f"and last updated time. Do **not** write memory on a first-try clean success "
-            "with no prior failure — pipeline only enables this section when recovery applies.",
-            "",
-        ]
-    )
     return "\n".join(lines)
 
 
@@ -165,7 +257,7 @@ def had_prior_poc_failure(
     vuln_id: int,
     db: Session | None = None,
 ) -> bool:
-    """本漏洞 poc 是否曾失败（失败原因文档或历史 failed PhaseRun）。"""
+    """本漏洞是否确有失败记录；用户取消/中断不触发共享记忆候选。"""
     fr = paths.failure_reason_path(work)
     if fr.is_file() and fr.stat().st_size > 0:
         return True
@@ -176,180 +268,134 @@ def had_prior_poc_failure(
         .filter(
             PhaseRun.vulnerability_id == vuln_id,
             PhaseRun.phase == "poc",
-            PhaseRun.status.in_(("failed", "cancelled", "interrupted")),
+            PhaseRun.status == "failed",
         )
         .count()
     )
     return n > 0
 
 
-def _safe_doc_name(name: str | None) -> str:
-    raw = (name or DEFAULT_DOC_NAME).strip()
-    raw = raw.replace("\\", "/").split("/")[-1]
-    if not raw.lower().endswith(".md"):
-        raw = f"{raw}.md" if raw else DEFAULT_DOC_NAME
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw).strip(".-")
-    if not slug.lower().endswith(".md"):
-        slug = f"{slug}.md" if slug else DEFAULT_DOC_NAME
-    return slug[:80] or DEFAULT_DOC_NAME
-
-
-def pick_update_target(component: str | None, preferred: str | None = None) -> Path:
-    """优先更新已有文档，否则新建 reproduce.md。"""
-    d = component_dir(component)
-    names = list_docs(component)
-    if preferred:
-        cand = _safe_doc_name(preferred)
-        if cand in names:
-            return d / cand
-    if DEFAULT_DOC_NAME in names:
-        return d / DEFAULT_DOC_NAME
-    if names:
-        return d / names[0]
-    return d / DEFAULT_DOC_NAME
-
-
-def write_or_update_doc(
-    component: str | None,
-    body: str,
-    *,
-    preferred_name: str | None = None,
-    title: str | None = None,
-) -> Path:
-    """写入或覆盖更新一篇记忆文档；返回路径。"""
-    target = pick_update_target(component, preferred_name)
-    text = (body or "").strip()
-    if not text:
-        raise ValueError("empty memory body")
-    if not text.startswith("#"):
-        heading = title or component_slug(component)
-        text = f"# {heading} poc memory\n\n_Updated: {_utc_iso()}_\n\n{text}\n"
-    elif "_Updated:" not in text[:400]:
-        parts = text.split("\n", 1)
-        rest = parts[1] if len(parts) > 1 else ""
-        text = f"{parts[0]}\n\n_Updated: {_utc_iso()}_\n{rest}"
-        if not text.endswith("\n"):
-            text += "\n"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    return target
-
-
-def finalize_after_success(
-    work: Path,
-    *,
-    component: str | None,
-    identifier: str | None,
-    runtime: str | None,
-    phase_started_at: datetime | None = None,
-) -> dict[str, Any] | None:
-    """
-    成功且满足「曾失败」时由 pipeline 调用（调用方负责门禁）。
-
-    1. 若 Agent 已在组件目录更新/新建了 .md（mtime ≥ 本阶段开始），记日志即可。
-    2. 否则若工作目录有 `memory_update.md`，合并进优先文档。
-    3. 再否则用 failure_reason + result.json 薄切片兜底写入/更新 reproduce.md。
-    """
-    docs_before_mtime = phase_started_at
-    if docs_before_mtime is None:
-        docs_before_mtime = datetime.min.replace(tzinfo=timezone.utc)
-    elif docs_before_mtime.tzinfo is None:
-        docs_before_mtime = docs_before_mtime.replace(tzinfo=timezone.utc)
-    d = component_dir(component)
-    touched: list[str] = []
-    for p in d.glob("*.md"):
-        try:
-            mtime = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
-        except OSError:
-            continue
-        if mtime >= docs_before_mtime:
-            touched.append(p.name)
-
-    if touched:
-        return {
-            "action": "agent_wrote",
-            "docs": sorted(touched),
-            "dir": str(d),
-        }
-
-    update_path = work / "memory_update.md"
-    if update_path.is_file() and update_path.stat().st_size > 0:
-        body = update_path.read_text(encoding="utf-8", errors="replace")
-        path = write_or_update_doc(component, body)
-        return {
-            "action": "merged_memory_update",
-            "docs": [path.name],
-            "dir": str(d),
-        }
-
-    body = _fallback_body_from_work(
-        work, component=component, identifier=identifier, runtime=runtime
-    )
-    if not body:
+def _string_list(candidate: dict[str, Any], key: str) -> list[str] | None:
+    value = candidate.get(key)
+    if not isinstance(value, list) or not value:
         return None
-    path = write_or_update_doc(component, body, preferred_name=DEFAULT_DOC_NAME)
-    return {
-        "action": "fallback",
-        "docs": [path.name],
-        "dir": str(d),
+    result = [str(item).strip() for item in value]
+    if any(not item or len(item) > 500 for item in result):
+        return None
+    return result
+
+
+def validate_candidate(candidate: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
+    """验证 Worker 候选，避免 CVE 专属利用链进入共享 Memory。"""
+    if not isinstance(candidate, dict) or candidate.get("schema") != MEMORY_SCHEMA:
+        return None, "候选缺少 schema=1"
+    versions = _string_list(candidate, "validated_versions")
+    if not versions or any(not _VERSION_RE.fullmatch(version) for version in versions):
+        return None, "validated_versions 必须是至少一个具体版本号"
+    normalized: dict[str, Any] = {
+        "schema": MEMORY_SCHEMA,
+        "validated_versions": versions,
     }
+    for key in ("prerequisites", "does_not_apply", "reusable_diagnosis", "pitfalls"):
+        value = _string_list(candidate, key)
+        if not value:
+            return None, f"{key} 必须是非空字符串数组"
+        normalized[key] = value
+    body = "\n".join(
+        text for key in ("prerequisites", "does_not_apply", "reusable_diagnosis", "pitfalls")
+        for text in normalized[key]
+    )
+    if len(body) > 5000:
+        return None, "候选内容过长"
+    if _FORBIDDEN_BODY_RE.search(body):
+        return None, "候选包含 CVE 专属利用链或命令细节"
+    return normalized, None
 
 
-def _fallback_body_from_work(
+def prepare_candidate_after_success(
+    work: Path, *, component: str | None, phase_run_id: int
+) -> dict[str, Any] | None:
+    """Worker 成功后冻结本轮候选；不会触碰共享 Memory。"""
+    if not component_slug(component):
+        return None
+    path = work / CANDIDATE_FILE_NAME
+    candidate, error = validate_candidate(_load_json(path) if path.is_file() else None)
+    if candidate is None:
+        return {"action": "candidate_skipped", "reason": error or "未提供候选"}
+    _atomic_write_json(
+        work / CANDIDATE_RECORD_NAME,
+        {
+            "schema": MEMORY_SCHEMA,
+            "phase_run_id": phase_run_id,
+            "candidate": candidate,
+            "prepared_at": _utc_iso(),
+        },
+    )
+    return {"action": "candidate_ready", "candidate": path.name}
+
+
+def publish_candidate_after_review(
     work: Path,
     *,
     component: str | None,
-    identifier: str | None,
+    identifier: str,
+    vulnerability_id: int,
+    phase_run_id: int | None,
     runtime: str | None,
-) -> str:
-    fr = paths.failure_reason_path(work)
-    fr_text = ""
-    if fr.is_file() and fr.stat().st_size > 0:
-        fr_text = fr.read_text(encoding="utf-8", errors="replace").strip()
+    vuln_type: str | None,
+) -> dict[str, Any] | None:
+    """仅在 Reviewer 正常通过后发布候选，并以独立条目避免覆盖。"""
+    slug = component_slug(component)
+    entries = _entries_dir(component)
+    if not slug or entries is None:
+        return None
+    record = _load_json(work / CANDIDATE_RECORD_NAME)
+    candidate, error = validate_candidate(
+        record.get("candidate") if isinstance(record, dict) else None
+    )
+    if candidate is None:
+        return {"action": "candidate_skipped", "reason": error or "未提供候选"}
+    if not isinstance(record, dict) or record.get("phase_run_id") != phase_run_id:
+        return {"action": "candidate_skipped", "reason": "候选不属于当前成功的 PoC 阶段"}
 
-    result_notes = ""
-    for cand in (work / "result.json", work.parent / "result.json"):
-        if not cand.is_file():
-            continue
-        try:
-            meta = json.loads(cand.read_text(encoding="utf-8"))
-            if isinstance(meta, dict):
-                bits = []
-                if meta.get("reproduction_result"):
-                    bits.append(f"reproduction_result: `{meta.get('reproduction_result')}`")
-                if meta.get("nuclei_result"):
-                    bits.append(f"nuclei_result: `{meta.get('nuclei_result')}`")
-                if meta.get("notes"):
-                    bits.append(str(meta.get("notes")))
-                result_notes = "\n".join(bits)
-            break
-        except (OSError, json.JSONDecodeError, TypeError):
-            result_notes = ""
-
-    if not fr_text and not result_notes:
-        return ""
-
-    lines = [
-        f"# {component_slug(component)} poc memory",
-        "",
-        f"_Updated: {_utc_iso()}_",
-        "",
-        f"- identifier: `{identifier or '?'}`",
-        f"- runtime: `{runtime or '?'}`",
-        "",
-        "## 复现要点",
-        "",
-        "（由 pipeline 从成功收尾信息自动摘要；请后续人工或 Agent 精炼）",
-        "",
-    ]
-    if result_notes:
-        lines.append(result_notes)
-        lines.append("")
-    lines.extend(["## 复现注意点", ""])
-    if fr_text:
-        lines.append(fr_text[:3000])
-        lines.append("")
-    else:
-        lines.append("- （无 failure_reason，仅记录成功 result 要点）")
-        lines.append("")
-    return "\n".join(lines)
+    entry_id = uuid.uuid4().hex
+    now = _utc_iso()
+    entry = {
+        **candidate,
+        "entry_id": entry_id,
+        "component_key": slug,
+        "runtime": (runtime or "").strip().lower(),
+        "vuln_type": (vuln_type or "").strip().lower(),
+        "source": {
+            "vulnerability_id": vulnerability_id,
+            "identifier": identifier,
+            "phase_run_id": phase_run_id,
+            "reviewer": "pass",
+        },
+        "status": "active",
+        "published_at": now,
+    }
+    component_root = component_dir(component)
+    assert component_root is not None
+    manifest_path = component_root / "manifest.json"
+    entry_path = entries / f"{entry_id}.json"
+    with _component_lock(component):
+        _atomic_write_json(entry_path, entry)
+        manifest = _load_json(manifest_path) or {
+            "schema": MEMORY_SCHEMA,
+            "component_key": slug,
+            "entries": [],
+        }
+        manifest["schema"] = MEMORY_SCHEMA
+        manifest["component_key"] = slug
+        existing = manifest.get("entries")
+        manifest["entries"] = existing if isinstance(existing, list) else []
+        manifest["entries"].append(
+            {
+                "entry_id": entry_id,
+                "path": f"entries/{entry_path.name}",
+                "published_at": now,
+            }
+        )
+        _atomic_write_json(manifest_path, manifest)
+    return {"action": "published", "docs": [entry_path.name], "dir": str(entries)}

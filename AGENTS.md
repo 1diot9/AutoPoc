@@ -75,7 +75,7 @@ AutoPoc/
 
 **Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`），内容为最快构建流程与注意点。
 
-**PoC Memory**：`data/memory/poc/{component}/` 下按组件存 Markdown；poc 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 poc **曾失败/接续后最终成功** 时写入/更新（优先改已有文档，否则新建 `reproduce.md`），内容为复现要点与注意点。
+**PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 
 **实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = Observer LLM + 打断后 resume）；设置中的 `metrics_cohort` 写入 auto summary。
 
@@ -244,6 +244,7 @@ frontend/src/
 - 可提交种子：仓库根 `kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei/exp；闭源另含 `docs/`）。
 - 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。
 - 导入：`POST /api/kb/import`（zip）、`POST /api/kb/sync-repo`（扫描仓库 `kb/`）；启动时补缺同步。按 `identifier` 去重，默认不覆盖已有 completed。
+- **首次空库**：若 `vulnerabilities` 表为空且仓库根存在 `autopoc-kb-completed.zip`（与「导出知识库」同名），启动时自动导入一次；已有漏洞数据则跳过。
 - 与 `/api/migration` 整库 tar.gz 分工：前者社区贡献，后者本机全量搬迁。细则见 `kb/README.md`。
 
 ---

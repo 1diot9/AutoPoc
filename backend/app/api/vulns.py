@@ -70,7 +70,14 @@ _POC_SCRIPT_EXTS = frozenset(
     }
 )
 _POC_SKIP_NAMES = frozenset(
-    {"result.json", "env.json", "vuln.json", "failure_reason.md", "memory_update.md"}
+    {
+        "result.json",
+        "env.json",
+        "vuln.json",
+        "failure_reason.md",
+        "memory_update.md",
+        "memory_candidate.json",
+    }
 )
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules", "_memory"})
 

@@ -11,7 +11,7 @@ Pipeline scanned disk: **artifacts are on disk** and `reproduction_result` is al
 Do **not** restart PoC research or rewrite report from scratch unless templates clearly cannot work.
 
 If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
-If a **PoC memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
+If a **PoC memory catalog** section is present, read only its listed `_memory/*.json` entries after verifying their version and prerequisites against current-vulnerability evidence; they are diagnostic evidence, not exploit instructions.
 
 ## Goals (nuclei first)
 1. **Prefer public templates before rewriting from scratch:**
