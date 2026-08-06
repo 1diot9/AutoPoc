@@ -1,9 +1,9 @@
 # AutoPoc 知识库（kb/）
 
-可 git 提交的已完成漏洞产物目录。clone / pull 后启动服务会自动按 `identifier` **补缺导入**本地库；也可在设置页手动「同步仓库 kb/」或导入 zip。
+可 git 提交的已完成漏洞产物约定。社区贡献以仓库根 **`autopoc-kb-completed.zip`** 为种子包；clone / pull 后若本地库为空，启动服务会自动导入该 zip。也可在设置页手动「导入 zip」或「同步仓库 kb/」。
 
 
-## 目录布局
+## 目录布局（zip 内 / 可选展开）
 
 ```text
 kb/
@@ -13,26 +13,27 @@ kb/
     report.md
     poc/                   # Python PoC 等
     nuclei/*.yaml
-    exp/{组件名}/xxx.go + xxx.yml
+    exp/{组件名}/xxx.go + xxx.yml   # 可选
   cs-42-1/                 # 闭源条目
     …同上…
     docs/                  # 任务上传的漏洞文档（贡献前请脱敏）
-  README.md
+  README.md                # 本文件（仓库 kb/ 目录仅文档时亦可）
 ```
 
 ## 准入条件
 
-与流水线 `completed` 一致：
+与流水线 `completed` 硬条件一致：
 
-- 全套 `report.md` + 可运行 PoC + `nuclei/*.yaml` + Enten 配对 `.go`+`.yml`
+- `report.md` + 可运行 PoC + `nuclei/*.yaml`
 - `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
-- 闭源建议附带 `docs/`（缺文档仍可导入，但会告警）
+- Enten `exp/` 为可选补产出，不强制
+- 闭源建议附带 `docs/`（缺文档仍可合并，但会告警）
 
 **不纳入**：Docker 靶场、`live` 日志、本机绝对路径。
 
 ## CLI 直接使用（无需导入 app.db）
 
-把本目录（或导出 zip 解压结果）与 [`tools/autopoc-kb/`](../tools/autopoc-kb/) 一起拷到任意有 Python 3 的机器：
+把本目录（或导出 / 种子 zip 解压结果）与 [`tools/autopoc-kb/`](../tools/autopoc-kb/) 一起拷到任意有 Python 3 的机器：
 
 ```bash
 # 默认读 ./kb；仓库根目录下可直接：
@@ -47,18 +48,24 @@ kb/
 
 ## 贡献流程
 
-1. 本机跑通漏洞至 `completed`
-2. 漏洞列表 → **导出知识库**（全部已完成）或勾选后 **导出选中**；详情页也可单条导出
-3. 解压得到 `kb/{slug}/…`，拷入本仓库 fork 的 `kb/`
-4. 闭源请检查 `docs/` 与报告中无不可公开的敏感信息后再提交
-5. 开 Pull Request
+1. **打包**：本机跑通漏洞至 `completed` → 漏洞列表 **导出知识库**（全部 / 选中 / 详情单条），得到根为 `kb/{slug}/…` 的 zip
+2. **合并**：在仓库 fork 根目录执行（以现有种子包为 base，按 `identifier` 补缺，默认不覆盖）：
 
-维护者合并后，其他用户 `git pull` 并重启（或设置页同步）即可入库。
+   ```bash
+   ./scripts/merge-kb.sh path/to/your-export.zip
+   # 预览：./scripts/merge-kb.sh path/to/your-export.zip --dry-run
+   # 机器可读：./scripts/merge-kb.sh path/to/your-export.zip --json
+   ```
+
+   脚本会打印 **新增漏洞清单**（及跳过 / 失败统计），并更新仓库根 `autopoc-kb-completed.zip`。
+3. **提 PR**：审阅新增清单；闭源请确认 `docs/` 与报告无不可公开敏感信息后，提交更新后的 `autopoc-kb-completed.zip` 开 Pull Request
+
+维护者合并后，其他用户 `git pull`；空库首次启动会导入种子 zip，或在设置页手动导入 / 同步。
 
 ## 与跨机器迁移的区别
 
-| | 知识库 `kb/` | 跨机器迁移 tar.gz |
-|--|-------------|------------------|
+| | 知识库种子 zip / `kb/` | 跨机器迁移 tar.gz |
+|--|----------------------|------------------|
 | 内容 | 已完成产物 + meta（可贡献） | 整库 `app.db` + `data/jobs/` |
 | 用途 | 社区共享 / 种子 | 本机 ↔ 本机全量搬迁 |
 | 去重 | 按 `identifier` | SQLite 行级合并 |

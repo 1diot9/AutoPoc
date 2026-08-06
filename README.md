@@ -138,19 +138,24 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 | **PoC 代理池** | 网页一键 / 批量跑 PoC 时轮换 HTTP(S) 代理；支持批量粘贴 |
 | **漏洞库 MCP** | 启动/停止 HTTP 版 `autopoc-vuln-kb`（见下文） |
 | **日志清理** | 按保留天数清理过期 live 日志等；可后台定时 |
-| **知识库** | 导入社区/本机导出的 `kb/` zip；同步仓库根目录 `kb/`（按 identifier 补缺） |
+| **知识库** | 导入社区/本机导出的 `kb/` zip；同步仓库根目录 `kb/`；贡献用 `scripts/merge-kb` 合并进种子 zip 后提 PR |
 | **跨机器迁移** | 导出/导入 `data/`（`app.db` + `jobs/` + `auto/`）tar.gz；定时备份到本地目录并保留最近 N 份 |
 
 ---
 
 ## 知识库贡献（`kb/`）
 
-仓库根目录 `kb/` 存放可 git 提交的已完成漏洞（开源产物 + 闭源 `docs/`）。与运行时 `data/` 分离：
+社区共享种子为仓库根 **`autopoc-kb-completed.zip`**（与运行时 `data/` 分离）：
 
-1. 本机将漏洞做到 `completed` 后，在漏洞列表点 **导出知识库**（或导出选中 / 详情单条）
-2. 解压得到 `kb/{slug}/meta.json` + `report.md` + `poc/` + `nuclei/` + `exp/`（闭源另有 `docs/`）
-3. 拷入 fork 的 `kb/`，确认脱敏后开 PR
-4. 他人 pull 后启动服务会自动补缺导入；也可在设置页手动同步 / 导入 zip
+1. 本机将漏洞做到 `completed` 后，漏洞列表 **导出知识库**（或选中 / 详情单条）
+2. 在 fork 根目录用脚本合并进种子包（打印新增漏洞清单，默认按 identifier 补缺不覆盖）：
+
+   ```bash
+   ./scripts/merge-kb.sh path/to/your-export.zip
+   ```
+
+3. 审阅清单、闭源脱敏后，提交更新后的 `autopoc-kb-completed.zip` 开 PR
+4. 他人 pull 后：空库首次启动会导入该 zip；也可在设置页手动导入 / 同步仓库 `kb/`
 
 规范与脱敏说明见 [`kb/README.md`](kb/README.md)。整库搬家仍用「跨机器迁移」tar.gz。
 
