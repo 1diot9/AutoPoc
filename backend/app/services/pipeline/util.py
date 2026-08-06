@@ -93,6 +93,24 @@ def lab_container_naming(identifier: str | None, vuln_id: int | None = None) -> 
     }
 
 
+def has_docker_lab(env: Any) -> bool:
+    """开源 PoC 前置：是否已有可用 Docker 靶场记录（不必此刻 running）。"""
+    if env is None:
+        return False
+    if (getattr(env, "target_url", None) or "").strip():
+        return True
+    if (getattr(env, "container_id", None) or "").strip():
+        return True
+    if (getattr(env, "container_name", None) or "").strip():
+        return True
+    if getattr(env, "host_port", None) is not None:
+        return True
+    return False
+
+
+OPENSOURCE_POC_REQUIRES_DOCKER_MSG = "开源漏洞须先构建 Docker 靶场，再编写 PoC"
+
+
 def extract_cve_id(text: str | None) -> str | None:
     """从 identifier / 文本中提取首个 CVE-YYYY-NNNN，统一大写；无则返回 None。"""
     if not text:

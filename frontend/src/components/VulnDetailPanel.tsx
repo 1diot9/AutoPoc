@@ -404,6 +404,13 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const phaseBusy = /^(queued|docker_building|poc_running|pending_review)$/.test(
     vuln.status,
   )
+  const hasDockerLab = Boolean(
+    env?.target_url?.trim() ||
+      env?.container_id?.trim() ||
+      env?.container_name?.trim() ||
+      env?.host_port != null,
+  )
+  const canStartPoc = closed || hasDockerLab
   const canResumeDocker = !closed && Boolean(vuln.docker_session)
   const canResumePoc = Boolean(vuln.poc_session)
   const tokenUsage = sumVulnTokens(vuln.phase_runs)
@@ -718,19 +725,53 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
             )}
             {canResumePoc ? (
               <>
-                <Button size="sm" disabled={busy} onClick={() => rerun('poc', true)}>
+                <Button
+                  size="sm"
+                  disabled={busy || !canStartPoc}
+                  title={
+                    canStartPoc
+                      ? undefined
+                      : '开源漏洞须先构建 Docker 靶场，再编写 PoC'
+                  }
+                  onClick={() => rerun('poc', true)}
+                >
                   接续 poc
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('poc', false)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !canStartPoc}
+                  title={
+                    canStartPoc
+                      ? undefined
+                      : '开源漏洞须先构建 Docker 靶场，再编写 PoC'
+                  }
+                  onClick={() => rerun('poc', false)}
+                >
                   全新 poc
                 </Button>
               </>
             ) : (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => rerun('poc', false)}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !canStartPoc}
+                title={
+                  canStartPoc
+                    ? undefined
+                    : '开源漏洞须先构建 Docker 靶场，再编写 PoC'
+                }
+                onClick={() => rerun('poc', false)}
+              >
                 编写 poc
               </Button>
             )}
           </div>
+          {!closed && !hasDockerLab && (
+            <p className="text-xs text-muted-foreground">
+              开源漏洞须先构建 Docker 靶场，再编写 PoC
+            </p>
+          )}
           {(!closed || canResumePoc) && (
             <div className="space-y-2">
               <Textarea

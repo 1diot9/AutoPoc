@@ -29,6 +29,10 @@ from ..services.aliases import dumps_aliases, parse_aliases
 from ..services.enten_exp import detect_app_slug, is_exp_file, list_exp_files, pack_relpath
 from ..services.live_log import live_log
 from ..services.pipeline import pipeline_manager
+from ..services.pipeline.util import (
+    OPENSOURCE_POC_REQUIRES_DOCKER_MSG,
+    has_docker_lab,
+)
 
 router = APIRouter(prefix="/api/vulns", tags=["vulns"])
 
@@ -397,7 +401,7 @@ async def stream_vuln(vuln_id: int, request: Request, db: Session = Depends(get_
 def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
     row = (
         db.query(Vulnerability)
-        .options(joinedload(Vulnerability.job))
+        .options(joinedload(Vulnerability.job), joinedload(Vulnerability.docker_env))
         .filter(Vulnerability.id == vuln_id)
         .first()
     )
@@ -409,6 +413,10 @@ def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
         raise HTTPException(400, "unsupported phase")
     if body.phase == "docker" and row.job and row.job.mode == "closed_source":
         raise HTTPException(400, "闭源漏洞无 Docker 靶场，请直接运行 poc")
+    if body.phase == "poc":
+        is_closed = bool(row.job and row.job.mode == "closed_source")
+        if not is_closed and not has_docker_lab(row.docker_env):
+            raise HTTPException(400, OPENSOURCE_POC_REQUIRES_DOCKER_MSG)
     if body.phase == "review":
         row.status = "pending_review"
         row.error = None

@@ -17,6 +17,7 @@ from ..metrics import record_vuln_outcome
 from ..poc_observer import PocObserverConfig
 from .review import format_review_feedback_context
 from .util import (
+    OPENSOURCE_POC_REQUIRES_DOCKER_MSG,
     assess_poc_progress,
     commentary_loop_error_text,
     ensure_failure_reason,
@@ -24,6 +25,7 @@ from .util import (
     format_failure_reason_context,
     format_poc_progress_context,
     format_resume_instruction,
+    has_docker_lab,
     load_poc_result_meta,
     phase_exit_code,
     poc_has_prior_work,
@@ -74,6 +76,21 @@ class PocMixin:
                 .first()
             )
             if not vuln:
+                return False
+
+            is_closed = bool(vuln.job and vuln.job.mode == "closed_source")
+            if not is_closed and not has_docker_lab(vuln.docker_env):
+                msg = OPENSOURCE_POC_REQUIRES_DOCKER_MSG
+                live_log.append_vuln(
+                    vuln.job_id,
+                    vuln.id,
+                    msg,
+                    source="pipeline",
+                    level="ERROR",
+                )
+                vuln.status = "failed"
+                vuln.error = msg
+                db.commit()
                 return False
 
             prior_session = self.find_poc_session(
@@ -146,7 +163,6 @@ class PocMixin:
                     "status": vuln.docker_env.status,
                     "notes": vuln.docker_env.compose_or_run_notes,
                 }
-            is_closed = bool(vuln.job and vuln.job.mode == "closed_source")
             if is_closed:
                 env_meta.setdefault("accepted", True)
                 env_meta.setdefault("status", "external")
