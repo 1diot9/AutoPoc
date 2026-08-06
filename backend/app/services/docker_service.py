@@ -28,15 +28,41 @@ class DockerService:
         except DockerException:
             return False
 
-    def find_free_port(self) -> int:
+    def find_free_port(self, host: str = "127.0.0.1") -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
+            sock.bind((host, 0))
             return int(sock.getsockname()[1])
 
+    def allocate_free_ports(self, count: int, *, host: str = "127.0.0.1") -> list[int]:
+        """同时预留多个空闲端口，避免批量分配时撞车。"""
+        if count <= 0:
+            return []
+        socks: list[socket.socket] = []
+        ports: list[int] = []
+        try:
+            for _ in range(count):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind((host, 0))
+                ports.append(int(sock.getsockname()[1]))
+                socks.append(sock)
+            return ports
+        finally:
+            for sock in socks:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
     def is_port_in_use(self, port: int, host: str = "127.0.0.1") -> bool:
-        """检测宿主机端口是否已被占用。"""
+        """检测宿主机端口是否已被占用（bind 失败或已有监听均可判定）。"""
+        port = int(port)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.5)
+            try:
+                sock.bind((host, port))
+            except OSError:
+                return True
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.3)
             try:
                 sock.connect((host, port))
                 return True

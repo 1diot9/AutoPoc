@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,13 @@ from docker.models.containers import Container
 
 from .compose_restart import iter_compose_files
 from .docker_service import build_target_url, cpus_to_nano, docker_service
+from .lab_ports import (
+    extract_compose_host_ports,
+    looks_like_port_conflict,
+    resolve_host_port_conflicts,
+    rewrite_compose_host_ports,
+)
 from .paths import docker_dir
-from .pipeline.util import lab_container_naming, load_json_file
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +27,8 @@ _COMPOSE_EXACT = frozenset(
     {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
 )
 _COMPOSE_UP_TIMEOUT = 600
+# start 后短暂等待，捕获「启动即崩」（如 JDWP 重复注入）
+_START_SETTLE_SECONDS = 1.5
 
 
 class LabRecreateError(RuntimeError):
@@ -62,6 +70,8 @@ def find_lab_dockerfile(work: Path) -> Path | None:
 
 
 def _load_limits(work: Path) -> tuple[str | None, float | None]:
+    from .pipeline.util import load_json_file
+
     meta = load_json_file(work / "limits.json") or {}
     memory = meta.get("memory")
     cpus = meta.get("cpus")
@@ -76,6 +86,8 @@ def _load_limits(work: Path) -> tuple[str | None, float | None]:
 
 
 def _naming_for_vuln(work: Path, identifier: str | None, vuln_id: int) -> dict[str, str]:
+    from .pipeline.util import lab_container_naming, load_json_file
+
     vuln_meta = load_json_file(work / "vuln.json") or {}
     naming = vuln_meta.get("naming")
     if isinstance(naming, dict) and naming.get("compose_project"):
@@ -192,12 +204,26 @@ def _ensure_image(image: str, dockerfile: Path | None) -> str:
         ) from exc
 
 
-def _jdwp_java_opts(jdwp_container_port: int | None) -> dict[str, str]:
-    """单容器重建时注入 JDWP。
+def _image_already_has_jdwp(image: str) -> bool:
+    """镜像 ENV 已含 JDWP 时勿再注入，否则 JVM 报 agent twice 直接退出。"""
+    try:
+        img = docker_service.client.images.get(image)
+    except (ImageNotFound, NotFound):
+        return False
+    env_list = (img.attrs or {}).get("Config", {}).get("Env") or []
+    blob = "\n".join(str(x) for x in env_list).lower()
+    return "jdwp" in blob or "agentlib:jdwp" in blob
 
-    老版本漏洞靶场多为 Java 8：``address=*:PORT`` 会直接起不来，需 ``address=PORT``。
+
+def _jdwp_java_opts(image: str, jdwp_container_port: int | None) -> dict[str, str]:
+    """单容器重建时按需注入 JDWP。
+
+    仅当镜像未自带 JDWP 时注入。老版本 Java 8 靶场用 ``address=PORT``
+   （``address=*:PORT`` 在 Java 8 上会起不来）。
     """
     if jdwp_container_port is None:
+        return {}
+    if _image_already_has_jdwp(image):
         return {}
     port = int(jdwp_container_port)
     return {
@@ -205,6 +231,50 @@ def _jdwp_java_opts(jdwp_container_port: int | None) -> dict[str, str]:
             f"-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address={port}"
         )
     }
+
+
+def _runtime_bind_volumes(work: Path) -> dict[str, dict[str, str]]:
+    """识别 docker/runtime 下的约定 bind mount。
+
+    Tomcat 类靶场常见布局（如 CVE-2024-50379）：
+      runtime/ROOT → /usr/local/tomcat/webapps/ROOT
+      runtime/work → /usr/local/tomcat/work
+    """
+    runtime = work / "runtime"
+    if not runtime.is_dir():
+        return {}
+    volumes: dict[str, dict[str, str]] = {}
+    root = runtime / "ROOT"
+    work_dir = runtime / "work"
+    if root.is_dir():
+        volumes[str(root.resolve())] = {
+            "bind": "/usr/local/tomcat/webapps/ROOT",
+            "mode": "rw",
+        }
+    if work_dir.is_dir():
+        volumes[str(work_dir.resolve())] = {
+            "bind": "/usr/local/tomcat/work",
+            "mode": "rw",
+        }
+    return volumes
+
+
+def _container_tail_logs(container: Container, *, n: int = 40) -> str:
+    try:
+        raw = container.logs(tail=n)
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        return text.strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _wait_running(container: Container, *, settle: float = _START_SETTLE_SECONDS) -> str:
+    """start 后短暂等待再读状态，避免把「启动即崩」误报成 running。"""
+    container.reload()
+    if container.status == "running" and settle > 0:
+        time.sleep(settle)
+        container.reload()
+    return container.status
 
 
 def _run_single(
@@ -216,6 +286,7 @@ def _run_single(
     memory: str | None,
     cpus: float | None,
     environment: dict[str, str] | None = None,
+    volumes: dict[str, dict[str, str]] | None = None,
 ) -> Container:
     existing = _container_by_exact_name(name)
     if existing is not None:
@@ -230,18 +301,21 @@ def _run_single(
         labels["autopoc.vuln"] = identifier
 
     nano = cpus_to_nano(cpus) if cpus is not None else None
+    kwargs: dict[str, Any] = {
+        "image": image,
+        "name": name,
+        "ports": ports or None,
+        "environment": environment or {},
+        "labels": labels,
+        "detach": True,
+        "restart_policy": {"Name": "no"},
+        "mem_limit": memory or None,
+        "nano_cpus": nano,
+    }
+    if volumes:
+        kwargs["volumes"] = volumes
     # docker SDK: ports values can be (host_ip, host_port)
-    return docker_service.client.containers.run(
-        image=image,
-        name=name,
-        ports=ports or None,
-        environment=environment or {},
-        labels=labels,
-        detach=True,
-        restart_policy={"Name": "no"},
-        mem_limit=memory or None,
-        nano_cpus=nano,
-    )
+    return docker_service.client.containers.run(**kwargs)
 
 
 def _resolve_primary_container(
@@ -288,6 +362,28 @@ def _persist_env_json(work: Path, updates: dict[str, Any]) -> None:
     path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _apply_compose_port_mapping(compose_file: Path, mapping: dict[int, int]) -> int:
+    if not mapping:
+        return 0
+    try:
+        text = compose_file.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise LabRecreateError(f"读取 compose 失败（{compose_file}）：{exc}") from exc
+    new_text, n = rewrite_compose_host_ports(text, mapping)
+    if n <= 0 or new_text == text:
+        return 0
+    try:
+        compose_file.write_text(new_text, encoding="utf-8")
+    except OSError as exc:
+        raise LabRecreateError(f"写回 compose 端口失败（{compose_file}）：{exc}") from exc
+    logger.info(
+        "[lab_recreate] 已改写 compose 端口 %s 处：%s",
+        n,
+        ", ".join(f"{o}→{n_}" for o, n_ in mapping.items()),
+    )
+    return n
+
+
 def recreate_and_start(
     *,
     job_id: int,
@@ -305,8 +401,12 @@ def recreate_and_start(
     debugpy_container_port: int | None,
     memory_limit: str | None,
     cpu_limit: float | None,
+    force_recreate: bool = False,
 ) -> dict[str, Any]:
-    """按 docker/ 目录产物重建靶场并启动，返回主容器元数据。"""
+    """按 docker/ 目录产物重建靶场并启动，返回主容器元数据。
+
+    宿主机端口冲突时自动换空闲端口，改写 compose（如有）并回写 env.json。
+    """
     if not docker_service.ping():
         raise LabRecreateError("docker unavailable")
 
@@ -316,71 +416,199 @@ def recreate_and_start(
     if not name:
         raise LabRecreateError("缺少 container_name，无法重建")
 
-    # 1) 若同名容器仍在，直接启动并复用
-    existing = _container_by_exact_name(name)
-    if existing is not None:
-        if existing.status != "running":
-            existing.start()
-            existing.reload()
-        return {
-            "container_id": existing.id,
-            "container_name": existing.name,
-            "status": existing.status,
-            "image": image,
-            "recreated": False,
-            "reused_by_name": True,
-        }
-
     compose_file = find_lab_compose_file(work)
+    compose_ports: list[int] = []
+    if compose_file is not None:
+        try:
+            compose_ports = extract_compose_host_ports(
+                compose_file.read_text(encoding="utf-8")
+            )
+        except OSError:
+            compose_ports = []
+
+    updated_ports, port_mapping, port_changes = resolve_host_port_conflicts(
+        host_port=host_port,
+        jdwp_host_port=jdwp_host_port,
+        inspect_host_port=inspect_host_port,
+        debugpy_host_port=debugpy_host_port,
+        extra_ports=compose_ports,
+    )
+    host_port = updated_ports["host_port"]
+    jdwp_host_port = updated_ports["jdwp_host_port"]
+    inspect_host_port = updated_ports["inspect_host_port"]
+    debugpy_host_port = updated_ports["debugpy_host_port"]
+    ports_remapped = bool(port_mapping)
+    if ports_remapped:
+        # 已有容器的端口映射写死在创建参数里，必须重建才能换端口
+        force_recreate = True
+        logger.info(
+            "[lab_recreate] 端口冲突，自动更换：%s",
+            "; ".join(port_changes) or str(port_mapping),
+        )
+
+    # 1) 同名容器仍在：尝试启动；若启动后立刻退出则删掉重建
+    existing = _container_by_exact_name(name)
+    if existing is not None and not force_recreate:
+        try:
+            if existing.status != "running":
+                existing.start()
+            status = _wait_running(existing)
+            if status == "running":
+                return {
+                    "container_id": existing.id,
+                    "container_name": (existing.name or name).lstrip("/"),
+                    "status": status,
+                    "image": image,
+                    "recreated": False,
+                    "reused_by_name": True,
+                    "ports_remapped": False,
+                    "port_changes": [],
+                    "host_port": host_port,
+                    "jdwp_host_port": jdwp_host_port,
+                    "inspect_host_port": inspect_host_port,
+                    "debugpy_host_port": debugpy_host_port,
+                    "target_url": build_target_url(host_port),
+                }
+            logger.warning(
+                "[lab_recreate] 同名容器 %s 启动后状态=%s，将删除并重建",
+                name,
+                status,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # 常见：宿主机端口已被其它进程占用
+            if looks_like_port_conflict(str(exc)):
+                logger.warning(
+                    "[lab_recreate] 复用同名容器时端口冲突，将换端口重建: %s", exc
+                )
+                updated_ports, port_mapping, port_changes = resolve_host_port_conflicts(
+                    host_port=host_port,
+                    jdwp_host_port=jdwp_host_port,
+                    inspect_host_port=inspect_host_port,
+                    debugpy_host_port=debugpy_host_port,
+                    extra_ports=compose_ports,
+                    force_all=True,
+                )
+                host_port = updated_ports["host_port"]
+                jdwp_host_port = updated_ports["jdwp_host_port"]
+                inspect_host_port = updated_ports["inspect_host_port"]
+                debugpy_host_port = updated_ports["debugpy_host_port"]
+                ports_remapped = bool(port_mapping)
+            else:
+                logger.warning("[lab_recreate] 复用同名容器失败，将重建: %s", exc)
+        try:
+            existing.remove(force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise LabRecreateError(f"无法删除故障容器 {name}：{exc}") from exc
+    elif existing is not None and force_recreate:
+        try:
+            existing.remove(force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise LabRecreateError(f"无法删除旧容器 {name}：{exc}") from exc
+
     dockerfile = find_lab_dockerfile(work)
     lim_mem, lim_cpu = _load_limits(work)
     memory = memory_limit or lim_mem
     cpus = cpu_limit if cpu_limit is not None else lim_cpu
 
-    if compose_file is not None:
-        project = naming.get("compose_project") or name
-        _compose_up(compose_file=compose_file, project=project)
-    else:
-        img = (image or "").strip()
-        if not img and dockerfile is not None:
-            img = f"autopoc/{naming.get('slug') or f'v{vuln_id}'}:latest"
-        if not img:
-            raise LabRecreateError(
-                "容器已不存在，且 docker/ 下无 compose / 可用镜像名 / Dockerfile，"
-                "请重新运行 docker 阶段"
+    def _start_lab(*, mapping: dict[int, int]) -> Container:
+        if compose_file is not None:
+            _apply_compose_port_mapping(compose_file, mapping)
+            project = naming.get("compose_project") or name
+            _compose_up(compose_file=compose_file, project=project)
+        else:
+            img = (image or "").strip()
+            if not img and dockerfile is not None:
+                img = f"autopoc/{naming.get('slug') or f'v{vuln_id}'}:latest"
+            if not img:
+                raise LabRecreateError(
+                    "容器已不存在，且 docker/ 下无 compose / 可用镜像名 / Dockerfile，"
+                    "请重新运行 docker 阶段"
+                )
+            _ensure_image(img, dockerfile)
+            ports = _port_bindings(
+                host_port=host_port,
+                container_port=container_port,
+                jdwp_host=jdwp_host_port,
+                jdwp_container=jdwp_container_port,
+                inspect_host=inspect_host_port,
+                inspect_container=inspect_container_port,
+                debugpy_host=debugpy_host_port,
+                debugpy_container=debugpy_container_port,
             )
-        _ensure_image(img, dockerfile)
-        ports = _port_bindings(
-            host_port=host_port,
-            container_port=container_port,
-            jdwp_host=jdwp_host_port,
-            jdwp_container=jdwp_container_port,
-            inspect_host=inspect_host_port,
-            inspect_container=inspect_container_port,
-            debugpy_host=debugpy_host_port,
-            debugpy_container=debugpy_container_port,
-        )
-        if not ports:
-            raise LabRecreateError("缺少端口映射信息（host_port/container_port），无法重建")
-        _run_single(
-            image=img,
-            name=name,
+            if not ports:
+                raise LabRecreateError(
+                    "缺少端口映射信息（host_port/container_port），无法重建"
+                )
+            volumes = _runtime_bind_volumes(work)
+            _run_single(
+                image=img,
+                name=name,
+                identifier=identifier,
+                ports=ports,
+                memory=memory,
+                cpus=cpus,
+                environment=_jdwp_java_opts(img, jdwp_container_port),
+                volumes=volumes or None,
+            )
+        return _resolve_primary_container(
+            container_name=name,
             identifier=identifier,
-            ports=ports,
-            memory=memory,
-            cpus=cpus,
-            environment=_jdwp_java_opts(jdwp_container_port),
+            naming=naming,
         )
-        image = img
 
-    primary = _resolve_primary_container(
-        container_name=name,
-        identifier=identifier,
-        naming=naming,
-    )
+    try:
+        primary = _start_lab(mapping=port_mapping)
+    except LabRecreateError as exc:
+        if not looks_like_port_conflict(str(exc)):
+            raise
+        # 检测漏报或竞态：强制全部换端口再试一次
+        logger.warning("[lab_recreate] 启动遇端口冲突，强制换端口重试: %s", exc)
+        if compose_file is not None:
+            try:
+                compose_ports = extract_compose_host_ports(
+                    compose_file.read_text(encoding="utf-8")
+                )
+            except OSError:
+                pass
+        updated_ports, port_mapping, port_changes = resolve_host_port_conflicts(
+            host_port=host_port,
+            jdwp_host_port=jdwp_host_port,
+            inspect_host_port=inspect_host_port,
+            debugpy_host_port=debugpy_host_port,
+            extra_ports=compose_ports,
+            force_all=True,
+        )
+        host_port = updated_ports["host_port"]
+        jdwp_host_port = updated_ports["jdwp_host_port"]
+        inspect_host_port = updated_ports["inspect_host_port"]
+        debugpy_host_port = updated_ports["debugpy_host_port"]
+        ports_remapped = True
+        # 清掉可能半拉起的同名容器
+        leftover = _container_by_exact_name(name)
+        if leftover is not None:
+            try:
+                leftover.remove(force=True)
+            except Exception:  # noqa: BLE001
+                pass
+        primary = _start_lab(mapping=port_mapping)
+
+    # 单容器重建时记录最终 image tag
+    if compose_file is None:
+        img_used = (image or "").strip()
+        if not img_used and dockerfile is not None:
+            img_used = f"autopoc/{naming.get('slug') or f'v{vuln_id}'}:latest"
+        if img_used:
+            image = img_used
+
     if primary.status != "running":
         primary.start()
-        primary.reload()
+    status = _wait_running(primary)
+    if status != "running":
+        tail = _container_tail_logs(primary)
+        detail = f"重建后容器状态为 {status}"
+        if tail:
+            detail = f"{detail}：\n{tail[-1500:]}"
+        raise LabRecreateError(detail)
 
     # 从运行中的容器回填镜像 tag（若有）
     resolved_image = image
@@ -391,27 +619,41 @@ def recreate_and_start(
     except Exception:  # noqa: BLE001
         pass
 
+    target_url = build_target_url(host_port)
     result = {
         "container_id": primary.id,
         "container_name": (primary.name or name).lstrip("/"),
-        "status": primary.status,
+        "status": status,
         "image": resolved_image,
         "recreated": True,
         "reused_by_name": False,
-        "target_url": build_target_url(host_port),
+        "ports_remapped": ports_remapped,
+        "port_changes": port_changes,
+        "host_port": host_port,
+        "jdwp_host_port": jdwp_host_port,
+        "inspect_host_port": inspect_host_port,
+        "debugpy_host_port": debugpy_host_port,
+        "target_url": target_url,
     }
+    env_updates: dict[str, Any] = {
+        "container_id": result["container_id"],
+        "container_name": result["container_name"],
+        "status": result["status"],
+        "image": resolved_image,
+        "accepted": True,
+    }
+    if host_port is not None:
+        env_updates["host_port"] = host_port
+    if jdwp_host_port is not None:
+        env_updates["jdwp_host_port"] = jdwp_host_port
+    if inspect_host_port is not None:
+        env_updates["inspect_host_port"] = inspect_host_port
+    if debugpy_host_port is not None:
+        env_updates["debugpy_host_port"] = debugpy_host_port
+    if target_url:
+        env_updates["target_url"] = target_url
     try:
-        _persist_env_json(
-            work,
-            {
-                "container_id": result["container_id"],
-                "container_name": result["container_name"],
-                "status": result["status"],
-                "image": resolved_image,
-                "accepted": True,
-                **({"target_url": result["target_url"]} if result["target_url"] else {}),
-            },
-        )
+        _persist_env_json(work, env_updates)
     except OSError as exc:
         logger.warning("[lab_recreate] 写入 env.json 失败: %s", exc)
     return result

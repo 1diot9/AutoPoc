@@ -361,6 +361,14 @@ class AutoMixin:
                     env.container_name = result["container_name"]
                 if result.get("image"):
                     env.image = result["image"]
+                for field in (
+                    "host_port",
+                    "jdwp_host_port",
+                    "inspect_host_port",
+                    "debugpy_host_port",
+                ):
+                    if result.get(field) is not None:
+                        setattr(env, field, result[field])
                 target = result.get("target_url")
                 if target:
                     env.target_url = target
@@ -382,8 +390,11 @@ class AutoMixin:
             db.commit()
 
         how = "复用已停容器" if result.get("reused_by_name") else "按产物重建容器"
+        remap_note = ""
+        if result.get("ports_remapped") and result.get("port_changes"):
+            remap_note = f"；端口冲突已自动更换（{'; '.join(result['port_changes'])}）"
         self._auto_log(
-            f"{identifier} 靶场已构建过，{how}，跳过 docker 构建",
+            f"{identifier} 靶场已构建过，{how}，跳过 docker 构建{remap_note}",
             job_id=job_id,
             vuln_id=vuln_id,
         )
