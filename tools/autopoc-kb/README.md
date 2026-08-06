@@ -25,6 +25,8 @@ your-project/
 ```bash
 # 当前目录下有 ./kb 时可省略 --kb-dir
 ./autopoc-kb.sh -h
+./autopoc-kb.sh list-components
+./autopoc-kb.sh list-components -q spring
 ./autopoc-kb.sh search-vulns -c confluence
 ./autopoc-kb.sh get-vuln --id CVE-2024-21683
 ./autopoc-kb.sh get-artifact --id cve-2024-21683 --path report.md
@@ -50,6 +52,7 @@ python3 -m autopoc_kb search-vulns -c confluence
 
 | CLI | MCP |
 |-----|-----|
+| `list-components` | `list_components` |
 | `search-vulns` | `search_vulns` |
 | `get-vuln` | `get_vuln` |
 | `get-artifact` | `get_artifact` |

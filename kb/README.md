@@ -36,6 +36,8 @@ kb/
 
 ```bash
 # 默认读 ./kb；仓库根目录下可直接：
+./scripts/autopoc-kb.sh list-components
+./scripts/autopoc-kb.sh list-components -q spring
 ./scripts/autopoc-kb.sh search-vulns --component confluence
 # 其他路径：./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb …
 # 或：export AUTOPOC_KB_DIR=/path/to/kb

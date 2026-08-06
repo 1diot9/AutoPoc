@@ -265,6 +265,8 @@ your-machine/
 ```bash
 # Linux / macOS（仓库内；默认读 ./kb）
 ./scripts/autopoc-kb.sh -h
+./scripts/autopoc-kb.sh list-components
+./scripts/autopoc-kb.sh list-components -q spring
 ./scripts/autopoc-kb.sh search-vulns --component confluence --severity critical,high
 ./scripts/autopoc-kb.sh get-vuln --id CVE-2024-21683
 ./scripts/autopoc-kb.sh get-artifact --id cve-2024-21683 --path report.md
@@ -292,6 +294,7 @@ PoC 参数写在 `--` 之后（与 MCP 的 flag 对象相同语义），或用 `
 
 | CLI 子命令 | MCP 工具 | 说明 |
 |------------|----------|------|
+| `list-components` | `list_components` | 列出 / 模糊搜组件标签（不知组件名时先用） |
 | `search-vulns` | `search_vulns` | 检索；严重度默认 `critical` |
 | `get-vuln` | `get_vuln` | 元数据 + report/poc 相对路径清单 |
 | `get-artifact` | `get_artifact` | 读产物文本；`--raw` 只输出 content |

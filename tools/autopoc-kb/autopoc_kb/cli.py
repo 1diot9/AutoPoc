@@ -2,6 +2,8 @@
 
 用法：
 
+  ./autopoc-kb.sh list-components                 # 列出全部组件
+  ./autopoc-kb.sh list-components -q spring       # 模糊搜组件
   ./autopoc-kb.sh search-vulns --component confluence   # 默认 --kb-dir ./kb
   ./autopoc-kb.sh --kb-dir /path/to/kb get-vuln --id CVE-2024-21683
   export AUTOPOC_KB_DIR=/path/to/kb
@@ -116,6 +118,14 @@ def _wait_nuclei(job_id: str, *, poll_interval: float) -> dict[str, Any]:
         if status not in ("pending", "running"):
             return result
         time.sleep(max(0.1, poll_interval))
+
+
+def cmd_list_components(ns: argparse.Namespace) -> int:
+    try:
+        _emit(store.list_components(q=ns.q, limit=ns.limit))
+        return 0
+    except VulnKbError as exc:
+        return _err(exc)
 
 
 def cmd_search_vulns(ns: argparse.Namespace) -> int:
@@ -267,6 +277,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="漏洞库 CLI：检索 → Nuclei / PoC（默认 kb: ./kb；仅授权目标）",
         epilog=(
             "示例:\n"
+            "  autopoc-kb list-components\n"
+            "  autopoc-kb list-components -q spring\n"
             "  autopoc-kb search-vulns -c confluence\n"
             "  autopoc-kb get-vuln --id CVE-2024-21683\n"
             "  autopoc-kb run-poc --id CVE-xxx -- --url http://127.0.0.1:8080\n"
@@ -285,6 +297,17 @@ def build_parser() -> argparse.ArgumentParser:
         return sub.add_parser(name, **kwargs)
 
     id_help = "漏洞 id / identifier / slug"
+
+    sp = _add("list-components", help="列出 / 模糊搜组件")
+    sp.add_argument("-q", "--q", default=None, help="组件名模糊关键词（省略则列出全部）")
+    sp.add_argument(
+        "-n",
+        "--limit",
+        type=int,
+        default=0,
+        help="返回条数上限；0 表示不截断（默认）",
+    )
+    sp.set_defaults(func=cmd_list_components)
 
     sp = _add("search-vulns", help="检索漏洞")
     sp.add_argument("-q", "--q", default=None, help="关键词")

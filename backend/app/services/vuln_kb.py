@@ -288,6 +288,63 @@ def _parse_severities(severity: str | None) -> list[str]:
     return [p for p in parts if p] or list(DEFAULT_SEARCH_SEVERITIES)
 
 
+def list_components(
+    *,
+    q: str | None = None,
+    limit: int = 0,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """列出 completed 知识库中的不重复组件（可模糊过滤）。
+
+    排除 review_forced_pass；limit<=0 表示不截断。
+    """
+    own_session = db is None
+    if own_session:
+        db = SessionLocal()
+    assert db is not None
+    try:
+        query = (
+            db.query(Vulnerability.component)
+            .filter(Vulnerability.status == "completed")
+            .filter(Vulnerability.review_forced_pass.is_(False))
+            .filter(Vulnerability.component.isnot(None))
+            .filter(Vulnerability.component != "")
+        )
+        if q and q.strip():
+            query = query.filter(Vulnerability.component.ilike(f"%{q.strip()}%"))
+        rows = query.all()
+        counts: dict[str, int] = {}
+        canonical: dict[str, str] = {}
+        for (raw,) in rows:
+            comp = str(raw or "").strip()
+            if not comp:
+                continue
+            key = comp.casefold()
+            if key not in canonical:
+                canonical[key] = comp
+            counts[key] = counts.get(key, 0) + 1
+
+        items = [
+            {"component": canonical[k], "count": counts[k]}
+            for k in sorted(canonical.keys())
+        ]
+        total = len(items)
+        cap = int(limit or 0)
+        if cap > 0:
+            items = items[:cap]
+        return {
+            "count": len(items),
+            "total": total,
+            "limit": cap if cap > 0 else None,
+            "q": (q or "").strip() or None,
+            "status_filter": "completed",
+            "items": items,
+        }
+    finally:
+        if own_session:
+            db.close()
+
+
 def search_vulns(
     *,
     q: str | None = None,

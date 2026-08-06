@@ -205,14 +205,20 @@ class PocMixin:
             component_label = vuln.component or (
                 vuln.job.component if vuln.job else None
             )
-            had_prior_fail = False
+            should_write_memory = False
+            memory_write_reason: str | None = None
             with SessionLocal() as mdb:
                 limits_row = mdb.query(AppSettings).first()
                 mem_on = True if limits_row is None else bool(
                     getattr(limits_row, "poc_memory_enabled", True)
                 )
-                had_prior_fail = poc_memory.had_prior_poc_failure(
-                    work, vuln_id=vuln.id, db=mdb
+                should_write_memory, memory_write_reason = (
+                    poc_memory.should_write_poc_memory(
+                        work,
+                        vuln_id=vuln.id,
+                        db=mdb,
+                        include_run_id=run_id,
+                    )
                 )
             if mem_on:
                 memory_link = poc_memory.link_component_memory(work, component_label)
@@ -241,15 +247,26 @@ class PocMixin:
                     source="pipeline",
                     level="INFO",
                 )
-                if had_prior_fail:
+                if should_write_memory:
                     memory_write_ctx = poc_memory.format_memory_write_instruction(
                         component_label
                     )
+                    if memory_write_reason == "wall_time":
+                        reason_msg = (
+                            f"累计 PoC 墙钟已达 "
+                            f"{poc_memory.POC_MEMORY_MIN_WALL_SECONDS}s"
+                            "（含中断/停止/接续各段）：成功收尾时将要求生成组件复现记忆候选，"
+                            "仅 Reviewer 正常通过后发布"
+                        )
+                    else:
+                        reason_msg = (
+                            "检测到曾失败记录：成功收尾时将要求生成组件复现记忆候选，"
+                            "仅 Reviewer 正常通过后发布"
+                        )
                     live_log.append_vuln(
                         vuln.job_id,
                         vuln.id,
-                        "检测到曾失败记录：成功收尾时将要求生成组件复现记忆候选，"
-                        "仅 Reviewer 正常通过后发布",
+                        reason_msg,
                         source="pipeline",
                         level="INFO",
                     )
@@ -334,7 +351,15 @@ class PocMixin:
                 load_prompt(conclude_name)
                 + f"\n\nReport path hint: `{report}`; nuclei dir: `{nuclei}`.\n"
             )
-            if memory_write_ctx:
+            # conclude 可能在墙钟跨过阈值后强制触发；写指令预挂到 conclude，
+            # 真正采纳仍由 prepare 侧按 should_write 门禁。
+            if mem_on and component_label:
+                conclude_write = poc_memory.format_memory_write_instruction(
+                    component_label
+                )
+                if conclude_write:
+                    conclude_prompt += conclude_write
+            elif memory_write_ctx:
                 conclude_prompt += memory_write_ctx
 
             def persist_session(sid: str) -> None:
@@ -351,6 +376,21 @@ class PocMixin:
                     return False
                 meta = load_poc_result_meta(work)
                 if poc_is_completed(work, report, nuclei, exp, meta):
+                    # 产物已齐但尚未写候选，且累计墙钟/曾失败已达门槛 → 强制 conclude 补写 Memory
+                    if (
+                        mem_on
+                        and component_label
+                        and not (work / poc_memory.CANDIDATE_FILE_NAME).is_file()
+                    ):
+                        with SessionLocal() as cdb:
+                            write_now, _ = poc_memory.should_write_poc_memory(
+                                work,
+                                vuln_id=vuln.id,
+                                db=cdb,
+                                include_run_id=run_id,
+                            )
+                        if write_now:
+                            return True
                     return False
                 # 未达 completed 条件时尽量收尾补齐产物
                 return bool(r.session_id)
@@ -496,13 +536,21 @@ class PocMixin:
                     artifact.notes = (
                         f"{artifact.notes}\n{extra}" if artifact.notes else extra
                     )
-                # 仅「曾失败 → 最终成功」时检查本轮 Memory 候选；发布必须等待 Reviewer 正常通过。
+                # 「曾失败 / 累计墙钟达标 → 最终成功」时检查本轮 Memory 候选；
+                # 发布必须等待 Reviewer 正常通过。
+                with SessionLocal() as pdb:
+                    write_now, _ = poc_memory.should_write_poc_memory(
+                        work,
+                        vuln_id=vuln.id,
+                        db=pdb,
+                        include_run_id=run_id,
+                    )
                 self._prepare_poc_memory_candidate(
                     work,
                     vuln=vuln,
                     success=True,
                     phase_run_id=run_id,
-                    had_prior_failure=had_prior_fail,
+                    should_write=write_now,
                 )
                 self._finish_phase_run(
                     db,
@@ -559,10 +607,10 @@ class PocMixin:
         vuln: Vulnerability,
         success: bool,
         phase_run_id: int,
-        had_prior_failure: bool = False,
+        should_write: bool = False,
     ) -> None:
         """仅检查本轮候选；共享 Memory 由 Reviewer pass 后的 completed 分支发布。"""
-        if not success or not had_prior_failure:
+        if not success or not should_write:
             return
         with SessionLocal() as db:
             row = db.query(AppSettings).first()
@@ -591,7 +639,7 @@ class PocMixin:
             live_log.append_vuln(
                 vuln.job_id,
                 vuln.id,
-                "曾失败后成功，但未产生组件复现记忆候选",
+                "已达 Memory 写入条件，但未产生组件复现记忆候选",
                 source="pipeline",
                 level="DEBUG",
             )

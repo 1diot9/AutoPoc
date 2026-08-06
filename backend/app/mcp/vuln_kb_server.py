@@ -41,6 +41,7 @@ look up related vulns, filter with nuclei templates, then read reports/PoCs to a
 a deliverable for the real environment. Do not invent fingerprints here.
 
 Workflow:
+0. list_components — when the exact component label is unknown; optional q for fuzzy match
 1. search_vulns — candidates by component / q (status fixed to completed; severity defaults to critical)
 2. run_nuclei(vuln_ids, target) — starts background scan, returns job_id immediately
 3. get_nuclei_result(job_id) — poll; while running returns only status=running; results only after done/failed (vuln identity + hit, no raw dump)
@@ -73,6 +74,28 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
         streamable_http_path="/mcp",
         stateless_http=True,
     )
+
+    @mcp.tool()
+    def list_components(
+        q: Annotated[
+            str | None,
+            Field(
+                description="组件名模糊关键词（子串，不区分大小写）；省略则列出全部",
+            ),
+        ] = None,
+        limit: Annotated[
+            int,
+            Field(
+                description="返回条数上限；0 表示不截断（默认）",
+                ge=0,
+            ),
+        ] = 0,
+    ) -> str:
+        """列出 completed 知识库中的不重复组件及条数；不知组件标签时先调用本工具。"""
+        try:
+            return _json(vuln_kb.list_components(q=q, limit=limit))
+        except VulnKbError as exc:
+            return _err(exc)
 
     @mcp.tool()
     def search_vulns(

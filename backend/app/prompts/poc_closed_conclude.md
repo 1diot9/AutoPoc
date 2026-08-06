@@ -10,7 +10,7 @@ This is the **conclude** phase. It **overrides** keep-working instructions. **St
 5. Completed bar still requires core suite + `reproduction_result=success` + `nuclei_result=hit`. If not met, leave honest failure values and optionally `failure_reason.md`.
 
 ## Cross-vuln poc memory (conditional)
-If the prompt includes a **PoC memory write** section (prior failure → recovery), create only
+If the prompt includes a **PoC memory write** section (prior failure / long wall-clock → recovery), create only
 `memory_candidate.json` in this working directory. **Do not modify `_memory/`**: it contains
 published cross-vulnerability entries and the pipeline publishes a candidate only after a normal
 Reviewer pass.
@@ -20,4 +20,4 @@ Reviewer pass.
 - Do not include a CVE ID, exploit/payload chain, command, endpoint, target address, wait timing,
   or a completion claim; those belong in this vulnerability’s artifacts.
 
-If there is no memory-write section, do **not** create memory docs (first-try clean success is not persisted).
+If there is no memory-write section, do **not** create memory docs (first-try clean short success is not persisted).

@@ -557,7 +557,7 @@ export default function SettingsPage() {
                 <span>
                   <span className="text-sm font-medium">启用 PoC Memory</span>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    按组件目录存复现要点；开跑只注入文档名；曾失败/接续后成功时才写入
+                    按组件目录存复现要点；开跑只注入文档名；曾失败/接续后成功，或累计 PoC 墙钟 ≥30 分钟（含中断与接续各段）时才写入
                     （data/memory/poc/&#123;component&#125;/）
                   </p>
                 </span>

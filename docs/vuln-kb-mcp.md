@@ -42,6 +42,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 ## 推荐工作流
 
 ```
+0. list_components       →（可选）不知组件标签时先列出 / 模糊搜
 1. search_vulns          → 候选 vuln_id
 2. run_nuclei            → 立刻拿到 job_id
 3. get_nuclei_result     → 轮询至 status=done，看 results[].hit
@@ -69,6 +70,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 | 工具 | 同步/异步 | 用途 |
 |------|-----------|------|
+| [`list_components`](#0-list_components) | 同步 | 列出 / 模糊搜组件标签 |
 | [`search_vulns`](#1-search_vulns) | 同步 | 检索 completed 条目 |
 | [`run_nuclei`](#2-run_nuclei) | 异步启动 | 后台 Nuclei 扫描 |
 | [`get_nuclei_result`](#3-get_nuclei_result) | 同步查询 | 轮询；运行中仅 status，完成后返回命中 |
@@ -77,6 +79,54 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 | [`get_poc_result`](#6-get_poc_result) | 同步查询 | 轮询 PoC 结果 |
 | [`get_vuln`](#7-get_vuln) | 同步 | 元数据 + 相对路径文件清单 |
 | [`get_artifact`](#8-get_artifact) | 同步 | 按 path 读产物文本（可分页） |
+
+---
+
+## 0. `list_components`
+
+列出 completed 知识库中的**不重复组件标签**及条目数。不知 `search_vulns` 该传什么 `component` 时先用本工具。
+
+### 参数
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `q` | string \| null | `null` | 组件名模糊关键词（子串，不区分大小写）；省略则列出全部 |
+| `limit` | int | `0` | 返回条数上限；`0` 表示不截断 |
+
+### 示例输入
+
+列出全部：
+
+```json
+{}
+```
+
+模糊搜：
+
+```json
+{
+  "q": "spring",
+  "limit": 20
+}
+```
+
+### 示例输出
+
+```json
+{
+  "count": 2,
+  "total": 2,
+  "limit": null,
+  "q": "spring",
+  "status_filter": "completed",
+  "items": [
+    {"component": "spring-cloud-gateway", "count": 3},
+    {"component": "spring-framework", "count": 8}
+  ]
+}
+```
+
+`items[].component` 可直接作为 `search_vulns(component=…)` 的参数。
 
 ---
 
@@ -662,6 +712,10 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 ## 端到端示例（伪代码）
 
 ```text
+# 0. （可选）不知组件标签时先模糊搜
+list_components(q="confluence")
+# → items[].component = "confluence"
+
 # 1. 按组件检索
 search_vulns(component="confluence", severity="critical,high", limit=10)
 # → items[].id = [365, 363, ...]
@@ -701,6 +755,7 @@ get_artifact(vuln_id=365, path="cve_2024_21683.py")
 |----|-----------|
 | 检索状态 | 固定 `completed` |
 | 默认严重度 | `critical` |
+| `list_components` limit | 默认 `0`（不截断） |
 | `search_vulns` limit | 默认 10，最大 50 |
 | Nuclei 单次规则上限 | 10（vuln 条数与模板展开总数） |
 | Nuclei 默认超时 | 300s（整批） |

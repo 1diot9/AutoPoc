@@ -2,6 +2,9 @@
 
 Worker 仅在本轮目录写候选，Reviewer 正常通过后由 pipeline 发布不可变的
 版本化条目；读取时按组件、运行时、漏洞类型和验证版本筛选。
+
+写入门禁：本漏洞曾失败，或 PoC 累计墙钟达到 ``POC_MEMORY_MIN_WALL_SECONDS``
+（各次 attempt 墙钟求和，含 interrupted / cancelled；进行中 attempt 可按当前时刻计入）。
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ MEMORY_SCHEMA = 1
 CANDIDATE_FILE_NAME = "memory_candidate.json"
 CANDIDATE_RECORD_NAME = ".memory_candidate_ready.json"
 MAX_CATALOG_ENTRIES = 3
+# 累计 PoC 墙钟（含 interrupted / cancelled / failed / succeeded 各次 attempt）达到该阈值也触发写候选。
+POC_MEMORY_MIN_WALL_SECONDS = 1800
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
 _FORBIDDEN_BODY_RE = re.compile(
     r"(?i)cve-\d{4}-\d+|__lookupgetter__|constructor\.constructor|"
@@ -230,10 +235,12 @@ def format_memory_write_instruction(component: str | None) -> str:
     """要求 Worker 写候选，不允许改共享的已发布 Memory。"""
     if not component_slug(component):
         return ""
+    minutes = max(1, int(POC_MEMORY_MIN_WALL_SECONDS // 60))
     lines = [
         "\n\n## PoC memory write (candidate only)",
-        "This vuln’s poc work previously failed (or required resume/retry) and is now "
-        "(or about to be) successful.",
+        "This vuln’s poc work previously failed, required resume/retry, and/or has accumulated "
+        f"substantial wall-clock effort (≥{minutes} minutes across attempts, including interrupted "
+        "or stopped runs) and is now (or about to be) successful.",
         f"Do NOT modify `{MEMORY_LINK_NAME}/` or any shared memory entry. Instead, write "
         f"`{CANDIDATE_FILE_NAME}` in the current working directory. The pipeline publishes it "
         "only after a normal Reviewer pass.",
@@ -257,7 +264,7 @@ def had_prior_poc_failure(
     vuln_id: int,
     db: Session | None = None,
 ) -> bool:
-    """本漏洞是否确有失败记录；用户取消/中断不触发共享记忆候选。"""
+    """本漏洞是否确有失败记录；用户取消/中断本身不算 failed，但会计入墙钟。"""
     fr = paths.failure_reason_path(work)
     if fr.is_file() and fr.stat().st_size > 0:
         return True
@@ -273,6 +280,94 @@ def had_prior_poc_failure(
         .count()
     )
     return n > 0
+
+
+def _aware(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def poc_wall_seconds_from_runs(
+    runs: list[Any],
+    *,
+    now: datetime | None = None,
+    include_run_id: int | None = None,
+) -> float:
+    """累计 PoC 墙钟秒数。
+
+    计入所有已结束 attempt（succeeded / failed / interrupted / cancelled 等）；
+    若指定 ``include_run_id`` 且该行尚无 ``finished_at``，则用 ``now - started_at`` 计入进行中耗时。
+    中途停止再接续时，各段墙钟相加，不会只看最后一次。
+    """
+    clock = _aware(now) if now is not None else datetime.now(timezone.utc)
+    total = 0.0
+    for run in runs:
+        started = getattr(run, "started_at", None)
+        finished = getattr(run, "finished_at", None)
+        run_id = getattr(run, "id", None)
+        if started is None:
+            continue
+        started = _aware(started)
+        if finished is not None:
+            delta = (_aware(finished) - started).total_seconds()
+        elif include_run_id is not None and run_id == include_run_id:
+            delta = (clock - started).total_seconds()
+        else:
+            continue
+        if delta > 0:
+            total += float(delta)
+    return total
+
+
+def poc_wall_seconds(
+    db: Session,
+    vuln_id: int,
+    *,
+    now: datetime | None = None,
+    include_run_id: int | None = None,
+) -> float:
+    rows = (
+        db.query(PhaseRun)
+        .filter(
+            PhaseRun.vulnerability_id == vuln_id,
+            PhaseRun.phase == "poc",
+        )
+        .all()
+    )
+    return poc_wall_seconds_from_runs(
+        rows, now=now, include_run_id=include_run_id
+    )
+
+
+def should_write_poc_memory(
+    work: Path,
+    *,
+    vuln_id: int,
+    db: Session | None = None,
+    now: datetime | None = None,
+    include_run_id: int | None = None,
+    min_wall_seconds: int | None = None,
+) -> tuple[bool, str | None]:
+    """是否应要求/采纳 Memory 候选。
+
+    返回 ``(should_write, reason)``；reason 为 ``prior_failure`` / ``wall_time`` / None。
+    """
+    if had_prior_poc_failure(work, vuln_id=vuln_id, db=db):
+        return True, "prior_failure"
+    if db is None:
+        return False, None
+    threshold = (
+        POC_MEMORY_MIN_WALL_SECONDS
+        if min_wall_seconds is None
+        else max(0, int(min_wall_seconds))
+    )
+    wall = poc_wall_seconds(
+        db, vuln_id, now=now, include_run_id=include_run_id
+    )
+    if wall >= threshold:
+        return True, "wall_time"
+    return False, None
 
 
 def _string_list(candidate: dict[str, Any], key: str) -> list[str] | None:
@@ -349,7 +444,11 @@ def publish_candidate_after_review(
     entries = _entries_dir(component)
     if not slug or entries is None:
         return None
-    record = _load_json(work / CANDIDATE_RECORD_NAME)
+    record_path = work / CANDIDATE_RECORD_NAME
+    if not record_path.is_file():
+        # 本轮未要求写候选（首次短时成功等）——静默跳过，避免误报「缺少 schema」
+        return None
+    record = _load_json(record_path)
     candidate, error = validate_candidate(
         record.get("candidate") if isinstance(record, dict) else None
     )

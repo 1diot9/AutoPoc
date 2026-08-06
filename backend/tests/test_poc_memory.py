@@ -3,7 +3,9 @@
 import io
 import json
 import tarfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.api import migration
 from app.services import paths, poc_memory
@@ -154,3 +156,119 @@ def test_migration_export_includes_memory(tmp_path: Path, monkeypatch) -> None:
     archive = migration._build_tar_bytes()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         assert "memory/poc/v2/entry.json" in tar.getnames()
+
+
+def test_publish_without_ready_record_is_silent(tmp_path: Path, monkeypatch) -> None:
+    _set_memory_root(monkeypatch, tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    assert (
+        poc_memory.publish_candidate_after_review(
+            work,
+            component="vm2",
+            identifier="CVE-2026-00001",
+            vulnerability_id=1,
+            phase_run_id=10,
+            runtime="nodejs",
+            vuln_type="rce",
+        )
+        is None
+    )
+
+
+def test_poc_wall_seconds_sums_interrupted_and_running() -> None:
+    now = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
+    runs = [
+        SimpleNamespace(
+            id=1,
+            started_at=now - timedelta(seconds=1000),
+            finished_at=now - timedelta(seconds=500),
+            status="interrupted",
+        ),
+        SimpleNamespace(
+            id=2,
+            started_at=now - timedelta(seconds=400),
+            finished_at=None,
+            status="running",
+        ),
+        SimpleNamespace(
+            id=3,
+            started_at=now - timedelta(seconds=50),
+            finished_at=None,
+            status="running",
+        ),
+    ]
+    # 仅计入已结束 + 指定进行中 run_id=2（400s），忽略另一条 running
+    wall = poc_memory.poc_wall_seconds_from_runs(
+        runs, now=now, include_run_id=2
+    )
+    assert wall == 900.0
+
+
+def test_should_write_poc_memory_by_wall_time(tmp_path: Path, monkeypatch) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    now = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
+    runs = [
+        SimpleNamespace(
+            id=1,
+            started_at=now - timedelta(seconds=1200),
+            finished_at=now - timedelta(seconds=200),
+            status="interrupted",
+        ),
+        SimpleNamespace(
+            id=2,
+            started_at=now - timedelta(seconds=900),
+            finished_at=None,
+            status="running",
+        ),
+    ]
+
+    class _Query:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return runs
+
+        def count(self):
+            return 0
+
+    class _Db:
+        def query(self, *args, **kwargs):
+            return _Query()
+
+    write, reason = poc_memory.should_write_poc_memory(
+        work,
+        vuln_id=427,
+        db=_Db(),
+        now=now,
+        include_run_id=2,
+        min_wall_seconds=1800,
+    )
+    assert write is True
+    assert reason == "wall_time"
+
+    write_short, reason_short = poc_memory.should_write_poc_memory(
+        work,
+        vuln_id=427,
+        db=_Db(),
+        now=now,
+        include_run_id=2,
+        min_wall_seconds=5000,
+    )
+    assert write_short is False
+    assert reason_short is None
+
+
+def test_should_write_poc_memory_by_failure_reason(tmp_path: Path, monkeypatch) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    fr = work / "failure_reason.md"
+    fr.write_text("prior fail", encoding="utf-8")
+    monkeypatch.setattr(paths, "failure_reason_path", lambda _work: fr)
+    write, reason = poc_memory.should_write_poc_memory(
+        work, vuln_id=1, db=None
+    )
+    assert write is True
+    assert reason == "prior_failure"

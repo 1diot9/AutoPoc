@@ -369,6 +369,46 @@ def _resolve_file_across_kinds(
     return hits[0]
 
 
+def list_components(
+    *,
+    q: str | None = None,
+    limit: int = 0,
+) -> dict[str, Any]:
+    """列出知识库中的不重复组件（可模糊过滤）。limit<=0 表示不截断。"""
+    _, entries, _ = _require_bound()
+    term = (q or "").strip().casefold()
+    counts: dict[str, int] = {}
+    canonical: dict[str, str] = {}
+    for ent in entries:
+        comp = (ent.component or "").strip()
+        if not comp:
+            continue
+        key = comp.casefold()
+        if term and term not in key:
+            continue
+        if key not in canonical:
+            canonical[key] = comp
+        counts[key] = counts.get(key, 0) + 1
+
+    items = [
+        {"component": canonical[k], "count": counts[k]}
+        for k in sorted(canonical.keys())
+    ]
+    total = len(items)
+    cap = int(limit or 0)
+    if cap > 0:
+        items = items[:cap]
+    return {
+        "count": len(items),
+        "total": total,
+        "limit": cap if cap > 0 else None,
+        "q": (q or "").strip() or None,
+        "source": "kb-dir",
+        "kb_dir": str(bound_root()),
+        "items": items,
+    }
+
+
 def search_vulns(
     *,
     q: str | None = None,
