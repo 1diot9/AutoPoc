@@ -50,10 +50,12 @@ class CodexResult:
     observer_message: str = ""
     tokens_input: int = 0
     tokens_output: int = 0
+    tokens_cached: int = 0  # ⊆ tokens_input（Codex cached_input_tokens）
     tokens_total: int = 0
     # Observer 相关：独立 LLM 审查 + 打断后的 Codex resume 轮次
     tokens_observer_input: int = 0
     tokens_observer_output: int = 0
+    tokens_observer_cached: int = 0
     tokens_observer_total: int = 0
 
     @property
@@ -144,6 +146,90 @@ def _interruptible_sleep(
             time.sleep(wait)
 
 
+def _codex_home() -> Path:
+    raw = (os.environ.get("CODEX_HOME") or "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".codex"
+
+
+def _find_codex_rollout(session_id: str) -> Path | None:
+    """定位 ~/.codex/sessions/**/rollout-*-{session_id}.jsonl。"""
+    sid = (session_id or "").strip()
+    if not sid:
+        return None
+    home = _codex_home()
+    needle = f"rollout-*-{sid}.jsonl"
+    for root_name in ("sessions", "archived_sessions"):
+        root = home / root_name
+        if not root.is_dir():
+            continue
+        try:
+            matches = sorted(root.rglob(needle))
+        except OSError:
+            continue
+        if matches:
+            return matches[-1]
+    return None
+
+
+def _read_rollout_total_usage(session_id: str) -> tuple[int, int, int] | None:
+    """从 session rollout 读取最新 total_token_usage（input, output, cached）。
+
+    Codex 在 turn 进行中就会写 event_msg/token_count；timeout 杀进程时
+    --json 流往往没有 turn.completed，但 rollout 里通常已有用量。
+    """
+    path = _find_codex_rollout(session_id)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if not data:
+        return None
+    # 大文件从尾部倒着扫最近的 token_count
+    chunk = data[-min(len(data), 512_000) :]
+    text = chunk.decode("utf-8", errors="replace")
+    for line in reversed(text.splitlines()):
+        line_s = line.strip()
+        if not line_s or "token_count" not in line_s or "total_token_usage" not in line_s:
+            continue
+        try:
+            obj = json.loads(line_s)
+        except json.JSONDecodeError:
+            continue
+        payload = obj.get("payload") if isinstance(obj, dict) else None
+        if not isinstance(payload, dict) or payload.get("type") != "token_count":
+            continue
+        info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+        total = info.get("total_token_usage") if isinstance(info, dict) else None
+        if not isinstance(total, dict):
+            continue
+        try:
+            tin = int(total.get("input_tokens") or 0)
+            tout = int(total.get("output_tokens") or 0)
+            cached = int(total.get("cached_input_tokens") or 0)
+        except (TypeError, ValueError):
+            continue
+        if tin or tout:
+            return tin, tout, cached
+    return None
+
+
+def _usage_delta(
+    final: tuple[int, int, int] | None,
+    baseline: tuple[int, int, int] | None,
+) -> tuple[int, int, int] | None:
+    if final is None:
+        return None
+    b_in, b_out, b_cached = baseline or (0, 0, 0)
+    tin = max(0, final[0] - b_in)
+    tout = max(0, final[1] - b_out)
+    cached = max(0, final[2] - b_cached)
+    if not (tin or tout):
+        return None
+    return tin, tout, cached
+
+
 @dataclass
 class _StreamState:
     stdout_chunks: list[str] = field(default_factory=list)
@@ -160,6 +246,7 @@ class _StreamState:
     proc_exited: bool = False
     tokens_input: int = 0
     tokens_output: int = 0
+    tokens_cached: int = 0
 
 def extract_session(
     stderr: str,
@@ -404,6 +491,7 @@ def _pump_jsonl(
             if ev.get("kind") == "tokens":
                 state.tokens_input += int(ev.get("input") or 0)
                 state.tokens_output += int(ev.get("output") or 0)
+                state.tokens_cached += int(ev.get("cached") or 0)
             if not on_event:
                 continue
             dedupe_key = f"{ev.get('kind')}:{ev.get('seq', '')}:{ev.get('phase', '')}"
@@ -506,30 +594,39 @@ class CodexRunner:
         merged_stderr: list[str] = []
         acc_tokens_in = 0
         acc_tokens_out = 0
+        acc_tokens_cached = 0
         acc_obs_in = 0
         acc_obs_out = 0
+        acc_obs_cached = 0
         result = CodexResult(returncode=1, stdout="", stderr="", session_id=session_id)
 
         def _accumulate_tokens(r: CodexResult, *, observer_round: bool = False) -> None:
-            nonlocal acc_tokens_in, acc_tokens_out, acc_obs_in, acc_obs_out
+            nonlocal acc_tokens_in, acc_tokens_out, acc_tokens_cached
+            nonlocal acc_obs_in, acc_obs_out, acc_obs_cached
             tin = int(r.tokens_input or 0)
             tout = int(r.tokens_output or 0)
+            tcached = int(r.tokens_cached or 0)
             acc_tokens_in += tin
             acc_tokens_out += tout
+            acc_tokens_cached += tcached
             # Codex resume after Observer interrupt counts toward Observer cost
             if observer_round:
                 acc_obs_in += tin
                 acc_obs_out += tout
+                acc_obs_cached += tcached
             # Independent Observer LLM usage attached by _execute
             acc_obs_in += int(r.tokens_observer_input or 0)
             acc_obs_out += int(r.tokens_observer_output or 0)
+            acc_obs_cached += int(r.tokens_observer_cached or 0)
 
         def _stamp_tokens(r: CodexResult) -> CodexResult:
             r.tokens_input = acc_tokens_in
             r.tokens_output = acc_tokens_out
+            r.tokens_cached = acc_tokens_cached
             r.tokens_total = acc_tokens_in + acc_tokens_out
             r.tokens_observer_input = acc_obs_in
             r.tokens_observer_output = acc_obs_out
+            r.tokens_observer_cached = acc_obs_cached
             r.tokens_observer_total = acc_obs_in + acc_obs_out
             return r
 
@@ -684,15 +781,13 @@ class CodexRunner:
                             ),
                         }
                     )
-            conclude_remaining = max(
-                60,
-                min(
-                    conclude_timeout or settings.codex_timeout_conclude,
-                    int(overall_deadline - time.time()),
-                ),
+            # conclude 用独立预算（默认 600s），不与首轮 overall_deadline 抢时间。
+            # 否则首轮耗尽后 min(conclude, 剩余墙钟) 会落到 floor=60s。
+            conclude_budget = max(
+                60, int(conclude_timeout or settings.codex_timeout_conclude)
             )
-            if time.time() >= overall_deadline:
-                return _stamp_tokens(result)
+            conclude_deadline = time.time() + conclude_budget
+            conclude_remaining = conclude_budget
             conclude_rl = 0
             while True:
                 conclude = self._execute(
@@ -732,19 +827,16 @@ class CodexRunner:
                     slept = _interruptible_sleep(
                         _RATE_LIMIT_SLEEP_SEC, cancel_event
                     )
-                    overall_deadline += max(0.0, slept)
+                    # 休眠不计入 conclude 工作预算
+                    conclude_deadline += max(0.0, slept)
                     if cancel_event is not None and cancel_event.is_set():
                         result.cancelled = True
                         result.returncode = 130
                         return _stamp_tokens(result)
                     conclude_remaining = max(
-                        60,
-                        min(
-                            conclude_timeout or settings.codex_timeout_conclude,
-                            int(overall_deadline - time.time()),
-                        ),
+                        60, int(conclude_deadline - time.time())
                     )
-                    if time.time() >= overall_deadline:
+                    if time.time() >= conclude_deadline:
                         break
                     continue
                 break
@@ -801,6 +893,10 @@ class CodexRunner:
         cmd = _build_cmd(prompt, cwd, session_id, output_file=out_file)
         env = os.environ.copy()
         started = time.time()
+        # resume 时 rollout 已有历史用量；本轮只用 delta，避免与上一轮叠加重复
+        usage_baseline = (
+            _read_rollout_total_usage(session_id) if session_id else None
+        )
         state = _StreamState()
         watchdog: CommentaryLoopWatchdog | None = None
         if settings.codex_loop_watchdog:
@@ -964,6 +1060,31 @@ class CodexRunner:
         if timed_out and proc.returncode in (137, -9):
             rc = 124
 
+        tokens_input = int(state.tokens_input or 0)
+        tokens_output = int(state.tokens_output or 0)
+        tokens_cached = int(state.tokens_cached or 0)
+        # 优先用 session rollout 的 total_token_usage delta：
+        # 1) timeout/kill 时 --json 常无 turn.completed，stream 为 0；
+        # 2) resume/conclude 的 turn.completed.usage 往往是会话累计值，
+        #    若与上一轮 stream 相加会重复计量。
+        if final_session:
+            recovered = _usage_delta(
+                _read_rollout_total_usage(final_session), usage_baseline
+            )
+            if recovered is not None:
+                tokens_input, tokens_output, tokens_cached = recovered
+                if on_event and not (state.tokens_input or state.tokens_output):
+                    on_event(
+                        {
+                            "kind": "tokens",
+                            "input": tokens_input,
+                            "output": tokens_output,
+                            "cached": tokens_cached,
+                            "total": tokens_input + tokens_output,
+                            "source": "rollout",
+                        }
+                    )
+
         result = CodexResult(
             returncode=rc,
             stdout=stdout,
@@ -980,9 +1101,10 @@ class CodexRunner:
             observer_aborted=observer_aborted,
             observer_reason=observer_reason,
             observer_message=observer_message,
-            tokens_input=int(state.tokens_input or 0),
-            tokens_output=int(state.tokens_output or 0),
-            tokens_total=int(state.tokens_input or 0) + int(state.tokens_output or 0),
+            tokens_input=tokens_input,
+            tokens_output=tokens_output,
+            tokens_cached=tokens_cached,
+            tokens_total=tokens_input + tokens_output,
         )
         if observer_runtime is not None:
             # Wait briefly for in-flight Observer LLM reviews to finish accounting
@@ -996,6 +1118,9 @@ class CodexRunner:
             )
             result.tokens_observer_output = int(
                 getattr(observer_runtime, "tokens_output", 0) or 0
+            )
+            result.tokens_observer_cached = int(
+                getattr(observer_runtime, "tokens_cached", 0) or 0
             )
             result.tokens_observer_total = int(
                 getattr(observer_runtime, "tokens_total", 0) or 0
