@@ -270,6 +270,22 @@ def patch_vuln(vuln_id: int, body: VulnAliasesUpdate, db: Session = Depends(get_
     return _vuln_out(row)
 
 
+@router.post("/{vuln_id}/reset", response_model=VulnerabilityOut)
+def reset_vuln(vuln_id: int, db: Session = Depends(get_db)):
+    """恢复为初始状态：清本漏洞产物/容器/阶段记录，status=discovered。
+
+    不删除组件 Memory（data/memory/）；闭源保留外部靶场地址。
+    用于完整重跑 docker + poc（或闭源仅 poc）。
+    """
+    from ..services.vuln_reset import VulnResetError, reset_vuln_to_initial
+
+    try:
+        reset_vuln_to_initial(db, vuln_id)
+    except VulnResetError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    return get_vuln(vuln_id, db)
+
+
 @router.delete("/{vuln_id}", status_code=204)
 def delete_vuln(vuln_id: int, db: Session = Depends(get_db)):
     """手动删除漏洞建档（含 docker/artifact 记录与磁盘目录）。discover 重跑不会自动删除。"""

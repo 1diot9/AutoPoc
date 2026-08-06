@@ -311,6 +311,58 @@ class DockerService:
         if c is not None:
             c.remove(force=force)
 
+    def remove_for_vuln(
+        self,
+        *,
+        identifier: str | None = None,
+        primary_container_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """强制删除某漏洞相关的全部容器（主服务 + 附属）。"""
+        containers = self.list_containers_for_vuln(
+            identifier=identifier,
+            primary_container_id=primary_container_id,
+        )
+        results: list[dict[str, Any]] = []
+        containers.sort(key=lambda c: (c.name or "", c.id))
+        for c in containers:
+            try:
+                labels = c.labels or {}
+                if labels.get("autopoc") != "1" and not (c.name or "").startswith("autopoc"):
+                    results.append(
+                        {
+                            "id": c.id,
+                            "name": c.name,
+                            "status": "skipped",
+                            "error": "not an autopoc container",
+                        }
+                    )
+                    continue
+                name = c.name
+                cid = c.id
+                c.remove(force=True)
+                results.append(
+                    {"id": cid, "name": name, "status": "removed", "error": None}
+                )
+            except NotFound:
+                results.append(
+                    {
+                        "id": getattr(c, "id", None),
+                        "name": getattr(c, "name", None),
+                        "status": "absent",
+                        "error": "not found",
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                results.append(
+                    {
+                        "id": getattr(c, "id", None),
+                        "name": getattr(c, "name", None),
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+        return results
+
     def run_container(
         self,
         *,

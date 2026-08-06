@@ -553,6 +553,9 @@ export const api = {
     }),
   deleteVuln: (id: number) =>
     request<void>(`/api/vulns/${id}`, { method: 'DELETE' }),
+  /** 恢复为 discovered：清本漏洞产物/容器/阶段记录，保留组件 Memory */
+  resetVuln: (id: number) =>
+    request<Vulnerability>(`/api/vulns/${id}/reset`, { method: 'POST' }),
   getVulnLog: (id: number, offset = 0) =>
     request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
   getVulnEvents: (id: number, offset = 0) =>

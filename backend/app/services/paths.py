@@ -172,6 +172,21 @@ def review_feedback_path(work: Path) -> Path:
     return work / REVIEW_FEEDBACK_NAME
 
 
+def clear_vuln_workdir(job_id: int, vuln_id: int) -> bool:
+    """删除漏洞工作目录全部内容并重建空目录；返回重置前是否已存在。
+
+    不触碰 data/memory/。用于「恢复初始状态」后完整重跑 docker + poc。
+    """
+    import shutil
+
+    disk = vuln_dir(job_id, vuln_id)
+    existed = disk.exists()
+    if existed:
+        shutil.rmtree(disk, ignore_errors=True)
+    disk.mkdir(parents=True, exist_ok=True)
+    return existed
+
+
 def clear_review_artifacts(work: Path) -> list[str]:
     """审核通过后清理打回残留；返回已删相对名。"""
     removed: list[str] = []

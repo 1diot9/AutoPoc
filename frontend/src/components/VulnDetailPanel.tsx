@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { Download } from 'lucide-react'
+import { Download, RotateCcw } from 'lucide-react'
 import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
@@ -401,6 +401,9 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const env = vuln.docker_env
   const closed =
     isClosedSourceJob(vuln.job_mode) || env?.status === 'external'
+  const phaseBusy = /^(queued|docker_building|poc_running|pending_review)$/.test(
+    vuln.status,
+  )
   const canResumeDocker = !closed && Boolean(vuln.docker_session)
   const canResumePoc = Boolean(vuln.poc_session)
   const tokenUsage = sumVulnTokens(vuln.phase_runs)
@@ -467,7 +470,46 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               >
                 <Download className="size-3.5" />
                 导出知识库
-              </Button>              <Button
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || phaseBusy}
+                title={
+                  phaseBusy
+                    ? '阶段进行中，请等待结束后再恢复初始'
+                    : '清本漏洞产物与阶段记录，回到 discovered，便于完整重跑构建+复现；保留组件 Memory'
+                }
+                onClick={async () => {
+                  const ok = window.confirm(
+                    closed
+                      ? `确认将 ${vuln.identifier} 恢复为初始状态？\n\n将清除 poc/nuclei/report 等本漏洞产物与阶段记录，状态回到「已发现」。\n保留外部靶场地址与组件 Memory（data/memory）。\n\n之后可重新编写 poc。`
+                      : `确认将 ${vuln.identifier} 恢复为初始状态？\n\n将清除 docker/poc/nuclei/report 等本漏洞产物、尝试删除相关容器，并清空阶段记录，状态回到「已发现」。\n不删除组件 Memory（data/memory）。\n\n之后可重新构建 docker 并编写 poc。`,
+                  )
+                  if (!ok) return
+                  setBusy(true)
+                  setError(null)
+                  try {
+                    const updated = await api.resetVuln(vulnId)
+                    setResumeInstruction('')
+                    pollKeyRef.current = ''
+                    setVuln(updated)
+                    setAliasDraft((updated.aliases || []).join(', '))
+                    setContent('(空)')
+                    setEvents([])
+                    setStreamKey((k) => k + 1)
+                    await silentReloadArtifact(tabRef.current)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              >
+                <RotateCcw className="size-3.5" />
+                恢复初始
+              </Button>
+              <Button
                 size="sm"
                 variant="outline"
                 className="text-destructive hover:text-destructive"
