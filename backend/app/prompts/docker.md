@@ -4,7 +4,7 @@ You are helping AutoPoc stand up the smallest Docker environment that can reprod
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
-If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined).
+If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined). Treat them as **component-generic** tips: adapt versions, tags, container names, and ports from **this** `vuln.json` / naming — never copy CVE-specific names or volume IDs from memory.
 
 ## Goals
 1. Prefer an existing public image (vulhub, official old tags, community labs) over building from scratch.

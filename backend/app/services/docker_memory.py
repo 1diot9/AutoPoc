@@ -95,6 +95,9 @@ def format_memory_catalog_context(
         f"Working-dir symlink (prefer): `{rel}/` → that directory"
         + (" (linked)" if work and (work / MEMORY_LINK_NAME).exists() else ""),
         "Do **not** assume memory content is inlined below — **Read** a file only when relevant.",
+        "Memory is **component-generic** knowledge: adapt versions, image tags, container "
+        "names, ports, and compose project names from **this** `vuln.json` / naming — "
+        "never copy CVE-specific names or volume IDs from memory.",
         "",
     ]
     if not names:
@@ -125,14 +128,35 @@ def format_memory_write_instruction(component: str | None) -> str:
     lines = [
         "\n\n## Docker memory write (only after recovery from failure)",
         "This vuln’s docker work previously failed and is now (or about to be) successful.",
-        "Persist reusable lessons for **future** builds of the same component:",
+        "Persist **component-generic** lessons for future builds of the **same component** "
+        "(other CVEs / versions). This is shared knowledge — not a lab inventory for this vuln.",
         "",
         "Content must cover:",
-        "1. **最快构建流程** — ordered steps that got a healthy lab up (image/tag, compose/run, init).",
-        "2. **构建注意点** — pitfalls that wasted time (wrong tag, setup/license trap, DB order, ports).",
+        "1. **最快构建流程** — ordered, reusable steps (preferred image **family**, compose/"
+        "run pattern, init/setup order). Use placeholders for per-vuln values.",
+        "2. **构建注意点** — pitfalls that wasted time (setup/license traps, DB order, "
+        "logging paths, memory floors, JDWP quirks, healthcheck noise).",
+        "",
+        "**Allowed** (reusable across vulns of this component):",
+        "- Image **families** / sources (e.g. `vulhub/confluence`, `node:<major>-alpine`) "
+        "and how to pick a tag inside **this** vuln’s affected range (do not lock one CVE’s tag).",
+        "- Init / license / wizard / sidecar ordering that applies to the product generally.",
+        "- Debug / JVM / logging / memory pitfalls that are product-wide.",
+        "- Placeholders: `<affected-version>`, `autopoc-<slug>`, `<host-port>`, "
+        "`autopoc-<slug>-postgres`.",
+        "",
+        "**Forbidden** (belongs in this vuln’s `env.json` / `failure_reason.md` / artifacts only):",
+        "- CVE / GHSA / identifier strings, or image/tags/names that embed them "
+        "(e.g. `autopoc/cve-2023-22515:patched`).",
+        "- Concrete container / compose project names, volume IDs / hashes, host ports "
+        "from this lab run.",
+        "- “复用资产” lists of already-built patched images or named volumes from this machine.",
+        "- Exploit payloads, attack-surface / PoC steps, or wait timings claimed as universal.",
         "",
         f"Write under `{rel}/` (symlink) or `{abs_dir}`.",
         "**Prefer updating** an existing document if one fits; otherwise create a new `.md`.",
+        "When updating, **strip or rewrite** any leftover CVE-specific names/ports/volumes "
+        "into placeholders or generic guidance.",
     ]
     if names:
         lines.append("Existing documents to prefer updating:")
@@ -148,9 +172,10 @@ def format_memory_write_instruction(component: str | None) -> str:
     lines.extend(
         [
             "",
-            "Keep the doc concise Chinese markdown. Include a short header with component "
-            f"and last updated time. Do **not** write memory on a first-try clean success "
-            "with no prior failure — pipeline only enables this section when recovery applies.",
+            "Keep the doc concise Chinese markdown. Include a short header with **component "
+            "name only** (no CVE) and last updated time. Do **not** write memory on a "
+            "first-try clean success with no prior failure — pipeline only enables this "
+            "section when recovery applies.",
             "",
         ]
     )
@@ -295,6 +320,21 @@ def finalize_after_success(
     }
 
 
+_CVE_OR_ID_RE = re.compile(
+    r"(?i)\b(?:cve-\d{4}-\d+|ghsa-[a-z0-9-]+|cs-\d[\w-]*)\b|"
+    r"autopoc[-/][a-z0-9-]*cve[a-z0-9-]*"
+)
+_VOLUME_ID_RE = re.compile(r"\b[0-9a-f]{8,64}\b", re.I)
+
+
+def _sanitize_memory_text(text: str) -> str:
+    """弱化兜底文本中的 CVE / 容器名 / 卷 ID，避免写入共享 Memory。"""
+    out = _CVE_OR_ID_RE.sub("<vuln-id>", text)
+    # 长 hex 更像卷/镜像 ID；保留短版本号片段不做处理
+    out = _VOLUME_ID_RE.sub("<id>", out)
+    return out
+
+
 def _fallback_body_from_work(
     work: Path,
     *,
@@ -302,6 +342,7 @@ def _fallback_body_from_work(
     identifier: str | None,
     runtime: str | None,
 ) -> str:
+    del identifier  # 故意不写入共享 Memory
     fr = paths.failure_reason_path(work)
     fr_text = ""
     if fr.is_file() and fr.stat().st_size > 0:
@@ -314,15 +355,20 @@ def _fallback_body_from_work(
             meta = json.loads(env_path.read_text(encoding="utf-8"))
             if isinstance(meta, dict):
                 bits = []
-                if meta.get("image"):
-                    bits.append(f"image: `{meta.get('image')}`")
+                # 不落盘本漏洞 image / 容器名；只记可复用的 lab_state 与 notes 切片
                 if meta.get("lab_state"):
-                    bits.append(f"lab_state: `{meta.get('lab_state')}`")
-                if meta.get("notes"):
-                    bits.append(str(meta.get("notes")))
+                    bits.append(f"lab_state 模式: `{meta.get('lab_state')}`")
+                if meta.get("runtime"):
+                    bits.append(f"runtime: `{meta.get('runtime')}`")
+                notes = meta.get("notes")
+                if notes:
+                    bits.append(_sanitize_memory_text(str(notes)[:800]))
                 env_notes = "\n".join(bits)
         except (OSError, json.JSONDecodeError, TypeError):
             env_notes = ""
+
+    if fr_text:
+        fr_text = _sanitize_memory_text(fr_text)
 
     if not fr_text and not env_notes:
         return ""
@@ -332,12 +378,12 @@ def _fallback_body_from_work(
         "",
         f"_Updated: {_utc_iso()}_",
         "",
-        f"- identifier: `{identifier or '?'}`",
         f"- runtime: `{runtime or '?'}`",
         "",
         "## 最快构建流程",
         "",
-        "（由 pipeline 从成功收尾信息自动摘要；请后续人工或 Agent 精炼）",
+        "（由 pipeline 从成功收尾信息自动摘要；请后续精炼为组件级通用步骤，"
+        "用 `<affected-version>` / `autopoc-<slug>` 等占位符）",
         "",
     ]
     if env_notes:
@@ -348,6 +394,6 @@ def _fallback_body_from_work(
         lines.append(fr_text[:3000])
         lines.append("")
     else:
-        lines.append("- （无 failure_reason，仅记录成功 env 要点）")
+        lines.append("- （无 failure_reason，仅记录成功 env 的通用要点）")
         lines.append("")
     return "\n".join(lines)

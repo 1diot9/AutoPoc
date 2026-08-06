@@ -73,7 +73,7 @@ AutoPoc/
 
 **Reviewer**：设置可开关；提示词 `backend/app/prompts/poc_review.md`；打回理由 `poc/review_feedback.md`。
 
-**Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`），内容为最快构建流程与注意点。
+**Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`）。内容为**组件级**最快构建流程与注意点（镜像族、初始化/license 陷阱、sidecar 顺序、日志路径、内存底线等）；用 `<affected-version>` / `autopoc-<slug>` 等占位符。**不得**写入 CVE/GHSA、本漏洞容器名/卷 ID/宿主端口、CVE 标签补丁镜像或「本机复用资产」清单（那些留在本漏洞 `env.json` / `failure_reason.md`）。
 
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 

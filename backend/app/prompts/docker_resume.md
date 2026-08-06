@@ -7,7 +7,7 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - Do **not** restart from scratch. Reuse prior work under `./build/`, any existing `env.json`, and containers labeled for this vuln.
 - Inspect the working directory and Docker state first (`ls`, `docker ps -a --filter label=autopoc=1`, existing Dockerfile) and continue from unfinished work.
 - If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
-- If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand.
+- If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand. They are component-generic: adapt versions/names/ports from this `vuln.json` — do not copy CVE-specific container names or volume IDs.
 
 ## Goals (unchanged)
 1. Prefer an existing public image over rebuilding from scratch.

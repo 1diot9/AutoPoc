@@ -76,8 +76,12 @@ If the lab already looks healthy (`accepted` + running + correct `lab_state`), s
 If the prompt includes a **Docker memory write** section (prior failure → recovery), update or create Markdown under `_memory/` (symlink to the component memory directory):
 
 - Prefer **updating** an existing `.md` when one fits; otherwise create `build.md` (or a clear topic name).
-- Document must include: **最快构建流程** (ordered steps) and **构建注意点** (pitfalls).
-- Concise Chinese. Do not dump unrelated session chatter.
+- Document must include: **最快构建流程** (ordered, reusable steps) and **构建注意点** (pitfalls).
+- Write **component-generic** knowledge only — future CVEs of the same product must reuse it.
+- Use placeholders: `<affected-version>`, `autopoc-<slug>`, `<host-port>`, sidecar `autopoc-<slug>-postgres`.
+- **Do not** record CVE/GHSA ids, this lab’s container/compose names, volume IDs, host ports, or CVE-tagged patched images (`autopoc/cve-…`). Those stay in `env.json` / `failure_reason.md`.
+- When updating an old doc, rewrite any leftover CVE-specific names/ports/volumes into placeholders.
+- Concise Chinese. Do not dump unrelated session chatter or PoC/exploit steps.
 
 If there is no memory-write section, do **not** create memory docs (first-try clean success is not persisted).
 
