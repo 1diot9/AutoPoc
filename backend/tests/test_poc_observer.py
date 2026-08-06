@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from app.services.poc_observer import (
@@ -134,7 +136,14 @@ class RuntimeContinueNoAbortTests(unittest.TestCase):
 
         with patch(
             "app.services.poc_observer.call_observer_llm",
-            return_value=ObserverLlmDecision(decision="continue", message=""),
+            return_value=ObserverLlmDecision(
+                decision="continue",
+                message="",
+                tokens_input=120,
+                tokens_output=8,
+                tokens_total=128,
+                invoked=True,
+            ),
         ):
             # Force sync review path
             verdict = rt.rules.evaluate(rt.tracker.window_turns)
@@ -144,6 +153,42 @@ class RuntimeContinueNoAbortTests(unittest.TestCase):
         self.assertFalse(state.abort_event.is_set())
         self.assertFalse(state.observer_aborted)
         self.assertTrue(any("continue" in str(e.get("text", "")) for e in events))
+        self.assertEqual(rt.tokens_input, 120)
+        self.assertEqual(rt.tokens_output, 8)
+        self.assertEqual(rt.tokens_total, 128)
+
+    def test_skipped_llm_does_not_claim_continue(self):
+        state = type(
+            "S",
+            (),
+            {
+                "abort_event": threading.Event(),
+                "observer_aborted": False,
+                "observer_reason": "",
+                "observer_message": "",
+                "proc_exited": False,
+            },
+        )()
+        events: list[dict] = []
+        cfg = PocObserverConfig(enabled=True, window_turns=6, cooldown_turns=2)
+        rt = PocObserverRuntime(cfg, state, on_event=events.append, interrupts_remaining=2)
+        for i in range(3):
+            rt.observe(
+                _item("command_execution", command="python poc.py -u http://x", exit_code=1)
+            )
+            rt.observe(_item("agent_message", text=f"retry {i}"))
+        verdict = rt.rules.evaluate(rt.tracker.window_turns)
+        with patch(
+            "app.services.poc_observer.call_observer_llm",
+            return_value=ObserverLlmDecision(
+                decision="continue", message="", error="无端点", invoked=False
+            ),
+        ):
+            rt._review(verdict, rt.tracker.window_brief())
+        texts = [str(e.get("text", "")) for e in events]
+        self.assertTrue(any("未调用" in t for t in texts))
+        self.assertFalse(any("确认 continue" in t for t in texts))
+        self.assertEqual(rt.tokens_total, 0)
 
     def test_interrupt_sets_abort(self):
         state = type(
@@ -168,13 +213,58 @@ class RuntimeContinueNoAbortTests(unittest.TestCase):
         with patch(
             "app.services.poc_observer.call_observer_llm",
             return_value=ObserverLlmDecision(
-                decision="interrupt", message="## Observer correction\nfix it"
+                decision="interrupt",
+                message="## Observer correction\nfix it",
+                tokens_input=50,
+                tokens_output=20,
+                tokens_total=70,
+                invoked=True,
             ),
         ):
             rt._review(verdict, rt.tracker.window_brief())
         self.assertTrue(state.abort_event.is_set())
         self.assertTrue(state.observer_aborted)
         self.assertIn("Observer correction", state.observer_message)
+        self.assertEqual(rt.tokens_total, 70)
+
+
+class CodexLlmConfigTests(unittest.TestCase):
+    def test_resolve_from_codex_home(self):
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.toml").write_text(
+                "\n".join(
+                    [
+                        'model_provider = "custom"',
+                        'model = "glm-test"',
+                        "",
+                        "[model_providers.custom]",
+                        'wire_api = "responses"',
+                        'base_url = "http://127.0.0.1:15721/v1"',
+                        'experimental_bearer_token = "PROXY_MANAGED"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            from app.services import codex_llm_config as mod
+
+            with patch.object(mod, "codex_home", return_value=home):
+                with patch.object(mod, "settings") as mock_settings:
+                    mock_settings.codex_base_url = ""
+                    mock_settings.codex_wire_api = "responses"
+                    mock_settings.codex_model = ""
+                    mock_settings.codex_env_key = "OPENAI_API_KEY"
+                    with patch.dict("os.environ", {"OPENAI_API_KEY": ""}, clear=False):
+                        ep = mod.resolve_codex_llm_endpoint()
+            self.assertIsNotNone(ep)
+            assert ep is not None
+            self.assertEqual(ep.base_url, "http://127.0.0.1:15721/v1")
+            self.assertEqual(ep.wire_api, "responses")
+            self.assertEqual(ep.model, "glm-test")
+            self.assertEqual(ep.api_key, "PROXY_MANAGED")
+            # /v1 must NOT force chat when wire_api=responses
+            self.assertNotEqual(ep.wire_api, "chat")
 
 
 if __name__ == "__main__":

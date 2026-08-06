@@ -1107,12 +1107,13 @@ class CodexRunner:
             tokens_total=tokens_input + tokens_output,
         )
         if observer_runtime is not None:
-            # Wait briefly for in-flight Observer LLM reviews to finish accounting
-            for _ in range(20):
+            # Wait for in-flight Observer LLM reviews to finish accounting
+            # (proxy/local models often exceed 5s; continue still burns tokens).
+            for _ in range(120):
                 inflight = bool(getattr(observer_runtime, "_review_inflight", False))
                 if not inflight:
                     break
-                time.sleep(0.25)
+                time.sleep(0.5)
             result.tokens_observer_input = int(
                 getattr(observer_runtime, "tokens_input", 0) or 0
             )

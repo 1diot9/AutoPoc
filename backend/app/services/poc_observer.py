@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 from collections import Counter
@@ -12,8 +11,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-
-from ..config import settings
 
 _WS_RE = re.compile(r"\s+")
 _TARGET_PATH_HINTS = (
@@ -101,6 +98,9 @@ class ObserverLlmDecision:
     tokens_output: int = 0
     tokens_cached: int = 0
     tokens_total: int = 0
+    # True only when an HTTP LLM round-trip completed (usage may still be 0).
+    invoked: bool = False
+    error: str = ""
 
 
 @dataclass
@@ -437,6 +437,12 @@ def call_observer_llm(
     rule_evidence: list[str],
 ) -> ObserverLlmDecision:
     """Independent one-shot LLM call. Never resumes the PoC Codex session."""
+    from .codex_llm_config import (
+        chat_completions_url,
+        resolve_codex_llm_endpoint,
+        responses_url,
+    )
+
     prompt_body = _load_observer_prompt()
     payload_ctx = {
         "goal": goal_summary,
@@ -452,26 +458,26 @@ def call_observer_llm(
         + "\n```\n"
     )
 
-    api_key_name = settings.codex_env_key or "OPENAI_API_KEY"
-    api_key = os.environ.get(api_key_name) or os.environ.get("OPENAI_API_KEY") or ""
-    base = (settings.codex_base_url or "").rstrip("/")
-    model = settings.codex_model or "gpt-4o-mini"
-    wire = (settings.codex_wire_api or "responses").lower()
+    endpoint = resolve_codex_llm_endpoint()
+    if endpoint is None:
+        return ObserverLlmDecision(
+            decision="continue",
+            message="",
+            error="无 API 端点/密钥（AUTOPOC_CODEX_* 与 ~/.codex 均未配置）",
+        )
 
-    if not base and not api_key:
-        return ObserverLlmDecision(decision="continue", message="")
+    base = endpoint.base_url
+    model = endpoint.model
+    wire = endpoint.wire_api
+    api_key = endpoint.api_key
 
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        if wire == "chat" or base.endswith("/v1") or "/chat" in base:
-            url = base if base.endswith("/chat/completions") else (
-                f"{base}/chat/completions" if base else "https://api.openai.com/v1/chat/completions"
-            )
-            if not base:
-                url = "https://api.openai.com/v1/chat/completions"
+        if wire == "chat":
+            url = chat_completions_url(base)
             text, tin, tout, tcached = _chat_completions(
                 url,
                 headers,
@@ -488,11 +494,8 @@ def call_observer_llm(
                 },
             )
         else:
-            # OpenAI-compatible responses API
-            url = base if base.endswith("/responses") else f"{base}/responses"
-            if not base:
-                url = "https://api.openai.com/v1/responses"
-                headers["Authorization"] = f"Bearer {api_key}"
+            # OpenAI-compatible responses API (respect wire_api; /v1 ≠ chat)
+            url = responses_url(base)
             text, tin, tout, tcached = _chat_completions(
                 url,
                 headers,
@@ -515,8 +518,12 @@ def call_observer_llm(
                     ],
                 },
             )
-    except Exception:  # noqa: BLE001
-        return ObserverLlmDecision(decision="continue", message="")
+    except Exception as exc:  # noqa: BLE001
+        return ObserverLlmDecision(
+            decision="continue",
+            message="",
+            error=f"{type(exc).__name__}: {exc}",
+        )
 
     if not (text or "").strip():
         return ObserverLlmDecision(
@@ -526,12 +533,14 @@ def call_observer_llm(
             tokens_output=tout,
             tokens_cached=tcached,
             tokens_total=tin + tout,
+            invoked=True,
         )
     decision = _parse_observer_decision(text)
     decision.tokens_input = tin
     decision.tokens_output = tout
     decision.tokens_cached = tcached
     decision.tokens_total = tin + tout
+    decision.invoked = True
     return decision
 
 
@@ -687,6 +696,7 @@ class PocObserverRuntime:
         return True
 
     def _review(self, verdict: ObserverVerdict, window_brief: list[dict[str, Any]]) -> None:
+        decision = ObserverLlmDecision(decision="continue", message="")
         try:
             progress = _snapshot_progress(self.config)
             decision = call_observer_llm(
@@ -700,17 +710,32 @@ class PocObserverRuntime:
             self._add_tokens(decision)
         except Exception as exc:  # noqa: BLE001
             self._emit(f"Observer 审查失败（不打断）：{exc}", kind="system")
-            decision = ObserverLlmDecision(decision="continue", message="")
+            decision = ObserverLlmDecision(
+                decision="continue", message="", error=str(exc)
+            )
         finally:
             with self._lock:
                 self._review_inflight = False
+
+        if not decision.invoked:
+            reason = (decision.error or "LLM 未调用").strip()
+            with self._lock:
+                self._cooldown_until_turn = (
+                    self.tracker.turn_count + max(0, self.config.cooldown_turns)
+                )
+            self._emit(f"Observer LLM 未调用（{reason}），默认不打断")
+            return
 
         if decision.decision != "interrupt":
             with self._lock:
                 self._cooldown_until_turn = (
                     self.tracker.turn_count + max(0, self.config.cooldown_turns)
                 )
-            self._emit("Observer 确认 continue（不打断原进程）")
+            usage = int(decision.tokens_total or 0)
+            self._emit(
+                "Observer 确认 continue（不打断原进程）"
+                + (f"；tokens={usage}" if usage else "")
+            )
             return
 
         # Late interrupt after process already exiting: discard
@@ -730,5 +755,9 @@ class PocObserverRuntime:
         self.state.observer_aborted = True
         self.state.observer_reason = verdict.reason
         self.state.observer_message = msg
-        self._emit(f"Observer 确认 interrupt：{verdict.reason}")
+        usage = int(decision.tokens_total or 0)
+        self._emit(
+            f"Observer 确认 interrupt：{verdict.reason}"
+            + (f"；tokens={usage}" if usage else "")
+        )
         self.state.abort_event.set()
