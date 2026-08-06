@@ -2,6 +2,7 @@
 
 可 git 提交的已完成漏洞产物目录。clone / pull 后启动服务会自动按 `identifier` **补缺导入**本地库；也可在设置页手动「同步仓库 kb/」或导入 zip。
 
+
 ## 目录布局
 
 ```text
@@ -34,9 +35,10 @@ kb/
 把本目录（或导出 zip 解压结果）与 [`tools/autopoc-kb/`](../tools/autopoc-kb/) 一起拷到任意有 Python 3 的机器：
 
 ```bash
-./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
+# 默认读 ./kb；仓库根目录下可直接：
+./scripts/autopoc-kb.sh search-vulns --component confluence
+# 其他路径：./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb …
 # 或：export AUTOPOC_KB_DIR=/path/to/kb
-# 仓库内也可：./scripts/autopoc-kb.sh --kb-dir ./kb …
 ```
 
 `--id` 可用 CVE identifier 或目录 slug。CLI **只读 kb 目录**，不依赖 AutoPoc backend / `app.db`。

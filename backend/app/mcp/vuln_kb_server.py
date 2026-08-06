@@ -90,7 +90,7 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             str | None,
             Field(
                 description=(
-                    "严重度过滤，逗号分隔，如 critical,high 或 medium,low"
+                    "严重度过滤：critical|high|medium|low，可逗号组合"
                     "（不区分大小写）；默认 critical"
                 ),
             ),
@@ -355,7 +355,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--transport",
         choices=("stdio", "http", "streamable-http", "sse"),
         default="stdio",
-        help="stdio for local agents; http/streamable-http for team remote access",
+        help="传输方式：stdio（本机）/ http / streamable-http / sse（远程），默认 stdio",
     )
     p.add_argument("--host", default=settings.kb_mcp_host, help="HTTP bind host")
     p.add_argument("--port", type=int, default=settings.kb_mcp_port, help="HTTP bind port")

@@ -2,7 +2,8 @@
 
 用法：
 
-  ./autopoc-kb.sh --kb-dir /path/to/kb search-vulns --component confluence
+  ./autopoc-kb.sh search-vulns --component confluence   # 默认 --kb-dir ./kb
+  ./autopoc-kb.sh --kb-dir /path/to/kb get-vuln --id CVE-2024-21683
   export AUTOPOC_KB_DIR=/path/to/kb
   python3 -m autopoc_kb get-vuln --id CVE-2024-21683
 
@@ -19,10 +20,23 @@ import time
 from typing import Any
 
 from . import store
-from .errors import MAX_NUCLEI_VULNS, VulnKbError
+from .errors import MAX_NUCLEI_VULNS, SEARCH_SEVERITIES, VulnKbError
 from .poc import flag_args_to_argv
 
 DEFAULT_POLL_INTERVAL = 1.0
+
+
+class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """Omit suppressed actions; hide the redundant commands metavar line."""
+
+    def _format_action(self, action: argparse.Action) -> str:
+        if action.help is argparse.SUPPRESS:
+            return ""
+        parts = super()._format_action(action)
+        if getattr(action, "nargs", None) == argparse.PARSER:
+            lines = parts.splitlines(keepends=True)
+            return "".join(lines[1:]) if len(lines) > 1 else parts
+        return parts
 
 
 def _json(data: Any) -> str:
@@ -247,197 +261,117 @@ def cmd_get_nuclei_result(ns: argparse.Namespace) -> int:
         return _err(exc)
 
 
-_OVERVIEW = """\
-AutoPoc 漏洞库 CLI（autopoc-kb，kb-only）
-功能对齐 MCP autopoc-vuln-kb：检索 → Nuclei → PoC → 读产物。
-不做指纹识别；run-poc / run-nuclei 仅对已授权目标使用。
-
-数据源
-  · --kb-dir PATH 或 AUTOPOC_KB_DIR：直接读可移植 kb/（标准库，无需 backend / app.db）
-
-推荐工作流
-  1. search-vulns          找候选
-  2. run-nuclei            对目标扫模板（默认等待完成）
-  3. get-poc-meta          看可跑脚本与 CLI flag
-  4. run-poc               按 flag 执行（默认等待完成）
-  5. get-vuln / get-artifact  读报告与 PoC
-
-示例
-  autopoc-kb --kb-dir ./kb help
-  autopoc-kb --kb-dir ./kb search-vulns --component confluence
-  autopoc-kb --kb-dir ./kb get-vuln --id CVE-2024-21683
-  autopoc-kb --kb-dir ./kb get-artifact --id cve-2024-21683 --path report.md
-  autopoc-kb --kb-dir ./kb run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090
-
-说明
-  · --id / --ids 可用数字稳定 id、identifier 或目录 slug
-  · 输出默认 JSON；业务错误也为 JSON，退出码非 0
-  · 子命令详情：autopoc-kb help <command>
-"""
-
-
-def cmd_help(ns: argparse.Namespace) -> int:
-    parser: argparse.ArgumentParser = ns._parser
-    subparsers: dict[str, argparse.ArgumentParser] = ns._subparsers
-    topic = (ns.topic or "").strip()
-    if not topic:
-        print(_OVERVIEW.rstrip(), flush=True)
-        print(flush=True)
-        parser.print_help()
-        return 0
-    sp = subparsers.get(topic)
-    if sp is None:
-        known = ", ".join(sorted(subparsers))
-        print(f"未知命令: {topic!r}\n可用: {known}", file=sys.stderr)
-        return 2
-    sp.print_help()
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="autopoc-kb",
-        description="AutoPoc 漏洞库 CLI（kb-only）：知识检索与 PoC/Nuclei 利用",
+        description="漏洞库 CLI：检索 → Nuclei / PoC（默认 kb: ./kb；仅授权目标）",
         epilog=(
-            "更多说明：autopoc-kb help\n"
-            "示例：autopoc-kb --kb-dir /path/to/kb search-vulns -c confluence"
+            "示例:\n"
+            "  autopoc-kb search-vulns -c confluence\n"
+            "  autopoc-kb get-vuln --id CVE-2024-21683\n"
+            "  autopoc-kb run-poc --id CVE-xxx -- --url http://127.0.0.1:8080\n"
+            "  autopoc-kb run-poc -h"
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_HelpFormatter,
     )
     p.add_argument(
         "--kb-dir",
-        default=os.environ.get("AUTOPOC_KB_DIR") or None,
-        help="可移植知识库目录（含 */meta.json）。也可设 AUTOPOC_KB_DIR",
+        default=os.environ.get("AUTOPOC_KB_DIR") or "./kb",
+        help="知识库目录（默认 ./kb）",
     )
-    sub = p.add_subparsers(dest="command", required=True)
-    subparsers: dict[str, argparse.ArgumentParser] = {}
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND", title="commands")
 
     def _add(name: str, **kwargs: Any) -> argparse.ArgumentParser:
-        sp = sub.add_parser(name, **kwargs)
-        subparsers[name] = sp
-        return sp
+        return sub.add_parser(name, **kwargs)
 
-    id_help = "漏洞 id / identifier / 目录 slug"
+    id_help = "漏洞 id / identifier / slug"
 
-    sp = _add("help", help="显示总览或指定子命令帮助")
-    sp.add_argument(
-        "topic",
-        nargs="?",
-        default=None,
-        help="子命令名，如 search-vulns、run-poc；省略则打印总览",
-    )
-    sp.set_defaults(func=cmd_help, _skip_bind=True)
-
-    sp = _add("search-vulns", help="检索漏洞（严重度默认 critical）")
-    sp.add_argument("-q", "--q", default=None, help="关键词（identifier/title/summary/component）")
-    sp.add_argument("-c", "--component", default=None, help="组件标签，模糊匹配")
+    sp = _add("search-vulns", help="检索漏洞")
+    sp.add_argument("-q", "--q", default=None, help="关键词")
+    sp.add_argument("-c", "--component", default=None, help="组件（模糊）")
     sp.add_argument(
         "-s",
         "--severity",
         default="critical",
-        help="严重度，逗号分隔，默认 critical",
+        metavar="{" + ",".join(SEARCH_SEVERITIES) + "}",
+        help="严重度，可逗号组合，默认 critical",
     )
-    sp.add_argument("-n", "--limit", type=int, default=10, help="条数上限，默认 10，最大 50")
+    sp.add_argument("-n", "--limit", type=int, default=10, help="条数上限，默认 10")
     sp.set_defaults(func=cmd_search_vulns)
 
-    sp = _add("get-vuln", help="单条漏洞元数据与相对路径产物清单")
+    sp = _add("get-vuln", help="漏洞元数据")
     sp.add_argument("--id", required=True, help=id_help)
     sp.set_defaults(func=cmd_get_vuln)
 
-    sp = _add("get-artifact", help="按相对 path 读产物文本（可分页）")
+    sp = _add("get-artifact", help="读产物")
     sp.add_argument("--id", required=True, help=id_help)
-    sp.add_argument("--path", required=True, help="相对路径，如 report.md、cve_….py")
-    sp.add_argument("--offset", type=int, default=0, help="字符偏移（续读用 next_offset）")
-    sp.add_argument("--max-chars", type=int, default=30000, help="本次最多返回字符数")
-    sp.add_argument("--full", action="store_true", help="按更大分块读取")
-    sp.add_argument(
-        "--raw",
-        action="store_true",
-        help="仅输出 content 到 stdout；截断元信息写 stderr",
-    )
+    sp.add_argument("--path", required=True, help="相对路径，如 report.md")
+    sp.add_argument("--offset", type=int, default=0, help="字符偏移")
+    sp.add_argument("--max-chars", type=int, default=30000, help="最多返回字符数")
+    sp.add_argument("--full", action="store_true", help="更大分块")
+    sp.add_argument("--raw", action="store_true", help="仅输出 content")
     sp.set_defaults(func=cmd_get_artifact)
 
-    sp = _add("get-poc-meta", help="可运行 .py 与 CLI flag（flag/required/arg_type/help）")
+    sp = _add("get-poc-meta", help="PoC 参数说明")
     sp.add_argument("--id", required=True, help=id_help)
     sp.set_defaults(func=cmd_get_poc_meta)
 
-    sp = _add(
-        "run-poc",
-        help="执行 PoC（默认等待完成）；仅对已授权目标使用",
-    )
+    sp = _add("run-poc", help="执行 PoC")
     sp.add_argument("--id", required=True, help=id_help)
-    sp.add_argument("--script", default=None, help="相对 poc/ 的 .py；省略则选默认脚本")
-    sp.add_argument("--timeout", type=int, default=None, help="超时秒数，1–600")
-    sp.add_argument(
-        "--args-json",
-        default=None,
-        help='MCP 风格 JSON，如 \'{"--url":"http://x","--check":true}\'',
-    )
+    sp.add_argument("--script", default=None, help="相对 poc/ 的 .py")
+    sp.add_argument("--timeout", type=int, default=None, help="超时秒数")
+    sp.add_argument("--args-json", default=None, help='JSON 参数，如 {"--url":"http://x"}')
     sp.add_argument(
         "--async",
         dest="async_start",
         action="store_true",
-        help="只启动并打印 job_id（须同进程内再用 get-poc-result；一般用默认等待）",
+        help=argparse.SUPPRESS,
     )
     sp.add_argument(
         "--poll-interval",
         type=float,
         default=DEFAULT_POLL_INTERVAL,
-        help=f"等待轮询间隔秒，默认 {DEFAULT_POLL_INTERVAL}",
+        help=argparse.SUPPRESS,
     )
     sp.add_argument(
         "poc_argv",
         nargs=argparse.REMAINDER,
-        help="PoC CLI：写在 -- 之后，如 -- --url http://x --check",
+        help="PoC 参数：写在 -- 之后",
     )
     sp.set_defaults(func=cmd_run_poc)
 
-    sp = _add(
-        "get-poc-result",
-        help="查询 PoC 异步任务（仅对本进程内 --async 启动的 job 有效）",
-    )
-    sp.add_argument("--job-id", required=True, help="run-poc --async 返回的 job_id")
+    sp = _add("get-poc-result", help=argparse.SUPPRESS)
+    sp.add_argument("--job-id", required=True, help="job_id")
     sp.set_defaults(func=cmd_get_poc_result)
 
-    sp = _add(
-        "run-nuclei",
-        help="对候选漏洞跑 Nuclei（默认等待完成）；仅对已授权目标使用",
-    )
+    sp = _add("run-nuclei", help="执行 Nuclei")
     sp.add_argument(
         "--ids",
         type=_parse_id_keys,
         required=True,
         help=f"id/identifier/slug，逗号分隔，最多 {MAX_NUCLEI_VULNS} 条",
     )
-    sp.add_argument("--target", required=True, help="目标 URL/host；多目标换行需用引号")
-    sp.add_argument(
-        "--extra-flags",
-        default=None,
-        help='附加 nuclei 参数，如 "-rate-limit 50"',
-    )
-    sp.add_argument("--timeout", type=int, default=None, help="整批超时秒，默认 300，1–3600")
+    sp.add_argument("--target", required=True, help="目标 URL/host")
+    sp.add_argument("--extra-flags", default=None, help="附加 nuclei 参数")
+    sp.add_argument("--timeout", type=int, default=None, help="超时秒数")
     sp.add_argument(
         "--async",
         dest="async_start",
         action="store_true",
-        help="只启动并打印 job_id（须同进程内再用 get-nuclei-result）",
+        help=argparse.SUPPRESS,
     )
     sp.add_argument(
         "--poll-interval",
         type=float,
         default=DEFAULT_POLL_INTERVAL,
-        help=f"等待轮询间隔秒，默认 {DEFAULT_POLL_INTERVAL}",
+        help=argparse.SUPPRESS,
     )
     sp.set_defaults(func=cmd_run_nuclei)
 
-    sp = _add(
-        "get-nuclei-result",
-        help="查询 Nuclei 异步任务（仅对本进程内 --async 启动的 job 有效）",
-    )
-    sp.add_argument("--job-id", required=True, help="run-nuclei --async 返回的 job_id")
+    sp = _add("get-nuclei-result", help=argparse.SUPPRESS)
+    sp.add_argument("--job-id", required=True, help="job_id")
     sp.set_defaults(func=cmd_get_nuclei_result)
 
-    p.set_defaults(_parser=p, _subparsers=subparsers)
     return p
 
 
@@ -448,24 +382,20 @@ def main(argv: list[str] | None = None) -> int:
         if ns.poc_argv and ns.poc_argv[0] == "--":
             ns.poc_argv = ns.poc_argv[1:]
 
-    if not getattr(ns, "_skip_bind", False):
-        kb_dir = (getattr(ns, "kb_dir", None) or "").strip() or None
-        if not kb_dir:
-            _emit(
-                {
-                    "error": True,
-                    "code": "bad_request",
-                    "message": "需要 --kb-dir PATH 或环境变量 AUTOPOC_KB_DIR",
-                }
-            )
-            return 2
-        try:
-            store.bind(kb_dir)
-        except VulnKbError as exc:
-            return _err(exc)
-    elif (getattr(ns, "kb_dir", None) or "").strip():
-        # help 也可带 --kb-dir，忽略即可
-        pass
+    kb_dir = (getattr(ns, "kb_dir", None) or "").strip() or None
+    if not kb_dir:
+        _emit(
+            {
+                "error": True,
+                "code": "bad_request",
+                "message": "需要 --kb-dir PATH 或环境变量 AUTOPOC_KB_DIR",
+            }
+        )
+        return 2
+    try:
+        store.bind(kb_dir)
+    except VulnKbError as exc:
+        return _err(exc)
 
     return int(ns.func(ns))
 

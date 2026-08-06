@@ -120,6 +120,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 ```json
 {
   "count": 3,
+  "total": 12,
   "limit": 3,
   "status_filter": "completed",
   "severity_filter": ["critical", "high"],
@@ -143,6 +144,8 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
   ]
 }
 ```
+
+`count` 为本页返回条数；`total` 为当前过滤条件下的匹配总数（不受 `limit` 截断）。
 
 后续工具一律使用 `items[].id` 作为 `vuln_id`。
 

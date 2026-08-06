@@ -20,23 +20,27 @@ your-project/
 
 ## 用法
 
-`--kb-dir` 必填（或设 `AUTOPOC_KB_DIR`）：
+`--kb-dir` 默认 `./kb`（也可设 `AUTOPOC_KB_DIR`）：
 
 ```bash
-./autopoc-kb.sh --kb-dir /path/to/kb help
+# 当前目录下有 ./kb 时可省略 --kb-dir
+./autopoc-kb.sh -h
+./autopoc-kb.sh search-vulns -c confluence
+./autopoc-kb.sh get-vuln --id CVE-2024-21683
+./autopoc-kb.sh get-artifact --id cve-2024-21683 --path report.md
+./autopoc-kb.sh get-poc-meta --id CVE-2024-21683
+./autopoc-kb.sh run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090
+./autopoc-kb.sh run-nuclei --ids CVE-2024-21683 --target http://127.0.0.1:8090
+
+# 其他路径
 ./autopoc-kb.sh --kb-dir /path/to/kb search-vulns -c confluence
-./autopoc-kb.sh --kb-dir /path/to/kb get-vuln --id CVE-2024-21683
-./autopoc-kb.sh --kb-dir /path/to/kb get-artifact --id cve-2024-21683 --path report.md
-./autopoc-kb.sh --kb-dir /path/to/kb get-poc-meta --id CVE-2024-21683
-./autopoc-kb.sh --kb-dir /path/to/kb run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090
-./autopoc-kb.sh --kb-dir /path/to/kb run-nuclei --ids CVE-2024-21683 --target http://127.0.0.1:8090
 ```
 
 也可：
 
 ```bash
 export PYTHONPATH=/path/to/tools/autopoc-kb
-python3 -m autopoc_kb --kb-dir /path/to/kb search-vulns -c confluence
+python3 -m autopoc_kb search-vulns -c confluence
 ```
 
 `--id` / `--ids` 可用数字稳定 id、CVE identifier 或目录 slug。
@@ -51,7 +55,4 @@ python3 -m autopoc_kb --kb-dir /path/to/kb search-vulns -c confluence
 | `get-artifact` | `get_artifact` |
 | `get-poc-meta` | `get_poc_meta` |
 | `run-poc` | `run_poc` + 轮询 |
-| `get-poc-result` | `get_poc_result`（仅 `--async`） |
 | `run-nuclei` | `run_nuclei` + 轮询 |
-| `get-nuclei-result` | `get_nuclei_result`（仅 `--async`） |
-| `help` | — |

@@ -320,9 +320,11 @@ def search_vulns(
                     Vulnerability.component.ilike(term),
                 )
             )
+        total = query.count()
         rows = query.order_by(Vulnerability.id.desc()).limit(limit).all()
         return {
             "count": len(rows),
+            "total": total,
             "limit": limit,
             "status_filter": "completed",
             "severity_filter": severities,

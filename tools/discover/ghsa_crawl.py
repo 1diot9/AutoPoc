@@ -60,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ecosystems",
         default=",".join(DEFAULT_ECOSYSTEMS),
-        help=f"Comma-separated ecosystems (default: {','.join(DEFAULT_ECOSYSTEMS)})",
+        metavar="{" + ",".join(DEFAULT_ECOSYSTEMS) + "}",
+        help=f"生态，可逗号组合，默认 {','.join(DEFAULT_ECOSYSTEMS)}",
     )
     parser.add_argument(
         "--since-days",

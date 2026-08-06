@@ -412,11 +412,12 @@ def search_vulns(
                 "slug": ent.slug,
             }
         )
-        if len(items) >= limit:
-            break
 
+    total = len(items)
+    items = items[:limit]
     return {
         "count": len(items),
+        "total": total,
         "limit": limit,
         "status_filter": "completed",
         "severity_filter": severities,
