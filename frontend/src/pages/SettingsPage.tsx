@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type BackupFile, type BackupStatus, type CustomArtifact, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type CustomArtifact, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LlmProvider, type LlmRoleAssignment, type LogCleanResult, type PocProxy } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,7 +19,9 @@ import { cn } from '@/lib/utils'
 
 const NAV_ITEMS = [
   { id: 'container', label: '容器资源' },
+  { id: 'models', label: '模型配置' },
   { id: 'custom-artifacts', label: '自定义产出' },
+  { id: 'reviewer', label: 'Reviewer' },
   { id: 'observer', label: 'PoC Observer' },
   { id: 'proxy', label: 'PoC 代理池' },
   { id: 'mcp', label: '漏洞库 MCP' },
@@ -28,6 +30,69 @@ const NAV_ITEMS = [
   { id: 'kb', label: '知识库' },
   { id: 'migration', label: '跨机器迁移' },
 ] as const
+
+const LLM_ROLE_LABELS: { id: 'worker' | 'reviewer' | 'observer'; label: string; hint: string }[] = [
+  { id: 'worker', label: 'Worker', hint: 'Discover / Docker / PoC / Enten 等主 Agent' },
+  { id: 'reviewer', label: 'Reviewer', hint: '产物审核阶段' },
+  { id: 'observer', label: 'Observer', hint: 'PoC 目标漂移审查（HTTP）' },
+]
+
+const EMPTY_ROLE: LlmRoleAssignment = { provider_id: '', model: '', reasoning_effort: '' }
+
+function normalizeSettings(raw: AppSettings): AppSettings {
+  const providers = Array.isArray(raw.llm_providers) ? raw.llm_providers : []
+  const roles = raw.llm_roles ?? {}
+  return {
+    ...raw,
+    llm_providers: providers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      base_url: p.base_url ?? '',
+      wire_api: p.wire_api === 'chat' ? 'chat' : 'responses',
+      env_key: p.env_key || 'OPENAI_API_KEY',
+      api_key_set: Boolean(p.api_key_set),
+    })),
+    llm_roles: {
+      worker: { ...EMPTY_ROLE, ...(roles.worker ?? {}) },
+      reviewer: { ...EMPTY_ROLE, ...(roles.reviewer ?? {}) },
+      observer: { ...EMPTY_ROLE, ...(roles.observer ?? {}) },
+    },
+  }
+}
+
+function newProviderId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return crypto.randomUUID()
+  }
+  return `p-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function providerLabel(p: LlmProvider | undefined | null, fallbackId = ''): string {
+  if (!p) {
+    const id = fallbackId
+    return id ? `${id.slice(0, 8)}…` : '未知 Provider'
+  }
+  const name = (p.name || '').trim()
+  if (name) return name
+  const id = p.id || fallbackId
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id || '未命名'
+}
+
+function settingsPayloadForSave(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    llm_providers: settings.llm_providers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      base_url: p.base_url,
+      wire_api: p.wire_api,
+      env_key: p.env_key,
+      api_key_set: p.api_key_set,
+      // undefined → 后端 null 语义：保留原密钥
+      api_key: p.api_key === undefined ? null : p.api_key,
+    })) as LlmProvider[],
+  }
+}
 
 function SettingsNav({ active }: { active: string }) {
   const scrollTo = (id: string) => {
@@ -113,6 +178,14 @@ export default function SettingsPage() {
   const [proxyMsg, setProxyMsg] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [batchText, setBatchText] = useState('')
+  const [providerModels, setProviderModels] = useState<Record<string, string[]>>({})
+  const [modelsBusyId, setModelsBusyId] = useState<string | null>(null)
+  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [modelsMsg, setModelsMsg] = useState<string | null>(null)
+  const [testBusyId, setTestBusyId] = useState<string | null>(null)
+  const [providerTest, setProviderTest] = useState<
+    Record<string, { ok: boolean; message: string; latency_ms: number }>
+  >({})
 
   const refreshMcp = useCallback(async () => {
     try {
@@ -144,7 +217,7 @@ export default function SettingsPage() {
   }, [])
 
   useEffect(() => {
-    api.getSettings().then(setSettings).catch((e) => setError(String(e)))
+    api.getSettings().then((s) => setSettings(normalizeSettings(s))).catch((e) => setError(String(e)))
     void refreshMcp()
     void refreshProxies()
     void refreshCustoms()
@@ -205,14 +278,100 @@ export default function SettingsPage() {
     setError(null)
     setSaved(false)
     try {
-      const next = await api.updateSettings(settings)
-      setSettings(next)
+      const next = await api.updateSettings(settingsPayloadForSave(settings))
+      setSettings(normalizeSettings(next))
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
     } catch (err) {
       setError(String(err))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const fetchProviderModels = async (providerId: string) => {
+    if (!settings || !providerId) return
+    const prov = settings.llm_providers.find((p) => p.id === providerId)
+    if (!prov) {
+      setModelsError('找不到对应 Provider')
+      return
+    }
+    if (!(prov.base_url || '').trim()) {
+      setModelsError('请先填写该 Provider 的 Base URL')
+      return
+    }
+    setModelsBusyId(providerId)
+    setModelsError(null)
+    setModelsMsg(null)
+    try {
+      const res = await api.listLlmModels({
+        provider_id: providerId,
+        base_url: prov.base_url,
+        env_key: prov.env_key,
+        api_key: prov.api_key === undefined ? null : prov.api_key,
+      })
+      setProviderModels((prev) => ({ ...prev, [providerId]: res.models }))
+      setModelsMsg(`已获取 ${res.count} 个模型`)
+      setTimeout(() => setModelsMsg(null), 3000)
+    } catch (err) {
+      setModelsError(String(err))
+    } finally {
+      setModelsBusyId(null)
+    }
+  }
+
+  const testProvider = async (providerId: string) => {
+    if (!settings || !providerId) return
+    const prov = settings.llm_providers.find((p) => p.id === providerId)
+    if (!prov) {
+      setProviderTest((prev) => ({
+        ...prev,
+        [providerId]: { ok: false, message: '找不到对应 Provider', latency_ms: 0 },
+      }))
+      return
+    }
+    if (!(prov.base_url || '').trim()) {
+      setProviderTest((prev) => ({
+        ...prev,
+        [providerId]: { ok: false, message: '请先填写 Base URL', latency_ms: 0 },
+      }))
+      return
+    }
+    setTestBusyId(providerId)
+    try {
+      // 所有绑到该 Provider 的角色模型（去重）都做推理探测
+      const boundModels = [
+        ...new Set(
+          (['worker', 'reviewer', 'observer'] as const)
+            .map((role) => settings.llm_roles[role])
+            .filter((r) => r?.provider_id === providerId)
+            .map((r) => (r.model || '').trim())
+            .filter(Boolean),
+        ),
+      ]
+      const res = await api.testLlmProvider({
+        provider_id: providerId,
+        base_url: prov.base_url,
+        env_key: prov.env_key,
+        api_key: prov.api_key === undefined ? null : prov.api_key,
+        wire_api: prov.wire_api,
+        models: boundModels,
+      })
+      setProviderTest((prev) => ({
+        ...prev,
+        [providerId]: {
+          ok: res.ok,
+          message: `${res.message}${res.latency_ms ? `（${res.latency_ms}ms）` : ''}`,
+          latency_ms: res.latency_ms,
+        },
+      }))
+    } catch (err) {
+      setProviderTest((prev) => ({
+        ...prev,
+        [providerId]: { ok: false, message: String(err), latency_ms: 0 },
+      }))
+    } finally {
+      setTestBusyId(null)
     }
   }
 
@@ -227,7 +386,7 @@ export default function SettingsPage() {
         kb_mcp_port: settings.kb_mcp_port,
         kb_mcp_token: settings.kb_mcp_token,
       })
-      setSettings({ ...settings, ...next })
+      setSettings(normalizeSettings({ ...settings, ...next }))
       const st = await api.startKbMcp({
         host: next.kb_mcp_host,
         port: next.kb_mcp_port,
@@ -345,11 +504,11 @@ export default function SettingsPage() {
     <div className="pl-44">
       <SettingsNav active={activeSection} />
 
-      <div className="max-w-2xl space-y-6">
+      <div className="w-full space-y-6 pr-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">设置</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          配置运行时资源限制、PoC Observer、代理池与 Agent 漏洞库 MCP
+          配置模型 Provider、角色分配、运行时资源、PoC Observer、代理池与 Agent 漏洞库 MCP
         </p>
       </div>
 
@@ -425,6 +584,456 @@ export default function SettingsPage() {
                   {busy ? '保存中…' : '保存设置'}
                 </Button>
                 {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+                {error && <span className="text-sm text-destructive">{error}</span>}
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card id="section-models">
+        <CardHeader>
+          <CardTitle className="text-base">模型配置</CardTitle>
+          <CardDescription>
+            添加多个 OpenAI 兼容端点（BaseURL），并为 Worker / Reviewer / Observer 指定 Provider 与模型。
+            Discover、Docker、PoC、Enten 等沿用 Worker。未配置时回退环境变量{' '}
+            <code className="text-xs">AUTOPOC_CODEX_*</code> 与宿主 <code className="text-xs">~/.codex</code>。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-6">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <Label className="text-sm font-medium">Providers</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const p: LlmProvider = {
+                        id: newProviderId(),
+                        name: `Provider ${settings.llm_providers.length + 1}`,
+                        base_url: '',
+                        wire_api: 'responses',
+                        env_key: 'OPENAI_API_KEY',
+                        api_key_set: false,
+                      }
+                      setSettings({
+                        ...settings,
+                        llm_providers: [...settings.llm_providers, p],
+                      })
+                    }}
+                  >
+                    添加 Provider
+                  </Button>
+                </div>
+                {settings.llm_providers.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    尚未添加。可直接使用环境变量 / ~/.codex，或点「添加 Provider」。
+                  </p>
+                ) : (
+                  <ul className="space-y-4">
+                    {settings.llm_providers.map((p, idx) => (
+                      <li
+                        key={p.id}
+                        className="rounded-md border border-border p-3 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-muted-foreground truncate">
+                            {providerLabel(p)}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={testBusyId === p.id}
+                              onClick={() => void testProvider(p.id)}
+                            >
+                              {testBusyId === p.id ? '测试中…' : '测试连通'}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="text-destructive"
+                              onClick={() => {
+                                const nextProviders = settings.llm_providers.filter(
+                                  (x) => x.id !== p.id,
+                                )
+                                const clearRole = (r: LlmRoleAssignment): LlmRoleAssignment =>
+                                  r.provider_id === p.id
+                                    ? { ...r, provider_id: '' }
+                                    : r
+                                setProviderModels((prev) => {
+                                  const next = { ...prev }
+                                  delete next[p.id]
+                                  return next
+                                })
+                                setProviderTest((prev) => {
+                                  const next = { ...prev }
+                                  delete next[p.id]
+                                  return next
+                                })
+                                setSettings({
+                                  ...settings,
+                                  llm_providers: nextProviders,
+                                  llm_roles: {
+                                    worker: clearRole(settings.llm_roles.worker),
+                                    reviewer: clearRole(settings.llm_roles.reviewer),
+                                    observer: clearRole(settings.llm_roles.observer),
+                                  },
+                                })
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </div>
+                        {providerTest[p.id] && (
+                          <p
+                            className={
+                              providerTest[p.id].ok
+                                ? 'text-xs text-green-400'
+                                : 'text-xs text-destructive'
+                            }
+                          >
+                            {providerTest[p.id].message}
+                          </p>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <Label>名称</Label>
+                            <Input
+                              value={p.name}
+                              placeholder="如 OpenAI / 自建网关"
+                              onChange={(e) => {
+                                const next = [...settings.llm_providers]
+                                next[idx] = { ...p, name: e.target.value }
+                                setSettings({ ...settings, llm_providers: next })
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>Wire API</Label>
+                            <Select
+                              value={p.wire_api}
+                              onValueChange={(v) => {
+                                if (v == null) return
+                                const next = [...settings.llm_providers]
+                                next[idx] = {
+                                  ...p,
+                                  wire_api: v === 'chat' ? 'chat' : 'responses',
+                                }
+                                setSettings({ ...settings, llm_providers: next })
+                              }}
+                            >
+                              <SelectTrigger className="w-full min-w-0">
+                                <SelectValue>
+                                  {p.wire_api === 'chat' ? 'chat' : 'responses'}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent
+                                alignItemWithTrigger={false}
+                                align="start"
+                                className="w-(--anchor-width)"
+                              >
+                                <SelectItem value="responses">responses</SelectItem>
+                                <SelectItem value="chat">chat</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1.5 sm:col-span-2">
+                            <Label>Base URL</Label>
+                            <Input
+                              value={p.base_url}
+                              placeholder="https://api.openai.com/v1"
+                              onChange={(e) => {
+                                const next = [...settings.llm_providers]
+                                next[idx] = { ...p, base_url: e.target.value }
+                                setSettings({ ...settings, llm_providers: next })
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>环境变量名</Label>
+                            <Input
+                              value={p.env_key}
+                              placeholder="OPENAI_API_KEY"
+                              onChange={(e) => {
+                                const next = [...settings.llm_providers]
+                                next[idx] = { ...p, env_key: e.target.value }
+                                setSettings({ ...settings, llm_providers: next })
+                              }}
+                            />
+                            <p className="text-xs text-muted-foreground">
+                              未填明文 Key 时从此环境变量读取
+                            </p>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label>API Key（可选）</Label>
+                            <Input
+                              type="password"
+                              autoComplete="new-password"
+                              value={p.api_key ?? ''}
+                              placeholder={
+                                p.api_key_set
+                                  ? '已保存，留空保留；输入新值覆盖'
+                                  : '可选，写入后落库'
+                              }
+                              onChange={(e) => {
+                                const next = [...settings.llm_providers]
+                                next[idx] = { ...p, api_key: e.target.value }
+                                setSettings({ ...settings, llm_providers: next })
+                              }}
+                            />
+                            {p.api_key_set && (
+                              <button
+                                type="button"
+                                className="text-xs text-muted-foreground underline"
+                                onClick={() => {
+                                  const next = [...settings.llm_providers]
+                                  next[idx] = { ...p, api_key: '' }
+                                  setSettings({ ...settings, llm_providers: next })
+                                }}
+                              >
+                                清除已保存的 Key
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <Separator />
+
+              <div className="space-y-3">
+                <Label className="text-sm font-medium">角色分配</Label>
+                <div className="space-y-4">
+                  {LLM_ROLE_LABELS.map((role) => {
+                    const assign = settings.llm_roles[role.id] ?? EMPTY_ROLE
+                    return (
+                      <div
+                        key={role.id}
+                        className="rounded-md border border-border p-3 space-y-3"
+                      >
+                        <div>
+                          <p className="text-sm font-medium">{role.label}</p>
+                          <p className="text-xs text-muted-foreground">{role.hint}</p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="space-y-1.5 min-w-0">
+                            <Label>Provider</Label>
+                            <Select
+                              value={assign.provider_id || '__none__'}
+                              onValueChange={(v) => {
+                                if (v == null) return
+                                const provider_id = v === '__none__' ? '' : v
+                                setSettings({
+                                  ...settings,
+                                  llm_roles: {
+                                    ...settings.llm_roles,
+                                    [role.id]: {
+                                      ...assign,
+                                      provider_id,
+                                      model: provider_id ? assign.model : '',
+                                    },
+                                  },
+                                })
+                                setModelsError(null)
+                              }}
+                            >
+                              <SelectTrigger className="w-full min-w-0">
+                                <SelectValue>
+                                  {assign.provider_id
+                                    ? providerLabel(
+                                        settings.llm_providers.find(
+                                          (x) => x.id === assign.provider_id,
+                                        ),
+                                        assign.provider_id,
+                                      )
+                                    : '未绑定（环境默认）'}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent
+                                alignItemWithTrigger={false}
+                                align="start"
+                                className="w-(--anchor-width)"
+                              >
+                                <SelectItem value="__none__">未绑定（环境默认）</SelectItem>
+                                {settings.llm_providers.map((prov) => (
+                                  <SelectItem key={prov.id} value={prov.id}>
+                                    {providerLabel(prov)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1.5 min-w-0 sm:col-span-1">
+                            <Label>模型名</Label>
+                            <div className="flex gap-2 min-w-0">
+                              {assign.provider_id &&
+                              (providerModels[assign.provider_id]?.length ?? 0) > 0 ? (
+                                <Select
+                                  value={assign.model || undefined}
+                                  onValueChange={(v) => {
+                                    if (v == null) return
+                                    setSettings({
+                                      ...settings,
+                                      llm_roles: {
+                                        ...settings.llm_roles,
+                                        [role.id]: { ...assign, model: v },
+                                      },
+                                    })
+                                  }}
+                                >
+                                  <SelectTrigger className="w-full min-w-0 flex-1">
+                                    <SelectValue>
+                                      {assign.model || '选择模型'}
+                                    </SelectValue>
+                                  </SelectTrigger>
+                                  <SelectContent
+                                    alignItemWithTrigger={false}
+                                    align="start"
+                                    className="w-(--anchor-width) max-h-72"
+                                  >
+                                    {assign.model &&
+                                      !providerModels[assign.provider_id]?.includes(
+                                        assign.model,
+                                      ) && (
+                                        <SelectItem value={assign.model}>
+                                          {assign.model}（当前）
+                                        </SelectItem>
+                                      )}
+                                    {providerModels[assign.provider_id]?.map((m) => (
+                                      <SelectItem key={m} value={m}>
+                                        {m}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              ) : (
+                                <Input
+                                  className="min-w-0 flex-1"
+                                  value={assign.model}
+                                  placeholder="如 gpt-4o"
+                                  disabled={!assign.provider_id}
+                                  list={
+                                    assign.provider_id
+                                      ? `llm-models-${role.id}`
+                                      : undefined
+                                  }
+                                  onChange={(e) =>
+                                    setSettings({
+                                      ...settings,
+                                      llm_roles: {
+                                        ...settings.llm_roles,
+                                        [role.id]: {
+                                          ...assign,
+                                          model: e.target.value,
+                                        },
+                                      },
+                                    })
+                                  }
+                                />
+                              )}
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="shrink-0"
+                                disabled={
+                                  !assign.provider_id || modelsBusyId === assign.provider_id
+                                }
+                                onClick={() => void fetchProviderModels(assign.provider_id)}
+                              >
+                                {modelsBusyId === assign.provider_id ? '拉取中…' : '获取模型'}
+                              </Button>
+                            </div>
+                            {assign.provider_id && (
+                              <datalist id={`llm-models-${role.id}`}>
+                                {(providerModels[assign.provider_id] ?? []).map((m) => (
+                                  <option key={m} value={m} />
+                                ))}
+                              </datalist>
+                            )}
+                            {assign.provider_id &&
+                              (providerModels[assign.provider_id]?.length ?? 0) > 0 && (
+                                <Input
+                                  className="mt-1.5"
+                                  value={assign.model}
+                                  placeholder="或手动输入模型名"
+                                  onChange={(e) =>
+                                    setSettings({
+                                      ...settings,
+                                      llm_roles: {
+                                        ...settings.llm_roles,
+                                        [role.id]: {
+                                          ...assign,
+                                          model: e.target.value,
+                                        },
+                                      },
+                                    })
+                                  }
+                                />
+                              )}
+                          </div>
+                          <div className="space-y-1.5 min-w-0">
+                            <Label>Reasoning</Label>
+                            <Select
+                              value={assign.reasoning_effort || '__default__'}
+                              onValueChange={(v) => {
+                                if (v == null) return
+                                setSettings({
+                                  ...settings,
+                                  llm_roles: {
+                                    ...settings.llm_roles,
+                                    [role.id]: {
+                                      ...assign,
+                                      reasoning_effort: v === '__default__' ? '' : v,
+                                    },
+                                  },
+                                })
+                              }}
+                            >
+                              <SelectTrigger className="w-full min-w-0">
+                                <SelectValue>
+                                  {assign.reasoning_effort || '默认（不覆盖）'}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent
+                                alignItemWithTrigger={false}
+                                align="start"
+                                className="w-(--anchor-width)"
+                              >
+                                <SelectItem value="__default__">默认（不覆盖）</SelectItem>
+                                <SelectItem value="minimal">minimal</SelectItem>
+                                <SelectItem value="low">low</SelectItem>
+                                <SelectItem value="medium">medium</SelectItem>
+                                <SelectItem value="high">high</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <Button onClick={save} disabled={busy}>
+                  {busy ? '保存中…' : '保存设置'}
+                </Button>
+                {saved && <span className="text-sm text-green-400">已保存 ✓</span>}
+                {modelsMsg && <span className="text-sm text-green-400">{modelsMsg}</span>}
+                {modelsError && <span className="text-sm text-destructive">{modelsError}</span>}
                 {error && <span className="text-sm text-destructive">{error}</span>}
               </div>
             </div>
@@ -1007,7 +1616,7 @@ function LogCleanCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="space-y-1.5 max-w-xs">
+        <div className="space-y-1.5">
           <Label htmlFor="log-retention">自动清理保留天数</Label>
           <Input
             id="log-retention"
@@ -1143,7 +1752,7 @@ function ImageCleanCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
-        <div className="grid gap-4 sm:grid-cols-2 max-w-xl">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="image-prune-mode">清理模式</Label>
             <Select
@@ -1192,7 +1801,7 @@ function ImageCleanCard({
           自动模式结束后仍会额外轻量清理悬空镜像。
         </p>
 
-        <div className="space-y-1.5 max-w-xs">
+        <div className="space-y-1.5">
           <Label htmlFor="image-prune-max-gb">仅清理小于（GB）</Label>
           <Input
             id="image-prune-max-gb"

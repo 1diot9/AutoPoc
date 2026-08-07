@@ -15,6 +15,7 @@ from ..config import settings
 from .commentary_watchdog import CommentaryLoopWatchdog
 from .docker_observer import DockerObserverConfig, DockerObserverRuntime
 from .live_log import live_log, simplify_codex_event
+from .llm_settings import ResolvedLlm
 from .poc_observer import PocObserverConfig, PocObserverRuntime
 
 SESSION_RE = re.compile(r"session id:\s*([0-9a-fA-F-]{8,})", re.IGNORECASE)
@@ -354,22 +355,31 @@ def load_prompt(name: str, *, with_hygiene: bool = True) -> str:
     return text
 
 
-def _provider_config_overrides() -> list[str]:
+def _provider_config_overrides(llm: ResolvedLlm | None = None) -> list[str]:
     """内联 -c provider 配置；exec / resume 必须逐字一致。"""
-    if not settings.codex_base_url:
-        overrides: list[str] = []
+    if llm is not None:
+        base = (llm.base_url or "").strip()
+        wire = (llm.wire_api or "responses").strip() or "responses"
+        env_key = (llm.env_key or "OPENAI_API_KEY").strip() or "OPENAI_API_KEY"
+        effort = (llm.reasoning_effort or "").strip()
     else:
+        base = (settings.codex_base_url or "").strip()
         wire = settings.codex_wire_api or "responses"
         env_key = settings.codex_env_key or "OPENAI_API_KEY"
+        effort = (settings.codex_reasoning_effort or "").strip()
+
+    if not base:
+        overrides: list[str] = []
+    else:
         overrides = [
             'model_provider="custom"',
             'model_providers.custom.name="custom"',
             f'model_providers.custom.wire_api="{wire}"',
-            f'model_providers.custom.base_url="{settings.codex_base_url}"',
+            f'model_providers.custom.base_url="{base}"',
             f'model_providers.custom.env_key="{env_key}"',
         ]
-    if settings.codex_reasoning_effort:
-        overrides.append(f'model_reasoning_effort="{settings.codex_reasoning_effort}"')
+    if effort:
+        overrides.append(f'model_reasoning_effort="{effort}"')
     return overrides
 
 
@@ -379,6 +389,7 @@ def _build_cmd(
     session_id: str | None,
     *,
     output_file: Path | None = None,
+    llm: ResolvedLlm | None = None,
 ) -> list[str]:
     """构造 codex CLI 命令（对齐 codex-cli skill）。
 
@@ -398,10 +409,16 @@ def _build_cmd(
         cmd.append("--dangerously-bypass-approvals-and-sandbox")
     if settings.skip_git_repo_check:
         cmd.append("--skip-git-repo-check")
-    if settings.codex_model:
-        cmd += ["--model", settings.codex_model]
 
-    for override in _provider_config_overrides():
+    model = ""
+    if llm is not None:
+        model = (llm.model or "").strip()
+    elif settings.codex_model:
+        model = settings.codex_model.strip()
+    if model:
+        cmd += ["--model", model]
+
+    for override in _provider_config_overrides(llm):
         cmd += ["-c", override]
 
     if output_file is not None:
@@ -564,6 +581,7 @@ class CodexRunner:
         needs_conclude: Callable[[CodexResult], bool] | None = None,
         cancel_event: threading.Event | None = None,
         observer: ObserverConfig | None = None,
+        llm: ResolvedLlm | None = None,
     ) -> CodexResult:
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
@@ -653,6 +671,7 @@ class CodexRunner:
                 cancel_event=cancel_event,
                 observer=observer if (observer and observer.enabled) else None,
                 observer_interrupts_remaining=max_interrupts - intervenes,
+                llm=llm,
             )
             _accumulate_tokens(result)
             if result.stdout:
@@ -805,6 +824,7 @@ class CodexRunner:
                     on_session=on_session,
                     stream_label=f"{stream_label}:conclude",
                     cancel_event=cancel_event,
+                    llm=llm,
                 )
                 _accumulate_tokens(conclude)
                 if conclude.cancelled or (
@@ -886,6 +906,7 @@ class CodexRunner:
         cancel_event: threading.Event | None = None,
         observer: ObserverConfig | None = None,
         observer_interrupts_remaining: int = 0,
+        llm: ResolvedLlm | None = None,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
         out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
@@ -895,8 +916,11 @@ class CodexRunner:
             except OSError:
                 pass
 
-        cmd = _build_cmd(prompt, cwd, session_id, output_file=out_file)
+        cmd = _build_cmd(prompt, cwd, session_id, output_file=out_file, llm=llm)
         env = os.environ.copy()
+        if llm is not None and (llm.api_key or "").strip():
+            env_key = (llm.env_key or "OPENAI_API_KEY").strip() or "OPENAI_API_KEY"
+            env[env_key] = llm.api_key.strip()
         started = time.time()
         # resume 时 rollout 已有历史用量；本轮只用 delta，避免与上一轮叠加重复
         usage_baseline = (

@@ -13,6 +13,7 @@ from .. import paths, poc_memory
 from ..aliases import parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
+from ..llm_settings import resolve_role_llm_from_db
 from ..metrics import record_vuln_outcome
 from ..poc_observer import PocObserverConfig
 from .review import format_review_feedback_context
@@ -471,6 +472,7 @@ class PocMixin:
                 needs_conclude=needs_conclude,
                 cancel_event=cancel_event,
                 observer=observer_cfg,
+                llm=resolve_role_llm_from_db("worker"),
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):

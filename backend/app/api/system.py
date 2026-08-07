@@ -7,6 +7,10 @@ from ..schemas import (
     HostStatsOut,
     KbMcpStartRequest,
     KbMcpStatusOut,
+    LlmListModelsOut,
+    LlmListModelsRequest,
+    LlmTestOut,
+    LlmTestRequest,
     LogCleanResult,
     PocProxyBatchCreate,
     PocProxyBatchError,
@@ -59,12 +63,23 @@ def tokens_daily(days: int = 30):
 
 @router.get("/settings", response_model=SettingsOut)
 def get_settings(db: Session = Depends(get_db)):
+    from ..services.llm_settings import settings_out_from_row
+
     row = db.query(AppSettings).first()
-    return SettingsOut.model_validate(row)
+    return settings_out_from_row(row)
 
 
 @router.put("/settings", response_model=SettingsOut)
 def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
+    from ..services.llm_settings import (
+        dump_providers_json,
+        dump_roles_json,
+        load_providers_raw,
+        merge_providers_update,
+        settings_out_from_row,
+        validate_and_dump_roles,
+    )
+
     row = db.query(AppSettings).first()
     data = body.model_dump(exclude_unset=True)
     if "kb_mcp_port" in data and data["kb_mcp_port"] is not None:
@@ -123,6 +138,32 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         if max_gb < 0 or max_gb > 500:
             raise HTTPException(400, "docker_image_prune_max_gb 必须在 0–500（0 = 不限制）")
         data["docker_image_prune_max_gb"] = clamp_max_gb(max_gb)
+
+    # LLM：先合并 providers，再校验 roles 引用
+    providers_payload = data.pop("llm_providers", None)
+    roles_payload = data.pop("llm_roles", None)
+    final_providers = load_providers_raw(row)
+    if providers_payload is not None:
+        try:
+            final_providers = merge_providers_update(
+                load_providers_raw(row),
+                body.llm_providers or [],
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        data["llm_providers"] = dump_providers_json(final_providers)
+    if roles_payload is not None:
+        provider_ids = {
+            str(p.get("id") or "").strip()
+            for p in final_providers
+            if str(p.get("id") or "").strip()
+        }
+        try:
+            roles_dump = validate_and_dump_roles(body.llm_roles or {}, provider_ids)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        data["llm_roles"] = dump_roles_json(roles_dump)
+
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()
@@ -147,7 +188,45 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
             keep=int(row.backup_keep),
             backup_dir=str(row.backup_dir or ""),
         )
-    return SettingsOut.model_validate(row)
+    return settings_out_from_row(row)
+
+
+@router.post("/llm/models", response_model=LlmListModelsOut)
+def list_llm_models(body: LlmListModelsRequest, db: Session = Depends(get_db)):
+    """拉取 OpenAI 兼容 Provider 的可用模型列表（GET …/models）。"""
+    from ..services.llm_settings import list_provider_models
+
+    row = db.query(AppSettings).first()
+    try:
+        models, source = list_provider_models(
+            row,
+            provider_id=body.provider_id or "",
+            base_url=body.base_url,
+            env_key=body.env_key,
+            api_key=body.api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return LlmListModelsOut(models=models, source=source, count=len(models))
+
+
+@router.post("/llm/test", response_model=LlmTestOut)
+def test_llm_provider(body: LlmTestRequest, db: Session = Depends(get_db)):
+    """测试 Provider 连通性（GET /models；可选再探测 chat/responses）。"""
+    from ..services.llm_settings import test_provider_connection
+
+    row = db.query(AppSettings).first()
+    result = test_provider_connection(
+        row,
+        provider_id=body.provider_id or "",
+        base_url=body.base_url,
+        env_key=body.env_key,
+        api_key=body.api_key,
+        wire_api=body.wire_api,
+        model=body.model,
+        models=list(body.models or []),
+    )
+    return LlmTestOut.model_validate(result)
 
 
 @router.get("/proxies", response_model=list[PocProxyOut])

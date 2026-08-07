@@ -239,6 +239,76 @@ class AutoCompletedListOut(BaseModel):
     items: list[AutoCompletedEntryOut] = []
 
 
+class LlmProviderOut(BaseModel):
+    id: str
+    name: str
+    base_url: str = ""
+    wire_api: str = "responses"
+    env_key: str = "OPENAI_API_KEY"
+    api_key_set: bool = False
+
+
+class LlmProviderIn(BaseModel):
+    id: str
+    name: str
+    base_url: str = ""
+    wire_api: str = "responses"
+    env_key: str = "OPENAI_API_KEY"
+    # None / 省略 = 保留原值；"" = 清除；非空 = 写入
+    api_key: str | None = None
+
+
+class LlmRoleAssignment(BaseModel):
+    provider_id: str = ""
+    model: str = ""
+    reasoning_effort: str = ""
+
+
+class LlmListModelsRequest(BaseModel):
+    provider_id: str = ""
+    # 草稿覆盖（未保存的 Provider 编辑也可拉取）
+    base_url: str | None = None
+    env_key: str | None = None
+    # None = 用库内密钥；"" = 仅环境变量
+    api_key: str | None = None
+
+
+class LlmListModelsOut(BaseModel):
+    models: list[str]
+    source: str = ""
+    count: int = 0
+
+
+class LlmTestRequest(BaseModel):
+    provider_id: str = ""
+    base_url: str | None = None
+    env_key: str | None = None
+    api_key: str | None = None
+    wire_api: str | None = None
+    # 角色绑定的模型列表；非空则在 /models 成功后逐一探测
+    models: list[str] = []
+    # 兼容旧字段：并入 models
+    model: str | None = None
+
+
+class LlmTestProbeResult(BaseModel):
+    model: str
+    ok: bool
+    message: str = ""
+    probe: str = ""  # chat | responses
+
+
+class LlmTestOut(BaseModel):
+    ok: bool
+    latency_ms: int = 0
+    message: str = ""
+    models_url: str = ""
+    model_count: int | None = None
+    has_api_key: bool = False
+    probe: str = "models"  # models | chat | responses | mixed
+    probe_results: list[LlmTestProbeResult] = []
+
+
 class SettingsOut(BaseModel):
     max_concurrent_vuln_phases: int
     default_container_memory: str
@@ -269,6 +339,8 @@ class SettingsOut(BaseModel):
     docker_memory_top_k: int = 3
     poc_memory_enabled: bool = True
     metrics_cohort: str = "baseline"
+    llm_providers: list[LlmProviderOut] = []
+    llm_roles: dict[str, LlmRoleAssignment] = {}
 
     model_config = {"from_attributes": True}
 
@@ -303,6 +375,8 @@ class SettingsUpdate(BaseModel):
     docker_memory_top_k: int | None = None
     poc_memory_enabled: bool | None = None
     metrics_cohort: str | None = None
+    llm_providers: list[LlmProviderIn] | None = None
+    llm_roles: dict[str, LlmRoleAssignment] | None = None
 
 
 class PocProxyOut(BaseModel):

@@ -147,3 +147,17 @@ def responses_url(base_url: str) -> str:
     if base.endswith("/responses"):
         return base
     return f"{base}/responses"
+
+
+def models_url(base_url: str) -> str:
+    """OpenAI-compatible ``GET …/models`` URL from a chat/responses base."""
+    base = (base_url or "").rstrip("/")
+    if not base:
+        return "https://api.openai.com/v1/models"
+    if base.endswith("/models"):
+        return base
+    for suffix in ("/chat/completions", "/completions", "/responses"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+            break
+    return f"{base}/models"

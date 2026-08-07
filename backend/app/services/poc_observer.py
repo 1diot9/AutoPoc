@@ -437,11 +437,8 @@ def call_observer_llm(
     rule_evidence: list[str],
 ) -> ObserverLlmDecision:
     """Independent one-shot LLM call. Never resumes the PoC Codex session."""
-    from .codex_llm_config import (
-        chat_completions_url,
-        resolve_codex_llm_endpoint,
-        responses_url,
-    )
+    from .codex_llm_config import chat_completions_url, responses_url
+    from .llm_settings import resolve_role_llm_from_db, resolved_to_endpoint
 
     prompt_body = _load_observer_prompt()
     payload_ctx = {
@@ -458,13 +455,14 @@ def call_observer_llm(
         + "\n```\n"
     )
 
-    endpoint = resolve_codex_llm_endpoint()
-    if endpoint is None:
+    resolved = resolve_role_llm_from_db("observer")
+    if resolved is None or (not resolved.base_url and not resolved.api_key):
         return ObserverLlmDecision(
             decision="continue",
             message="",
-            error="无 API 端点/密钥（AUTOPOC_CODEX_* 与 ~/.codex 均未配置）",
+            error="无 API 端点/密钥（设置中的 Observer 模型 / AUTOPOC_CODEX_* / ~/.codex 均未配置）",
         )
+    endpoint = resolved_to_endpoint(resolved)
 
     base = endpoint.base_url
     model = endpoint.model

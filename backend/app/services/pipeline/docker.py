@@ -15,6 +15,7 @@ from .. import docker_memory
 from ..docker_observer import DockerObserverConfig
 from ..docker_service import build_target_url, docker_service
 from ..live_log import live_log
+from ..llm_settings import resolve_role_llm_from_db
 from ..metrics import record_vuln_outcome
 from .util import (
     commentary_loop_error_text,
@@ -339,6 +340,7 @@ class DockerMixin:
                 needs_conclude=needs_conclude,
                 cancel_event=cancel_event,
                 observer=observer_cfg,
+                llm=resolve_role_llm_from_db("worker"),
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):

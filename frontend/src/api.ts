@@ -240,6 +240,23 @@ export type TokenDaily = {
   series: TokenDailyPoint[]
 }
 
+export type LlmProvider = {
+  id: string
+  name: string
+  base_url: string
+  wire_api: 'responses' | 'chat'
+  env_key: string
+  api_key_set: boolean
+  /** 仅前端草稿：undefined=未改动（保存时传 null 保留）；''=清除；非空=写入 */
+  api_key?: string | null
+}
+
+export type LlmRoleAssignment = {
+  provider_id: string
+  model: string
+  reasoning_effort: string
+}
+
 export type AppSettings = {
   max_concurrent_vuln_phases: number
   default_container_memory: string
@@ -270,6 +287,8 @@ export type AppSettings = {
   docker_memory_top_k: number
   poc_memory_enabled: boolean
   metrics_cohort: string
+  llm_providers: LlmProvider[]
+  llm_roles: Record<'worker' | 'reviewer' | 'observer', LlmRoleAssignment>
 }
 
 export type BackupFile = {
@@ -714,6 +733,38 @@ export const api = {
   updateSettings: (body: Partial<AppSettings>) =>
     request<AppSettings>('/api/system/settings', {
       method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  listLlmModels: (body: {
+    provider_id?: string
+    base_url?: string | null
+    env_key?: string | null
+    api_key?: string | null
+  }) =>
+    request<{ models: string[]; source: string; count: number }>('/api/system/llm/models', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testLlmProvider: (body: {
+    provider_id?: string
+    base_url?: string | null
+    env_key?: string | null
+    api_key?: string | null
+    wire_api?: string | null
+    models?: string[]
+    model?: string | null
+  }) =>
+    request<{
+      ok: boolean
+      latency_ms: number
+      message: string
+      models_url: string
+      model_count: number | null
+      has_api_key: boolean
+      probe: string
+      probe_results: { model: string; ok: boolean; message: string; probe: string }[]
+    }>('/api/system/llm/test', {
+      method: 'POST',
       body: JSON.stringify(body),
     }),
   listProxies: () => request<PocProxy[]>('/api/system/proxies'),

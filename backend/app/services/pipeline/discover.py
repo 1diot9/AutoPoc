@@ -12,6 +12,7 @@ from ..aliases import dumps_aliases, parse_aliases
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..crawler_service import crawl_vulnerabilities, write_vulnerabilities_json
 from ..live_log import live_log
+from ..llm_settings import resolve_role_llm_from_db
 from ...component_label import normalize_component_label
 from .util import (
     extract_cve_id,
@@ -340,6 +341,7 @@ class DiscoverMixin:
             conclude_prompt=conclude_prompt,
             conclude_timeout=settings.codex_timeout_conclude,
             needs_conclude=needs_conclude,
+            llm=resolve_role_llm_from_db("worker"),
         )
 
         vulns_data: list[dict[str, Any]] = []
@@ -531,6 +533,7 @@ class DiscoverMixin:
                 conclude_prompt=conclude_prompt,
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
+                llm=resolve_role_llm_from_db("worker"),
             )
         except Exception as exc:  # noqa: BLE001
             live_log.append(
@@ -730,6 +733,7 @@ class DiscoverMixin:
             conclude_prompt=conclude_prompt,
             conclude_timeout=settings.codex_timeout_conclude,
             needs_conclude=needs_conclude,
+            llm=resolve_role_llm_from_db("worker"),
         )
 
         vulns_data: list[dict[str, Any]] = []

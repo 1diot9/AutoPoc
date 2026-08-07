@@ -15,6 +15,7 @@ from ..aliases import parse_aliases
 from ..codex_runner import codex_runner, load_prompt
 from ..enten_exp import has_enten_pair
 from ..live_log import live_log
+from ..llm_settings import resolve_role_llm_from_db
 from .util import poc_has_enten_pair
 
 
@@ -190,6 +191,7 @@ class ExtraArtifactsMixin:
                 stream_label=f"enten:{identifier}",
                 on_session=persist_session,
                 cancel_event=cancel_event,
+                llm=resolve_role_llm_from_db("worker"),
             )
 
             ok = has_enten_pair(exp)
@@ -332,6 +334,7 @@ class ExtraArtifactsMixin:
                 stream_label=f"custom:{tpl.name}:{identifier}",
                 on_session=persist_session,
                 cancel_event=cancel_event,
+                llm=resolve_role_llm_from_db("worker"),
             )
 
             ok = custom_artifacts.custom_single_file_present(work, tpl.name, tpl.ext)
