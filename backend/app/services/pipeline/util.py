@@ -81,9 +81,16 @@ def lab_container_naming(identifier: str | None, vuln_id: int | None = None) -> 
     - 主服务：``autopoc-{slug}``
     - 附属：``autopoc-{slug}-{service}``（mysql / postgres / redis …）
     - compose project：``autopoc-{slug}``
+    - Benchmark overlay 时前缀为 ``autopoc-bm{run8}-{slug}``，避免与生产靶场撞名
     """
+    from ..benchmark_context import get_overlay
+
     slug = lab_name_slug(identifier, vuln_id)
-    prefix = f"autopoc-{slug}"
+    overlay = get_overlay()
+    if overlay is not None and overlay.naming_prefix:
+        prefix = f"{overlay.naming_prefix}-{slug}"
+    else:
+        prefix = f"autopoc-{slug}"
     return {
         "slug": slug,
         "prefix": prefix,

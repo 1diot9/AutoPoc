@@ -650,3 +650,71 @@ class KbImportResultOut(BaseModel):
     warnings: list[str] = []
     errors: list[str] = []
     message: str = ""
+
+
+# --- Benchmark ---
+
+class BenchmarkSwitches(BaseModel):
+    docker_memory: bool = True
+    poc_memory: bool = True
+    reviewer: bool = True
+    observer: bool = True
+
+
+class BenchmarkSuiteIn(BaseModel):
+    name: str
+    type: str | None = "custom"
+    vuln_ids: list[int]
+    notes: str | None = None
+
+
+class BenchmarkSuiteUpdate(BaseModel):
+    name: str | None = None
+    type: str | None = None
+    vuln_ids: list[int] | None = None
+    notes: str | None = None
+
+
+class BenchmarkSuiteOut(BaseModel):
+    id: str
+    name: str
+    type: str = "custom"
+    vuln_ids: list[int]
+    notes: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    messages: list[str] = []
+
+
+class BenchmarkQueueItemIn(BaseModel):
+    id: str | None = None
+    suite_id: str
+    label: str | None = None
+    switches: BenchmarkSwitches = BenchmarkSwitches()
+
+
+class BenchmarkQueueOut(BaseModel):
+    items: list[BenchmarkQueueItemIn]
+
+
+class BenchmarkStartIn(BaseModel):
+    suite_id: str
+    switches: BenchmarkSwitches = BenchmarkSwitches()
+    label: str | None = None
+
+
+class BenchmarkQueueRunIn(BaseModel):
+    from_index: int = 0
+
+
+class BenchmarkStatusOut(BaseModel):
+    running: bool
+    stopping: bool = False
+    paused: bool = False
+    active: dict | None = None
+
+
+class BenchmarkValidateOut(BaseModel):
+    ok: bool
+    messages: list[str] = []
+    groups: dict[str, list[int]] = {}

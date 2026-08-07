@@ -619,6 +619,7 @@ class AutoMixin:
         *,
         max_resumes: int,
         identifier: str,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[bool, int]:
         """
         每次尝试（含首次）：commentary 死循环 → 一律全新；
@@ -627,13 +628,14 @@ class AutoMixin:
         poc 磁盘完成度仍由 `_phase_poc` 注入 focus 提示词。
         返回 (是否成功, 总尝试次数)。
         """
+        stop = cancel_event if cancel_event is not None else self._auto_stop
         with SessionLocal() as db:
             sem = self._semaphore(db)
 
         attempts = 0
         failure_count = 0  # 仅真实失败计入；用户中断不计入
         while True:
-            if self._auto_stop.is_set():
+            if stop.is_set():
                 return False, attempts
             attempts += 1
             loop_force_fresh = self._latest_phase_was_commentary_loop(vuln_id, phase)
@@ -666,15 +668,15 @@ class AutoMixin:
             with sem:
                 if phase == "docker":
                     ok = self._phase_docker(
-                        vuln_id, resume=resume, cancel_event=self._auto_stop
+                        vuln_id, resume=resume, cancel_event=stop
                     )
                 else:
                     ok = self._phase_poc(
-                        vuln_id, resume=resume, cancel_event=self._auto_stop
+                        vuln_id, resume=resume, cancel_event=stop
                     )
             if ok:
                 return True, attempts
-            if self._auto_stop.is_set():
+            if stop.is_set():
                 counted = (
                     f"（已计失败 {failure_count}/{max_resumes}）"
                     if failure_count
@@ -754,6 +756,8 @@ class AutoMixin:
                 if v.id in skip or v.id in active_ids:
                     continue
                 if v.job and v.job.mode == "closed_source":
+                    continue
+                if v.job and v.job.mode == "benchmark":
                     continue
                 if sev_allow and (v.severity or "").strip().lower() not in sev_allow:
                     continue

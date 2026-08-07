@@ -210,9 +210,14 @@ class PocMixin:
             memory_write_reason: str | None = None
             with SessionLocal() as mdb:
                 limits_row = mdb.query(AppSettings).first()
-                mem_on = True if limits_row is None else bool(
-                    getattr(limits_row, "poc_memory_enabled", True)
+                from ..benchmark_context import effective_poc_memory_enabled
+
+                db_mem = (
+                    None
+                    if limits_row is None
+                    else bool(getattr(limits_row, "poc_memory_enabled", True))
                 )
+                mem_on = effective_poc_memory_enabled(db_mem)
                 should_write_memory, memory_write_reason = (
                     poc_memory.should_write_poc_memory(
                         work,
@@ -411,9 +416,14 @@ class PocMixin:
                 )
             )
             observer_cfg: PocObserverConfig | None = None
-            if settings_row is None or bool(
-                getattr(settings_row, "poc_observer_enabled", True)
-            ):
+            from ..benchmark_context import effective_poc_observer_enabled
+
+            db_obs = (
+                None
+                if settings_row is None
+                else bool(getattr(settings_row, "poc_observer_enabled", True))
+            )
+            if effective_poc_observer_enabled(db_obs):
                 window = int(
                     getattr(settings_row, "poc_observer_window_turns", 6)
                     if settings_row
@@ -430,9 +440,7 @@ class PocMixin:
                     else 2
                 )
                 observer_cfg = PocObserverConfig(
-                    enabled=True if settings_row is None else bool(
-                        settings_row.poc_observer_enabled
-                    ),
+                    enabled=True,
                     window_turns=max(1, min(30, window)),
                     max_interrupts=max(0, min(10, max_intr)),
                     cooldown_turns=max(0, min(20, cooldown)),
@@ -616,9 +624,14 @@ class PocMixin:
             return
         with SessionLocal() as db:
             row = db.query(AppSettings).first()
-            enabled = True if row is None else bool(
-                getattr(row, "poc_memory_enabled", True)
+            from ..benchmark_context import effective_poc_memory_enabled
+
+            db_mem = (
+                None
+                if row is None
+                else bool(getattr(row, "poc_memory_enabled", True))
             )
+            enabled = effective_poc_memory_enabled(db_mem)
         if not enabled:
             return
         component = vuln.component or (
@@ -759,7 +772,14 @@ class PocMixin:
     ) -> dict[str, Any] | None:
         """Reviewer 正常通过后才允许将本轮候选发布为跨漏洞条目。"""
         row = db.query(AppSettings).first()
-        if row is not None and not bool(getattr(row, "poc_memory_enabled", True)):
+        from ..benchmark_context import effective_poc_memory_enabled
+
+        db_mem = (
+            None
+            if row is None
+            else bool(getattr(row, "poc_memory_enabled", True))
+        )
+        if not effective_poc_memory_enabled(db_mem):
             return None
         component = vuln.component or (
             vuln.job.component if getattr(vuln, "job", None) else None

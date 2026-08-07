@@ -204,7 +204,15 @@ def clear_review_artifacts(work: Path) -> list[str]:
 # --- Memory（跨漏洞，按组件目录存 Markdown）---
 
 def memory_dir() -> Path:
-    """Docker 构建记忆根目录：data/memory/docker/"""
+    """Docker 构建记忆根目录：data/memory/docker/（Benchmark overlay 时用 run 私有根）。"""
+    from .benchmark_context import get_overlay
+
+    overlay = get_overlay()
+    if overlay is not None:
+        path = overlay.memory_root / "docker"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     from ..config import DATA_DIR
 
     path = DATA_DIR / "memory" / "docker"
@@ -219,7 +227,15 @@ def memory_component_dir(component_slug: str) -> Path:
 
 
 def poc_memory_dir() -> Path:
-    """PoC 复现记忆根目录：data/memory/poc/"""
+    """PoC 复现记忆根目录：data/memory/poc/（Benchmark overlay 时用 run 私有根）。"""
+    from .benchmark_context import get_overlay
+
+    overlay = get_overlay()
+    if overlay is not None:
+        path = overlay.memory_root / "poc"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     from ..config import DATA_DIR
 
     path = DATA_DIR / "memory" / "poc"
@@ -231,6 +247,80 @@ def poc_memory_component_dir(component_slug: str) -> Path:
     path = poc_memory_dir() / (component_slug or "unknown")
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+# --- Benchmark 跑分 ---
+
+def benchmark_dir() -> Path:
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "benchmark"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_suites_dir() -> Path:
+    path = benchmark_dir() / "suites"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_suite_path(suite_id: str) -> Path:
+    return benchmark_suites_dir() / f"{suite_id}.json"
+
+
+def benchmark_queue_path() -> Path:
+    return benchmark_dir() / "queue.json"
+
+
+def benchmark_runs_dir() -> Path:
+    path = benchmark_dir() / "runs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_run_dir(run_id: str) -> Path:
+    path = benchmark_runs_dir() / run_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_run_manifest_path(run_id: str) -> Path:
+    return benchmark_run_dir(run_id) / "manifest.json"
+
+
+def benchmark_run_summary_path(run_id: str) -> Path:
+    return benchmark_run_dir(run_id) / "summary.json"
+
+
+def benchmark_run_live_log_path(run_id: str) -> Path:
+    return benchmark_run_dir(run_id) / "live.log"
+
+
+def benchmark_run_live_events_path(run_id: str) -> Path:
+    return benchmark_run_dir(run_id) / "live.events.jsonl"
+
+
+def benchmark_run_memory_root(run_id: str) -> Path:
+    path = benchmark_run_dir(run_id) / "memory"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_run_results_dir(run_id: str) -> Path:
+    path = benchmark_run_dir(run_id) / "results"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_run_result_path(run_id: str, clone_vuln_id: int) -> Path:
+    return benchmark_run_results_dir(run_id) / f"{clone_vuln_id}.json"
+
+
+def benchmark_active_path() -> Path:
+    """当前跑分状态（running / queue 进度），供 status API 读取。"""
+    return benchmark_dir() / "active.json"
+
 
 # --- 实验/基线指标 ---
 

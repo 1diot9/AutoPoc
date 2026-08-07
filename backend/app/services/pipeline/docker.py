@@ -229,9 +229,14 @@ class DockerMixin:
             had_prior_fail = False
             with SessionLocal() as mdb:
                 limits_row = mdb.query(AppSettings).first()
-                mem_on = True if limits_row is None else bool(
-                    getattr(limits_row, "docker_memory_enabled", True)
+                from ..benchmark_context import effective_docker_memory_enabled
+
+                db_mem = (
+                    None
+                    if limits_row is None
+                    else bool(getattr(limits_row, "docker_memory_enabled", True))
                 )
+                mem_on = effective_docker_memory_enabled(db_mem)
                 had_prior_fail = docker_memory.had_prior_docker_failure(
                     work, vuln_id=vuln.id, db=mdb
                 )
@@ -513,9 +518,14 @@ class DockerMixin:
             return
         with SessionLocal() as db:
             row = db.query(AppSettings).first()
-            enabled = True if row is None else bool(
-                getattr(row, "docker_memory_enabled", True)
+            from ..benchmark_context import effective_docker_memory_enabled
+
+            db_mem = (
+                None
+                if row is None
+                else bool(getattr(row, "docker_memory_enabled", True))
             )
+            enabled = effective_docker_memory_enabled(db_mem)
         if not enabled:
             return
         component = vuln.component or (

@@ -63,7 +63,12 @@ def _enrich_vuln_out(out: JobOut, job: ComponentJob) -> JobOut:
 
 @router.get("", response_model=list[JobListOut])
 def list_jobs(db: Session = Depends(get_db)):
-    jobs = db.query(ComponentJob).order_by(ComponentJob.id.desc()).all()
+    jobs = (
+        db.query(ComponentJob)
+        .filter(ComponentJob.mode != "benchmark")
+        .order_by(ComponentJob.id.desc())
+        .all()
+    )
     return [
         JobListOut(
             id=j.id,

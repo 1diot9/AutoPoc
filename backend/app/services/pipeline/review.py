@@ -20,7 +20,10 @@ from .util import first_json_from_result, load_json_file
 class ReviewMixin:
     def _reviewer_limits(self, db: Session) -> tuple[bool, int]:
         row = db.query(AppSettings).first()
-        enabled = True if row is None else bool(getattr(row, "reviewer_enabled", True))
+        from ..benchmark_context import effective_reviewer_enabled
+
+        db_en = None if row is None else bool(getattr(row, "reviewer_enabled", True))
+        enabled = effective_reviewer_enabled(db_en)
         max_rejects = 2 if row is None else int(getattr(row, "review_max_rejects", 2) or 2)
         return enabled, max(0, max_rejects)
 

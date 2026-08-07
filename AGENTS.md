@@ -10,10 +10,12 @@
 AutoPoc/
 ├── backend/                 # FastAPI + SQLite
 │   └── app/
-│       ├── api/             # 路由：jobs / vulns / auto / docker / system / shell / kb / migration
+│       ├── api/             # 路由：jobs / vulns / auto / benchmark / docker / system / shell / kb / migration
 │       ├── prompts/         # Codex 阶段提示词（*.md）
 │       ├── services/
-│       │   ├── pipeline/    # discover / docker / poc / auto 编排
+│       │   ├── pipeline/    # discover / docker / poc / auto / benchmark 编排
+│       │   ├── benchmark_context.py  # 跑分独立开关 ContextVar（不改全局设置）
+│       │   ├── benchmark_store.py    # 预设/队列/run 持久化
 │       │   ├── codex_runner.py
 │       │   ├── docker_service.py
 │       │   ├── ghsa_service.py  # GHSA Advisories 拉取（NL discover 补漏）
@@ -39,7 +41,8 @@ AutoPoc/
 ├── data/                    # 运行时数据（勿提交敏感产物）
 │   ├── app.db
 │   ├── jobs/{job_id}/...
-│   └── auto/                # 全局自动模式摘要与事件
+│   ├── auto/                # 全局自动模式摘要与事件
+│   └── benchmark/           # 跑分：suites / queue / runs（隔离工作区与 Memory）
 ├── scripts/                 # start/stop/dev / vuln-kb-mcp / autopoc-kb（转调 tools/）
 └── labs/                    # 本地靶场实验（gitignore）
 ```
@@ -78,6 +81,15 @@ AutoPoc/
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 
 **实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
+
+### Benchmark 跑分
+
+- **入口**：前端 `/benchmark`（`BenchmarkPage.tsx`）；API `/api/benchmark/*`。与全局自动模式**互斥**。
+- **预设**：人工从漏洞库选题保存为 suite（自定义名称与漏洞集合；同组件按选题顺序串行，不同组件可并行）。
+- **队列**：每项 = 预设 + 独立开关（`docker_memory` / `poc_memory` / `reviewer` / `observer`）；**不 PATCH** 全局 `AppSettings`，经 `benchmark_context` ContextVar 覆盖生效。队列项**串行**跑完再下一项。
+- **隔离**：每次跑分创建 `ComponentJob(mode=benchmark)` 并克隆漏洞元数据到空工作目录；原漏洞目录/状态/产物只读。容器名前缀 `autopoc-bm{run8}-`；Memory 读写落在 `data/benchmark/runs/{run_id}/memory/`。克隆漏洞从漏洞列表 / 自动模式 / kb 导出 / 任务列表中排除。
+- **记录**：`data/benchmark/runs/{run_id}/`（manifest / summary / results / live.events）；指标事件 `benchmark_vuln_done` / `benchmark_end`（耗时、token、失败原因：`docker_failed` / `poc_failed` / `review_reject` / `review_forced_pass` / `commentary_loop` / `max_retries` / `cancelled`）。同组件串行以便私有 Memory 累积；不同组件可并行。
+- **暂停 / 停止**：暂停会**立即取消**当前 Codex，落盘暂停快照（各漏洞已累计耗时 / token / session，写入 `summary.pauses` 与指标事件 `benchmark_pause`）；继续后中断阶段**接续同一 Codex session**（`benchmark_resume`）。停止同样取消 Codex 并结束本轮。`./stop.sh` 杀进程等同硬中断，未写完的 summary 可能停留在 `running`。
 
 ### 语言生态与动态调试
 
@@ -192,6 +204,7 @@ frontend/src/
 ├── pages/
 │   ├── VulnsPage.tsx        # 漏洞列表（默认首页 /）
 │   ├── AutoPage.tsx         # 全局自动模式
+│   ├── BenchmarkPage.tsx    # Benchmark 跑分
 │   ├── JobsPage.tsx         # 任务列表（开源收集 / 闭源添加）
 │   ├── JobDetailPage.tsx
 │   └── SettingsPage.tsx

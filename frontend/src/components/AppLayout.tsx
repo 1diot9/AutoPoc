@@ -5,6 +5,7 @@ import { Separator } from '@/components/ui/separator'
 const NAV = [
   { to: '/', label: '漏洞列表', end: true },
   { to: '/auto', label: '自动模式', end: false },
+  { to: '/benchmark', label: '跑分', end: false },
   { to: '/exploit', label: '漏洞利用', end: false },
   { to: '/containers', label: '容器监控', end: false },
   { to: '/jobs', label: '任务列表', end: false },

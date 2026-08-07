@@ -52,7 +52,7 @@ def _count_backfill_pending(
     )
     n = 0
     for v in vulns:
-        if v.job and v.job.mode == "closed_source":
+        if v.job and v.job.mode in ("closed_source", "benchmark"):
             continue
         if (v.severity or "").strip().lower() not in sev_set:
             continue
@@ -113,6 +113,10 @@ def start_auto(body: AutoStartIn, db: Session = Depends(get_db)):
     """对全局漏洞列表启动自动模式（严重度优先，其次 CVE 新鲜度；运行中新增漏洞也会纳入）。"""
     if pipeline_manager.is_auto_running():
         raise HTTPException(409, "全局自动模式已在运行")
+    from ..services.pipeline.benchmark import benchmark_runner
+
+    if benchmark_runner.is_running():
+        raise HTTPException(409, "Benchmark 跑分进行中，请先停止后再开自动模式")
     severities = _normalize_severities(body.severities)
     if not severities:
         raise HTTPException(400, "请至少勾选一个严重度")
@@ -128,7 +132,7 @@ def start_auto(body: AutoStartIn, db: Session = Depends(get_db)):
     pending_core = sum(
         1
         for v in vulns
-        if not (v.job and v.job.mode == "closed_source")
+        if not (v.job and v.job.mode in ("closed_source", "benchmark"))
         and (v.severity or "").strip().lower() in sev_set
     )
     pending_backfill = _count_backfill_pending(

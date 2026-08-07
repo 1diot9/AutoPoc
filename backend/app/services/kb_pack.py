@@ -654,6 +654,8 @@ def load_completed_vulns_for_export(
             joinedload(Vulnerability.docker_env),
         )
         .filter(Vulnerability.status == "completed")
+        .join(Vulnerability.job)
+        .filter(ComponentJob.mode != "benchmark")
     )
     if not include_forced:
         q = q.filter(Vulnerability.review_forced_pass.is_(False))

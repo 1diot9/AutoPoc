@@ -11,6 +11,8 @@ from typing import Any
 from .paths import (
     auto_live_events_path,
     auto_live_log_path,
+    benchmark_run_live_events_path,
+    benchmark_run_live_log_path,
     job_live_events_path,
     job_live_log_path,
     vuln_live_events_path,
@@ -200,6 +202,32 @@ class LiveLogService:
             level=level,
         )
         self._structured_log(level, source, text)
+
+    def append_benchmark(
+        self,
+        run_id: str,
+        message: str,
+        source: str = "benchmark",
+        level: str = "INFO",
+    ) -> None:
+        """Benchmark 跑分日志（按 run 隔离）。"""
+        text = message.rstrip()
+        line = f"[{_ts()}] [{source}] {text}\n"
+        self._write_line(benchmark_run_live_log_path(run_id), line)
+        self._write_event(
+            benchmark_run_live_events_path(run_id),
+            {"kind": "system", "text": text, "source": source, "run_id": run_id},
+            level=level,
+        )
+        self._structured_log(level, source, text, extra={"run_id": run_id})
+
+    def read_benchmark_from(self, run_id: str, offset: int) -> tuple[str, int]:
+        return self._read_from(benchmark_run_live_log_path(run_id), offset)
+
+    def read_benchmark_events_from(
+        self, run_id: str, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        return self._read_events(benchmark_run_live_events_path(run_id), offset)
 
     def _structured_log(
         self,

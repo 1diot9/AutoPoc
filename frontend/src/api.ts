@@ -320,6 +320,71 @@ export type KbImportResult = {
   message: string
 }
 
+export type BenchmarkSwitches = {
+  docker_memory: boolean
+  poc_memory: boolean
+  reviewer: boolean
+  observer: boolean
+}
+
+export type BenchmarkSuite = {
+  id: string
+  name: string
+  type?: string
+  vuln_ids: number[]
+  notes?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  messages?: string[]
+}
+
+export type BenchmarkQueueItem = {
+  id?: string | null
+  suite_id: string
+  label?: string | null
+  switches: BenchmarkSwitches
+}
+
+export type BenchmarkStatus = {
+  running: boolean
+  stopping: boolean
+  paused?: boolean
+  active: Record<string, unknown> | null
+}
+
+export type BenchmarkValidateResult = {
+  ok: boolean
+  messages: string[]
+  groups: Record<string, number[]>
+}
+
+export type BenchmarkRunSummary = {
+  run_id: string
+  suite_id?: string
+  suite_type?: string
+  suite_name?: string
+  label?: string
+  switches?: BenchmarkSwitches
+  status?: string
+  started_at?: string
+  finished_at?: string
+  totals?: {
+    vuln_count?: number
+    success_count?: number
+    fail_count?: number
+    success_rate?: number
+    duration_total_s?: number
+    duration_avg_s?: number
+    tokens_total?: number
+    tokens_avg?: number
+    failure_counts?: Record<string, number>
+  }
+  vulns?: Array<Record<string, unknown>>
+  results?: Array<Record<string, unknown>>
+  manifest?: Record<string, unknown>
+  error?: string
+}
+
 export type LogCleanResult = {
   deleted_count: number
   freed_bytes: number
@@ -538,6 +603,71 @@ export const api = {
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listAutoCompleted: (offset = 0, limit = 10) =>
     request<AutoCompletedList>(`/api/auto/completed?offset=${offset}&limit=${limit}`),
+
+  listBenchmarkSuites: () => request<BenchmarkSuite[]>('/api/benchmark/suites'),
+  createBenchmarkSuite: (body: {
+    name: string
+    vuln_ids: number[]
+    notes?: string | null
+  }) =>
+    request<BenchmarkSuite>('/api/benchmark/suites', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateBenchmarkSuite: (
+    id: string,
+    body: Partial<{ name: string; vuln_ids: number[]; notes: string | null }>,
+  ) =>
+    request<BenchmarkSuite>(`/api/benchmark/suites/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteBenchmarkSuite: (id: string) =>
+    request<{ ok: boolean }>(`/api/benchmark/suites/${id}`, { method: 'DELETE' }),
+  validateBenchmarkSuite: (body: {
+    name: string
+    vuln_ids: number[]
+  }) =>
+    request<BenchmarkValidateResult>('/api/benchmark/validate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getBenchmarkQueue: () => request<{ items: BenchmarkQueueItem[] }>('/api/benchmark/queue'),
+  putBenchmarkQueue: (items: BenchmarkQueueItem[]) =>
+    request<{ items: BenchmarkQueueItem[] }>('/api/benchmark/queue', {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }),
+  startBenchmark: (body: {
+    suite_id: string
+    switches: BenchmarkSwitches
+    label?: string | null
+  }) =>
+    request<BenchmarkStatus>('/api/benchmark/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  runBenchmarkQueue: (from_index = 0) =>
+    request<BenchmarkStatus>('/api/benchmark/queue/run', {
+      method: 'POST',
+      body: JSON.stringify({ from_index }),
+    }),
+  stopBenchmark: () => request<BenchmarkStatus>('/api/benchmark/stop', { method: 'POST' }),
+  pauseBenchmark: () => request<BenchmarkStatus>('/api/benchmark/pause', { method: 'POST' }),
+  resumeBenchmark: () => request<BenchmarkStatus>('/api/benchmark/resume', { method: 'POST' }),
+  getBenchmarkStatus: () => request<BenchmarkStatus>('/api/benchmark/status'),
+  getBenchmarkEvents: (offset = 0, runId?: string | null) => {
+    const q = new URLSearchParams({ offset: String(offset) })
+    if (runId) q.set('run_id', runId)
+    return request<EventsChunk & { run_id?: string | null }>(
+      `/api/benchmark/events?${q.toString()}`,
+    )
+  },
+  listBenchmarkRuns: (limit = 50) =>
+    request<BenchmarkRunSummary[]>(`/api/benchmark/runs?limit=${limit}`),
+  getBenchmarkRun: (runId: string) =>
+    request<BenchmarkRunSummary>(`/api/benchmark/runs/${runId}`),
+
   listCustomArtifacts: () => request<CustomArtifact[]>('/api/custom-artifacts'),
   validateCustomArtifact: (text: string) =>
     request<{ ok: boolean; template: CustomArtifact | null; error: string | null }>(

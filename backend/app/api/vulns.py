@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
-from ..models import PhaseRun, SessionLocal, Vulnerability, get_db
+from ..models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, get_db
 from ..schemas import (
     ArtifactContentOut,
     FailureReasonItemOut,
@@ -129,6 +129,8 @@ def list_vulns(
         joinedload(Vulnerability.docker_env),
         joinedload(Vulnerability.job),
     )
+    # 排除 Benchmark 克隆漏洞，避免污染主列表
+    query = query.join(Vulnerability.job).filter(ComponentJob.mode != "benchmark")
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(
