@@ -398,15 +398,19 @@ def list_components(
     cap = int(limit or 0)
     if cap > 0:
         items = items[:cap]
-    return {
+    q_term = (q or "").strip() or None
+    out: dict[str, Any] = {
         "count": len(items),
         "total": total,
         "limit": cap if cap > 0 else None,
-        "q": (q or "").strip() or None,
-        "source": "kb-dir",
-        "kb_dir": str(bound_root()),
-        "items": items,
     }
+    # 有 -q 时只返回业务字段，省略回显与路径元数据
+    if not q_term:
+        out["q"] = None
+        out["source"] = "kb-dir"
+        out["kb_dir"] = str(bound_root())
+    out["items"] = items
+    return out
 
 
 def search_vulns(
