@@ -591,7 +591,9 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Token 用量</CardTitle>
-          <CardDescription>缓存命中计入输入，非额外叠加</CardDescription>
+          <CardDescription>
+            Observer 仅计独立 LLM；打断后 resume 计入 Worker，不重复
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {tokenUsage.hasAny ? (
@@ -602,7 +604,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
               <TokenStat
                 label="Observer"
                 {...tokenUsage.observer}
-                hint="LLM + 打断后 resume"
+                hint="仅独立 LLM 审查"
               />
               <TokenStat label="合计" {...tokenUsage.total} emphasize />
             </div>
@@ -939,14 +941,15 @@ function sumVulnTokens(runs: PhaseRun[]) {
     else if (r.phase === 'review') review = addParts(review, parts)
     observer = addParts(observer, runObserverParts(r))
   }
-  const total = addParts(addParts(docker, poc), review)
+  // Observer 仅为独立 LLM，与 Worker/Docker/Reviewer 无重叠
+  const total = addParts(addParts(addParts(docker, poc), review), observer)
   return {
     docker,
     poc,
     review,
     observer,
     total,
-    hasAny: total.total > 0 || observer.total > 0,
+    hasAny: total.total > 0,
   }
 }
 

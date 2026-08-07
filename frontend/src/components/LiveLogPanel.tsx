@@ -11,7 +11,9 @@ export type LogEvent = {
   exit_code?: number | null
   thread_id?: string
   input?: number
+  output?: number
   output_tokens?: number
+  cached?: number
   total?: number
   seq?: string
   phase?: string
@@ -47,7 +49,12 @@ function LogLine({ ev }: { ev: LogEvent }) {
       (ev.output ? '\n' + ev.output : '') +
       (ev.exit_code != null ? `\n[exit ${ev.exit_code}]` : '')
   } else if (k === 'tokens') {
-    body = `tokens: ${ev.total ?? 0} (in ${ev.input ?? 0} / out ${ev.output ?? 0})`
+    const cached = Number(ev.cached) || 0
+    const src = ev.source === 'observer' ? 'observer ' : ''
+    body =
+      `${src}tokens: ${ev.total ?? 0} (in ${ev.input ?? 0} / out ${ev.output ?? 0}` +
+      (cached > 0 ? ` / cache ${cached}` : '') +
+      ')'
   } else if (k === 'meta') {
     body = `session: ${ev.thread_id || ''}`
   } else if (k === 'error') {

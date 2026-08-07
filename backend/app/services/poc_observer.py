@@ -604,6 +604,34 @@ class PocObserverRuntime:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _emit_usage(self, decision: ObserverLlmDecision, *, summary: str) -> None:
+        """Log Observer LLM usage with input/output split (and a structured tokens event)."""
+        tin = int(decision.tokens_input or 0)
+        tout = int(decision.tokens_output or 0)
+        tcached = int(decision.tokens_cached or 0)
+        total = int(decision.tokens_total or 0) or (tin + tout)
+        usage = ""
+        if tin or tout or total:
+            usage = f"；tokens in={tin} out={tout}"
+            if tcached:
+                usage += f" cached={tcached}"
+            usage += f" total={total}"
+        self._emit(f"{summary}{usage}")
+        if self.on_event and (tin or tout or total):
+            try:
+                self.on_event(
+                    {
+                        "kind": "tokens",
+                        "source": "observer",
+                        "input": tin,
+                        "output": tout,
+                        "cached": tcached,
+                        "total": total,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
     def observe(self, raw: dict[str, Any]) -> None:
         if not self.config.enabled or self.interrupts_remaining <= 0:
             return
@@ -731,10 +759,8 @@ class PocObserverRuntime:
                 self._cooldown_until_turn = (
                     self.tracker.turn_count + max(0, self.config.cooldown_turns)
                 )
-            usage = int(decision.tokens_total or 0)
-            self._emit(
-                "Observer 确认 continue（不打断原进程）"
-                + (f"；tokens={usage}" if usage else "")
+            self._emit_usage(
+                decision, summary="Observer 确认 continue（不打断原进程）"
             )
             return
 
@@ -755,9 +781,7 @@ class PocObserverRuntime:
         self.state.observer_aborted = True
         self.state.observer_reason = verdict.reason
         self.state.observer_message = msg
-        usage = int(decision.tokens_total or 0)
-        self._emit(
-            f"Observer 确认 interrupt：{verdict.reason}"
-            + (f"；tokens={usage}" if usage else "")
+        self._emit_usage(
+            decision, summary=f"Observer 确认 interrupt：{verdict.reason}"
         )
         self.state.abort_event.set()

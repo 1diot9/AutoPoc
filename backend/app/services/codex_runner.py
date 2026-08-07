@@ -52,7 +52,7 @@ class CodexResult:
     tokens_output: int = 0
     tokens_cached: int = 0  # ⊆ tokens_input（Codex cached_input_tokens）
     tokens_total: int = 0
-    # Observer 相关：独立 LLM 审查 + 打断后的 Codex resume 轮次
+    # Observer：仅独立 LLM 审查用量（打断后 resume 计入上方 Worker token）
     tokens_observer_input: int = 0
     tokens_observer_output: int = 0
     tokens_observer_cached: int = 0
@@ -600,21 +600,17 @@ class CodexRunner:
         acc_obs_cached = 0
         result = CodexResult(returncode=1, stdout="", stderr="", session_id=session_id)
 
-        def _accumulate_tokens(r: CodexResult, *, observer_round: bool = False) -> None:
+        def _accumulate_tokens(r: CodexResult) -> None:
             nonlocal acc_tokens_in, acc_tokens_out, acc_tokens_cached
             nonlocal acc_obs_in, acc_obs_out, acc_obs_cached
+            # Worker Codex（含 Observer 打断后的 resume）一律计入本阶段 token
             tin = int(r.tokens_input or 0)
             tout = int(r.tokens_output or 0)
             tcached = int(r.tokens_cached or 0)
             acc_tokens_in += tin
             acc_tokens_out += tout
             acc_tokens_cached += tcached
-            # Codex resume after Observer interrupt counts toward Observer cost
-            if observer_round:
-                acc_obs_in += tin
-                acc_obs_out += tout
-                acc_obs_cached += tcached
-            # Independent Observer LLM usage attached by _execute
+            # Observer 仅计独立 LLM 审查，不把 resume 再记一遍
             acc_obs_in += int(r.tokens_observer_input or 0)
             acc_obs_out += int(r.tokens_observer_output or 0)
             acc_obs_cached += int(r.tokens_observer_cached or 0)
@@ -658,7 +654,7 @@ class CodexRunner:
                 observer=observer if (observer and observer.enabled) else None,
                 observer_interrupts_remaining=max_interrupts - intervenes,
             )
-            _accumulate_tokens(result, observer_round=(intervenes > 0))
+            _accumulate_tokens(result)
             if result.stdout:
                 merged_stdout.append(result.stdout)
             if result.stderr:

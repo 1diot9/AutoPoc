@@ -77,7 +77,7 @@ AutoPoc/
 
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 
-**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = Observer LLM + 打断后 resume）；设置中的 `metrics_cohort` 写入 auto summary。
+**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
 
 ### 语言生态与动态调试
 

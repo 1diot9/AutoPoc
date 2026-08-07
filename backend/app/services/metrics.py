@@ -63,8 +63,8 @@ def phase_durations_seconds(db: Session, vuln_id: int) -> dict[str, float]:
 def phase_tokens(db: Session, vuln_id: int) -> dict[str, int]:
     """按阶段汇总该漏洞所有 PhaseRun 的 token（多次 attempt 求和）。
 
-    tokens_observer 单独汇总（Observer LLM + 打断后的 Codex resume），
-    可能与 docker/poc 的 Codex 总量有重叠（resume 部分）。
+    tokens_observer 仅汇总独立 Observer LLM；打断后的 Codex resume 已计入
+    docker/poc 的 Worker token，二者不重叠。
     """
     rows = (
         db.query(PhaseRun)
@@ -120,7 +120,12 @@ def record_vuln_outcome(
         "tokens_poc": tokens["poc"],
         "tokens_review": tokens["review"],
         "tokens_observer": tokens["observer"],
-        "tokens_total": tokens["docker"] + tokens["poc"] + tokens["review"],
+        "tokens_total": (
+            tokens["docker"]
+            + tokens["poc"]
+            + tokens["review"]
+            + tokens["observer"]
+        ),
     }
     if extra:
         payload.update(extra)

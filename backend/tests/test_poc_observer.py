@@ -153,6 +153,21 @@ class RuntimeContinueNoAbortTests(unittest.TestCase):
         self.assertFalse(state.abort_event.is_set())
         self.assertFalse(state.observer_aborted)
         self.assertTrue(any("continue" in str(e.get("text", "")) for e in events))
+        self.assertTrue(
+            any(
+                "tokens in=120 out=8" in str(e.get("text", ""))
+                for e in events
+            )
+        )
+        self.assertTrue(
+            any(
+                e.get("kind") == "tokens"
+                and e.get("source") == "observer"
+                and e.get("input") == 120
+                and e.get("output") == 8
+                for e in events
+            )
+        )
         self.assertEqual(rt.tokens_input, 120)
         self.assertEqual(rt.tokens_output, 8)
         self.assertEqual(rt.tokens_total, 128)

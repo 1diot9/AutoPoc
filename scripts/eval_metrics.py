@@ -105,7 +105,7 @@ def main() -> int:
             "且 forced_pass_rate < 0.2；"
             "Memory 值得保留 ≈ 同组件后续 docker_attempts/时长下降 ≥30%；"
             "Token 效率看 avg_tokens_docker / avg_tokens_poc / avg_tokens_review / "
-            "avg_tokens_observer（Observer LLM + 打断后 resume）。"
+            "avg_tokens_observer（仅 Observer 独立 LLM；resume 计入 Worker）。"
         )
     return 0
 
