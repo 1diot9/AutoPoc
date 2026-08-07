@@ -374,7 +374,12 @@ export default function ContainersPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={chartData}
-                  margin={{ top: 8, right: tokenMode === 'io' ? 44 : 12, left: 0, bottom: 0 }}
+                  margin={{
+                    top: 8,
+                    right: tokenMode === 'io' && hasCacheRate ? 44 : 12,
+                    left: 0,
+                    bottom: 0,
+                  }}
                 >
                   <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                   <XAxis
@@ -389,7 +394,7 @@ export default function ContainersPage() {
                     width={48}
                     className="text-muted-foreground"
                   />
-                  {tokenMode === 'io' && (
+                  {tokenMode === 'io' && hasCacheRate && (
                     <YAxis
                       yAxisId="cache"
                       orientation="right"
@@ -417,6 +422,7 @@ export default function ContainersPage() {
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
+                  {/* Recharts 不会展开 Fragment 子节点，须用数组扁平渲染 Line */}
                   {tokenMode === 'phase'
                     ? PHASE_SERIES.map((s) => (
                         <Line
@@ -431,9 +437,8 @@ export default function ContainersPage() {
                           connectNulls
                         />
                       ))
-                    : (
-                      <>
-                        {IO_SERIES.map((s) => (
+                    : [
+                        ...IO_SERIES.map((s) => (
                           <Line
                             key={s.key}
                             yAxisId="tokens"
@@ -445,22 +450,24 @@ export default function ContainersPage() {
                             dot={false}
                             connectNulls
                           />
-                        ))}
-                        {hasCacheRate && (
-                          <Line
-                            yAxisId="cache"
-                            type="monotone"
-                            dataKey="cache_hit_rate"
-                            name="缓存命中率"
-                            stroke="#34d399"
-                            strokeWidth={1.75}
-                            strokeDasharray="4 3"
-                            dot={false}
-                            connectNulls
-                          />
-                        )}
-                      </>
-                    )}
+                        )),
+                        ...(hasCacheRate
+                          ? [
+                              <Line
+                                key="cache_hit_rate"
+                                yAxisId="cache"
+                                type="monotone"
+                                dataKey="cache_hit_rate"
+                                name="缓存命中率"
+                                stroke="#34d399"
+                                strokeWidth={1.75}
+                                strokeDasharray="4 3"
+                                dot={false}
+                                connectNulls
+                              />,
+                            ]
+                          : []),
+                      ]}
                 </LineChart>
               </ResponsiveContainer>
             </div>
