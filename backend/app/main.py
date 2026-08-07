@@ -33,6 +33,7 @@ def on_startup() -> None:
     _reset_stale_states()
     _sync_kb_mcp_config()
     _sync_backup_scheduler()
+    _import_seed_kb_if_empty()
     _sync_repo_kb()
     from .services.log_cleaner import start_background_cleaner
     from .services.image_cleaner import start_background_cleaner as start_image_cleaner
@@ -173,6 +174,32 @@ def _reset_stale_states() -> None:
 
         if stale_jobs or stale_vulns:
             db.commit()
+
+
+def _import_seed_kb_if_empty() -> None:
+    """首次启动（库内无漏洞）时，自动导入仓库根目录 autopoc-kb-completed.zip。"""
+    import logging
+
+    from .services import kb_pack
+
+    log = logging.getLogger("autopoc.kb")
+    try:
+        with SessionLocal() as db:
+            stats = kb_pack.import_seed_kb_zip_if_empty(db)
+        if stats is None:
+            return
+        log.info(
+            "kb seed zip: imported=%s skipped=%s failed=%s",
+            stats.imported,
+            stats.skipped,
+            stats.failed,
+        )
+        for w in stats.warnings[:20]:
+            log.warning("kb seed zip: %s", w)
+        for e in stats.errors[:20]:
+            log.error("kb seed zip: %s", e)
+    except Exception:  # noqa: BLE001
+        log.exception("kb seed zip import failed")
 
 
 def _sync_repo_kb() -> None:

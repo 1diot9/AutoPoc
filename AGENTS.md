@@ -56,9 +56,9 @@ AutoPoc/
 | `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
 | `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`（Enten `exp/` 与自定义产物为可选补跑） |
 
-**开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。`mode=crawler` / 闭源不变。
+**开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。闭源不变。
 
-**开源任务**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
+**开源任务**（`natural_language`）：创建只做 **discover**；`docker` / `poc` 由全局自动模式或漏洞详情手动触发。
 
 **闭源任务**（`mode=closed_source`）：用户提供靶场 URL + 多份文档 + 可选提示词；Codex 判别并建档后，**任务内自动**对每条漏洞跑 `poc`（**无 docker / shell / 动态调试**）。正式 `identifier` 为系统生成的 `CS-{job_id}-{seq}`，用户可编辑 `aliases`。全局 `/auto` **排除**闭源漏洞。文档落在 `data/jobs/{id}/docs/`。
 
@@ -227,7 +227,8 @@ frontend/src/
 
 | 文件 | 用途 |
 |------|------|
-| `discover.md` / `discover_nl.md` | 爬虫说明（旧）/ 自然语言发现 Pass1 |
+| `discover_nl.md` | 自然语言发现 Pass1 |
+| `discover.md` | 旧爬虫说明（历史任务 / 兼容） |
 | `discover_ghsa.md` / `discover_ghsa_conclude.md` | NL Pass2：调用 GHSA 脚本补漏并合并 |
 | `discover_closed.md` | 闭源文档判别建档 |
 | `docker.md` | 搭靶场 |

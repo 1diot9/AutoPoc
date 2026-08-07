@@ -21,7 +21,6 @@ type TabKey = 'open' | 'closed'
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobListItem[]>([])
   const [tab, setTab] = useState<TabKey>('open')
-  const [mode, setMode] = useState<'crawler' | 'natural_language'>('natural_language')
   const [input, setInput] = useState('activemq 历史漏洞')
   const [targetUrl, setTargetUrl] = useState('http://127.0.0.1:8080')
   const [closedHint, setClosedHint] = useState('')
@@ -51,7 +50,7 @@ export default function JobsPage() {
     setBusy(true)
     setError(null)
     try {
-      const job = await api.createJob(mode, input.trim())
+      const job = await api.createJob(input.trim())
       await refresh()
       navigate(`/jobs/${job.id}`)
     } catch (err) {
@@ -103,32 +102,10 @@ export default function JobsPage() {
             </CardHeader>
             <CardContent>
               <form onSubmit={onSubmitOpen} className="space-y-3">
-                <div className="flex gap-2 flex-wrap">
-                  <Button
-                    type="button"
-                    variant={mode === 'natural_language' ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setMode('natural_language')}
-                  >
-                    自然语言
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={mode === 'crawler' ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setMode('crawler')}
-                  >
-                    爬虫
-                  </Button>
-                </div>
                 <Textarea
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder={
-                    mode === 'crawler'
-                      ? '输入组件关键词，如 org.apache.activemq:activemq-client、express 或 django'
-                      : '输入自然语言描述，如 fastjson 高危历史漏洞，或 node-serialize / django pickle 相关 RCE'
-                  }
+                  placeholder="输入自然语言描述，如 fastjson 高危历史漏洞，或 node-serialize / django pickle 相关 RCE"
                   rows={4}
                   required
                 />

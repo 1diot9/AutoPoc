@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 KB_DIR = ROOT_DIR / "kb"
+# 首次空库启动时自动导入的种子包（与漏洞列表「导出知识库」文件名一致）
+SEED_KB_ZIP_NAME = "autopoc-kb-completed.zip"
 
 KB_JOB_OPEN = "knowledge-base"
 KB_JOB_CLOSED = "knowledge-base-closed"
@@ -123,6 +125,29 @@ def slug_for_vuln(row: Vulnerability) -> str:
 
 def repo_kb_dir() -> Path:
     return KB_DIR
+
+
+def seed_kb_zip_path() -> Path:
+    return ROOT_DIR / SEED_KB_ZIP_NAME
+
+
+def vuln_count(db: Session) -> int:
+    return int(db.query(func.count(Vulnerability.id)).scalar() or 0)
+
+
+def import_seed_kb_zip_if_empty(db: Session) -> KbImportStats | None:
+    """仅当库内无任何漏洞时，导入仓库根目录的 autopoc-kb-completed.zip。
+
+    有数据则跳过（返回 None）；zip 不存在也跳过。
+    """
+    if vuln_count(db) > 0:
+        return None
+    path = seed_kb_zip_path()
+    if not path.is_file():
+        stats = KbImportStats()
+        stats.warnings.append(f"种子知识库不存在，跳过：{path}")
+        return stats
+    return import_kb_zip(path.read_bytes(), db, replace=False)
 
 
 def _is_poc_script(path: Path, root: Path) -> bool:

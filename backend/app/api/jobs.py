@@ -86,7 +86,7 @@ def create_job(body: JobCreate, db: Session = Depends(get_db)):
     text = body.input.strip()
     job = ComponentJob(
         component=text[:256],
-        mode=body.mode,
+        mode="natural_language",
         input_text=text,
         status="pending",
     )
@@ -95,7 +95,7 @@ def create_job(body: JobCreate, db: Session = Depends(get_db)):
     db.refresh(job)
     live_log.append(
         job.id,
-        f"任务已创建，模式: {body.mode}（仅 discover；全局自动模式在漏洞目录启动）",
+        "任务已创建，模式: natural_language（仅 discover；全局自动模式在漏洞目录启动）",
         source="system",
     )
     pipeline_manager.start_job(job.id)

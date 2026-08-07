@@ -27,6 +27,7 @@ from .util import (
     load_poc_result_meta,
     phase_exit_code,
     poc_is_completed,
+    upsert_artifact_from_disk,
 )
 
 _CONTAINER_SLOT_POLL_SECONDS = 60
@@ -413,7 +414,17 @@ class DockerMixin:
                 report = paths.report_path(job_id, vuln.id)
                 nuclei = paths.nuclei_dir(job_id, vuln.id)
                 exp = paths.exp_dir(job_id, vuln.id)
-                if poc_is_completed(poc_work, report, nuclei, exp, load_poc_result_meta(poc_work)):
+                result_meta = load_poc_result_meta(poc_work)
+                if poc_is_completed(poc_work, report, nuclei, exp, result_meta):
+                    # 磁盘已齐但 Artifact 行可能缺失（如 poc 被取消后未收尾），须同步否则详情页 404
+                    upsert_artifact_from_disk(
+                        vuln,
+                        work=poc_work,
+                        report=report,
+                        nuclei=nuclei,
+                        exp=exp,
+                        result_meta=result_meta,
+                    )
                     vuln.status = "completed"
                     vuln.error = None
                     removed = paths.clear_vuln_failure_reasons(job_id, vuln.id)

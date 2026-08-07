@@ -1,4 +1,4 @@
-# AutoPoc v0.1
+# AutoPoc
 
 本机单用户工具：发现 Java / Node.js / Python 相关漏洞 →（可选）Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
 
@@ -6,7 +6,7 @@
 
 | 类型 | 入口 | 流程 |
 |------|------|------|
-| **开源** | 任务列表 → 自然语言 / 爬虫收集 | `discover` 建档；`docker` / `poc` 由全局自动模式或漏洞详情手动触发 |
+| **开源** | 任务列表 → 自然语言收集 | `discover` 建档；`docker` / `poc` 由全局自动模式或漏洞详情手动触发 |
 | **闭源** | 任务列表 → 闭源添加 | 上传文档 + 靶场 URL（+ 可选提示词）→ 判别建档后**任务内自动**跑 `poc`（无 docker / 动态调试）；全局自动模式**排除**闭源漏洞 |
 
 ---
@@ -85,9 +85,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 ### 开源 vs 闭源
 
-- **开源**（`natural_language` / `crawler`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。
-  - **自然语言**：两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
-  - **爬虫模式**：仍走后端 Maven + OSV（+ 旧 GHSA code search），不经 Codex 两轮。
+- **开源**（`natural_language`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
 - **闭源**（`closed_source`）：文档落在 `data/jobs/{id}/docs/`；正式 `identifier` 为 `CS-{job_id}-{seq}`（可编辑 `aliases`）；建档后任务内自动 `poc`，**不搭 docker、不用 shell/动态调试**；全局 `/auto` **不纳入**闭源条目。
 
 ### 语言生态与调试

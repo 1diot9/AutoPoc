@@ -252,7 +252,11 @@ def _by_cohort(completed: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
-    """按 finished_at 日期汇总各阶段日均 token（仅统计已落库 tokens 的 PhaseRun）。"""
+    """按 finished_at 日期汇总各阶段日均 token（仅统计已落库 tokens 的 PhaseRun）。
+
+    额外给出总体日均输入 / 输出 / 缓存，以及当日缓存命中率
+    （sum(cached) / sum(input)，缓存 ⊆ 输入）。
+    """
     from datetime import datetime, timedelta, timezone
 
     from ..models import SessionLocal
@@ -263,7 +267,7 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
         hour=0, minute=0, second=0, microsecond=0
     )
 
-    buckets: dict[str, dict[str, list[float]]] = {}
+    buckets: dict[str, dict[str, Any]] = {}
     for i in range(days):
         key = (start + timedelta(days=i)).strftime("%Y-%m-%d")
         buckets[key] = {
@@ -272,6 +276,12 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             "review": [],
             "observer": [],
             "total": [],
+            "input": [],
+            "output": [],
+            "cached": [],
+            "sum_input": 0,
+            "sum_cached": 0,
+            "has_cached_metric": False,
         }
 
     with SessionLocal() as db:
@@ -294,14 +304,26 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             if day not in buckets:
                 continue
             phase = str(run.phase or "")
+            tin = int(run.tokens_input or 0)
+            tout = int(run.tokens_output or 0)
             total = run.tokens_total
             if total is None:
-                tin = int(run.tokens_input or 0)
-                tout = int(run.tokens_output or 0)
                 total = tin + tout if (tin or tout) else None
             if total is not None and phase in ("docker", "poc", "review"):
                 buckets[day][phase].append(float(total))
                 buckets[day]["total"].append(float(total))
+                if tin or tout or total:
+                    buckets[day]["input"].append(float(tin))
+                    buckets[day]["output"].append(float(tout))
+                tcached = run.tokens_cached
+                if tcached is not None:
+                    buckets[day]["has_cached_metric"] = True
+                    buckets[day]["cached"].append(float(tcached))
+                    buckets[day]["sum_cached"] += int(tcached)
+                    buckets[day]["sum_input"] += tin
+                elif tin > 0:
+                    # 无 cached 字段的历史记录不参与命中率，但仍计入日均输入
+                    pass
             obs = run.tokens_observer_total
             if obs is None:
                 oin = int(run.tokens_observer_input or 0)
@@ -319,6 +341,9 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
     series = []
     for day in sorted(buckets.keys()):
         b = buckets[day]
+        cache_hit_rate: float | None = None
+        if b["has_cached_metric"] and b["sum_input"] > 0:
+            cache_hit_rate = round(100.0 * float(b["sum_cached"]) / float(b["sum_input"]), 2)
         series.append(
             {
                 "date": day,
@@ -327,6 +352,10 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
                 "avg_review": _avg(b["review"]),
                 "avg_observer": _avg(b["observer"]),
                 "avg_total": _avg(b["total"]),
+                "avg_input": _avg(b["input"]),
+                "avg_output": _avg(b["output"]),
+                "avg_cached": _avg(b["cached"]),
+                "cache_hit_rate": cache_hit_rate,
                 "n_docker": len(b["docker"]),
                 "n_poc": len(b["poc"]),
                 "n_review": len(b["review"]),

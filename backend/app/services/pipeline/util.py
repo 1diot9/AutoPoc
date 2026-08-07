@@ -143,9 +143,9 @@ _POC_SETUP_NAMES = frozenset(
         "result.json",
         "failure_reason.md",
         "memory_update.md",
-        "memory_candidate.json",
-        ".memory_candidate_ready.json",
         "memory_dir_path.txt",
+        ".memory_candidate_ready.json",
+        "memory_candidate.json",
         "logs",
         "_memory",
         "__pycache__",
@@ -274,6 +274,46 @@ def load_poc_result_meta(work: Path) -> dict[str, Any]:
         return {}
     return load_json_file(path) or {}
 
+
+
+
+def upsert_artifact_from_disk(
+    vuln: Vulnerability,
+    *,
+    work: Path,
+    report: Path,
+    nuclei: Path,
+    exp: Path,
+    result_meta: dict[str, Any] | None = None,
+):
+    """
+    按磁盘产物 upsert Artifact 行（路径 + result.json 字段）。
+    docker 凭磁盘恢复 completed、kb 导入、poc 收尾等共用，避免「status=completed 但 artifact 为空」。
+    """
+    from ...models import Artifact
+
+    meta = dict(result_meta) if result_meta is not None else load_poc_result_meta(work)
+    artifact = vuln.artifact
+    if artifact is None:
+        artifact = Artifact(vulnerability_id=vuln.id)
+        vuln.artifact = artifact
+
+    artifact.report_path = str(report) if report.exists() else meta.get("report_path")
+    artifact.poc_path = str(work)
+    artifact.nuclei_path = str(nuclei) if nuclei.exists() else meta.get("nuclei_path")
+    artifact.exp_path = (
+        str(exp)
+        if exp.exists() and any(exp.iterdir())
+        else meta.get("exp_path")
+    )
+    artifact.reproduction_result = str(meta.get("reproduction_result") or "unknown")
+    if meta.get("nuclei_result") is not None:
+        artifact.nuclei_result = meta.get("nuclei_result")
+    if meta.get("nuclei_output") is not None:
+        artifact.nuclei_output = meta.get("nuclei_output")
+    if meta.get("notes") is not None:
+        artifact.notes = meta.get("notes")
+    return artifact
 
 def first_json_from_result(result: CodexResult, *required_keys: str) -> dict[str, Any]:
     """优先读 -o last_message / agent 正文，再扫 JSONL stdout。"""

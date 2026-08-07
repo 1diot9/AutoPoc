@@ -15,3 +15,8 @@ frontend/dist/
 .idea/
 .vscode/
 labs/
+Tools/autopoc-kb
+.cursor
+.qoder
+data
+autopoc-kb-cli/kb

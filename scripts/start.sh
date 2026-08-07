@@ -10,11 +10,14 @@ FRONTEND_LOG="$RUN_DIR/frontend.log"
 
 HOST="127.0.0.1"
 
+RELOAD=0
+
 usage() {
   cat <<EOF
-用法: $(basename "$0") [--host ADDR]
+用法: $(basename "$0") [--host ADDR] [--reload]
 
   --host, -H ADDR   绑定地址（默认 127.0.0.1；对局域网开放可用 0.0.0.0）
+  --reload          启用 uvicorn 热重载（默认关闭；开发改代码可用）
   -h, --help        显示帮助
 EOF
 }
@@ -25,6 +28,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "缺少 --host 参数值" >&2; exit 1; }
       HOST="$2"
       shift 2
+      ;;
+    --reload)
+      RELOAD=1
+      shift
       ;;
     -h|--help)
       usage
@@ -73,16 +80,20 @@ if [[ ! -d .venv ]]; then
   python3 -m venv .venv
   .venv/bin/pip install -r requirements.txt
 fi
-# --timeout-graceful-shutdown：避免前端轮询/SSE/WS 长连接卡住 reload，
+# --timeout-graceful-shutdown：避免前端轮询/SSE/WS 长连接卡住优雅退出，
 # 导致进程停在 “Waiting for connections to close” 而 API 永久无响应。
-# --reload-dir：只监视应用代码，避免 data/ 等运行时文件误触发重载。
-nohup "$ROOT/backend/.venv/bin/uvicorn" app.main:app \
-  --app-dir "$ROOT/backend" \
-  --host "$HOST" \
-  --port 8000 \
-  --reload \
-  --reload-dir "$ROOT/backend/app" \
-  --timeout-graceful-shutdown 0 \
+# 默认不 --reload；需要热重载时传 --reload（只监视 app/，避免 data/ 误触发）。
+UVICORN_ARGS=(
+  app.main:app
+  --app-dir "$ROOT/backend"
+  --host "$HOST"
+  --port 8000
+  --timeout-graceful-shutdown 0
+)
+if [[ "$RELOAD" -eq 1 ]]; then
+  UVICORN_ARGS+=(--reload --reload-dir "$ROOT/backend/app")
+fi
+nohup "$ROOT/backend/.venv/bin/uvicorn" "${UVICORN_ARGS[@]}" \
   >"$BACKEND_LOG" 2>&1 &
 echo $! >"$BACKEND_PID"
 

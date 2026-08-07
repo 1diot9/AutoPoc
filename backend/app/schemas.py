@@ -5,7 +5,6 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class JobCreate(BaseModel):
-    mode: Literal["crawler", "natural_language"] = "natural_language"
     input: str = Field(min_length=1, max_length=8000)
 
 

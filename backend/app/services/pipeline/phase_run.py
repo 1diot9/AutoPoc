@@ -35,20 +35,24 @@ class PhaseRunMixin:
     def _tokens_from_result(result: object) -> dict[str, int]:
         tin = int(getattr(result, "tokens_input", 0) or 0)
         tout = int(getattr(result, "tokens_output", 0) or 0)
+        tcached = int(getattr(result, "tokens_cached", 0) or 0)
         total = int(getattr(result, "tokens_total", 0) or 0)
         if total <= 0 and (tin or tout):
             total = tin + tout
         oin = int(getattr(result, "tokens_observer_input", 0) or 0)
         oout = int(getattr(result, "tokens_observer_output", 0) or 0)
+        ocached = int(getattr(result, "tokens_observer_cached", 0) or 0)
         ototal = int(getattr(result, "tokens_observer_total", 0) or 0)
         if ototal <= 0 and (oin or oout):
             ototal = oin + oout
         return {
             "tokens_input": tin,
             "tokens_output": tout,
+            "tokens_cached": tcached,
             "tokens_total": total,
             "tokens_observer_input": oin,
             "tokens_observer_output": oout,
+            "tokens_observer_cached": ocached,
             "tokens_observer_total": ototal,
         }
 
@@ -63,9 +67,11 @@ class PhaseRunMixin:
         error: str | None = None,
         tokens_input: int | None = None,
         tokens_output: int | None = None,
+        tokens_cached: int | None = None,
         tokens_total: int | None = None,
         tokens_observer_input: int | None = None,
         tokens_observer_output: int | None = None,
+        tokens_observer_cached: int | None = None,
         tokens_observer_total: int | None = None,
     ) -> None:
         run.status = status
@@ -77,6 +83,8 @@ class PhaseRunMixin:
             run.tokens_input = int(tokens_input)
         if tokens_output is not None:
             run.tokens_output = int(tokens_output)
+        if tokens_cached is not None:
+            run.tokens_cached = int(tokens_cached)
         if tokens_total is not None:
             run.tokens_total = int(tokens_total)
         elif tokens_input is not None or tokens_output is not None:
@@ -85,6 +93,8 @@ class PhaseRunMixin:
             run.tokens_observer_input = int(tokens_observer_input)
         if tokens_observer_output is not None:
             run.tokens_observer_output = int(tokens_observer_output)
+        if tokens_observer_cached is not None:
+            run.tokens_observer_cached = int(tokens_observer_cached)
         if tokens_observer_total is not None:
             run.tokens_observer_total = int(tokens_observer_total)
         elif tokens_observer_input is not None or tokens_observer_output is not None:

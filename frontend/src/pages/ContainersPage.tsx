@@ -32,13 +32,21 @@ import {
 import { StatusBadge } from '@/components/StatusBadge'
 import { formatTokens } from '@/lib/utils'
 
-const TOKEN_SERIES = [
+const PHASE_SERIES = [
   { key: 'avg_docker', name: 'Docker', color: '#38bdf8' },
   { key: 'avg_poc', name: 'Worker', color: '#a78bfa' },
   { key: 'avg_review', name: 'Reviewer', color: '#34d399' },
   { key: 'avg_observer', name: 'Observer', color: '#fbbf24' },
   { key: 'avg_total', name: '总体', color: '#f87171' },
 ] as const
+
+const IO_SERIES = [
+  { key: 'avg_input', name: '输入', color: '#38bdf8' },
+  { key: 'avg_output', name: '输出', color: '#fb923c' },
+  { key: 'avg_total', name: '合计', color: '#f87171' },
+] as const
+
+type TokenChartMode = 'io' | 'phase'
 
 type ChartRow = {
   date: string
@@ -48,6 +56,10 @@ type ChartRow = {
   avg_review: number | null
   avg_observer: number | null
   avg_total: number | null
+  avg_input: number | null
+  avg_output: number | null
+  avg_cached: number | null
+  cache_hit_rate: number | null
 }
 
 function toChartRows(series: TokenDailyPoint[]): ChartRow[] {
@@ -59,7 +71,16 @@ function toChartRows(series: TokenDailyPoint[]): ChartRow[] {
     avg_review: p.avg_review,
     avg_observer: p.avg_observer,
     avg_total: p.avg_total,
+    avg_input: p.avg_input ?? null,
+    avg_output: p.avg_output ?? null,
+    avg_cached: p.avg_cached ?? null,
+    cache_hit_rate: p.cache_hit_rate ?? null,
   }))
+}
+
+function formatCacheRate(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(Number(v))) return '—'
+  return `${Number(v).toFixed(1)}%`
 }
 
 export default function ContainersPage() {
@@ -73,6 +94,7 @@ export default function ContainersPage() {
   const [tokenDays, setTokenDays] = useState<30 | 90>(30)
   const [tokenSeries, setTokenSeries] = useState<TokenDailyPoint[]>([])
   const [tokenError, setTokenError] = useState<string | null>(null)
+  const [tokenMode, setTokenMode] = useState<TokenChartMode>('io')
 
   const refresh = async () => {
     const list = await api.listContainers(runningOnly)
@@ -123,8 +145,14 @@ export default function ContainersPage() {
           r.avg_poc != null ||
           r.avg_review != null ||
           r.avg_observer != null ||
-          r.avg_total != null,
+          r.avg_total != null ||
+          r.avg_input != null ||
+          r.avg_output != null,
       ),
+    [chartData],
+  )
+  const hasCacheRate = useMemo(
+    () => chartData.some((r) => r.cache_hit_rate != null),
     [chartData],
   )
 
@@ -296,10 +324,26 @@ export default function ContainersPage() {
         <CardHeader>
           <CardTitle className="text-base">Token 日均用量</CardTitle>
           <CardDescription>
-            按阶段结束日（UTC）统计 docker / Worker / Reviewer / Observer 与总体日均 token
+            {tokenMode === 'io'
+              ? '按阶段结束日（UTC）统计日均输入 / 输出 / 合计；右轴为缓存命中率（缓存 ⊆ 输入）'
+              : '按阶段结束日（UTC）统计 docker / Worker / Reviewer / Observer 与总体日均 token'}
           </CardDescription>
           <CardAction>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                size="sm"
+                variant={tokenMode === 'io' ? 'default' : 'outline'}
+                onClick={() => setTokenMode('io')}
+              >
+                输入/输出
+              </Button>
+              <Button
+                size="sm"
+                variant={tokenMode === 'phase' ? 'default' : 'outline'}
+                onClick={() => setTokenMode('phase')}
+              >
+                按阶段
+              </Button>
               <Button
                 size="sm"
                 variant={tokenDays === 30 ? 'default' : 'outline'}
@@ -328,7 +372,10 @@ export default function ContainersPage() {
           ) : (
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <LineChart
+                  data={chartData}
+                  margin={{ top: 8, right: tokenMode === 'io' ? 44 : 12, left: 0, bottom: 0 }}
+                >
                   <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                   <XAxis
                     dataKey="label"
@@ -336,11 +383,23 @@ export default function ContainersPage() {
                     className="text-muted-foreground"
                   />
                   <YAxis
+                    yAxisId="tokens"
                     tick={{ fontSize: 11 }}
                     tickFormatter={(v) => formatTokens(Number(v))}
                     width={48}
                     className="text-muted-foreground"
                   />
+                  {tokenMode === 'io' && (
+                    <YAxis
+                      yAxisId="cache"
+                      orientation="right"
+                      domain={[0, 100]}
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(v) => `${v}%`}
+                      width={40}
+                      className="text-muted-foreground"
+                    />
+                  )}
                   <Tooltip
                     contentStyle={{
                       background: 'var(--popover)',
@@ -351,27 +410,65 @@ export default function ContainersPage() {
                     labelFormatter={(_, payload) =>
                       (payload?.[0]?.payload as ChartRow | undefined)?.date || ''
                     }
-                    formatter={(value: number | string, name: string) => [
-                      typeof value === 'number' ? formatTokens(value) : '—',
-                      name,
-                    ]}
+                    formatter={(value: number | string, name: string) => {
+                      if (typeof value !== 'number') return ['—', name]
+                      if (name === '缓存命中率') return [formatCacheRate(value), name]
+                      return [formatTokens(value), name]
+                    }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
-                  {TOKEN_SERIES.map((s) => (
-                    <Line
-                      key={s.key}
-                      type="monotone"
-                      dataKey={s.key}
-                      name={s.name}
-                      stroke={s.color}
-                      strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
-                      dot={false}
-                      connectNulls
-                    />
-                  ))}
+                  {tokenMode === 'phase'
+                    ? PHASE_SERIES.map((s) => (
+                        <Line
+                          key={s.key}
+                          yAxisId="tokens"
+                          type="monotone"
+                          dataKey={s.key}
+                          name={s.name}
+                          stroke={s.color}
+                          strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
+                          dot={false}
+                          connectNulls
+                        />
+                      ))
+                    : (
+                      <>
+                        {IO_SERIES.map((s) => (
+                          <Line
+                            key={s.key}
+                            yAxisId="tokens"
+                            type="monotone"
+                            dataKey={s.key}
+                            name={s.name}
+                            stroke={s.color}
+                            strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
+                            dot={false}
+                            connectNulls
+                          />
+                        ))}
+                        {hasCacheRate && (
+                          <Line
+                            yAxisId="cache"
+                            type="monotone"
+                            dataKey="cache_hit_rate"
+                            name="缓存命中率"
+                            stroke="#34d399"
+                            strokeWidth={1.75}
+                            strokeDasharray="4 3"
+                            dot={false}
+                            connectNulls
+                          />
+                        )}
+                      </>
+                    )}
                 </LineChart>
               </ResponsiveContainer>
             </div>
+          )}
+          {tokenMode === 'io' && hasChartData && !hasCacheRate && (
+            <p className="text-xs text-muted-foreground mt-2">
+              暂无缓存命中数据（需新跑阶段才会落库 cached）；历史回填只有输入/输出
+            </p>
           )}
         </CardContent>
       </Card>

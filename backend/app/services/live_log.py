@@ -339,11 +339,16 @@ def simplify_codex_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": "meta", "thread_id": raw.get("thread_id", "")}
     if t == "turn.completed":
         usage = raw.get("usage") or {}
+        tin = int(usage.get("input_tokens") or 0)
+        tout = int(usage.get("output_tokens") or 0)
+        # cached_input_tokens ⊆ input_tokens（缓存命中，非额外叠加）
+        cached = int(usage.get("cached_input_tokens") or 0)
         return {
             "kind": "tokens",
-            "input": usage.get("input_tokens", 0),
-            "output": usage.get("output_tokens", 0),
-            "total": (usage.get("input_tokens", 0) or 0) + (usage.get("output_tokens", 0) or 0),
+            "input": tin,
+            "output": tout,
+            "cached": cached,
+            "total": tin + tout,
         }
     if t in ("item.started", "item.completed"):
         item = raw.get("item") or {}

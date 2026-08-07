@@ -2,6 +2,7 @@
 # 示例：
 #   .\scripts\start.ps1
 #   .\scripts\start.ps1 --host 0.0.0.0
+#   .\scripts\start.ps1 --reload
 #   scripts\start.cmd --host 0.0.0.0
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -11,12 +12,14 @@ $FrontendPidFile = Join-Path $RunDir 'frontend.pid'
 $BackendLog = Join-Path $RunDir 'backend.log'
 $FrontendLog = Join-Path $RunDir 'frontend.log'
 $HostAddr = '127.0.0.1'
+$Reload = $false
 
 function Show-Usage {
     @"
-用法: start.ps1 / start.cmd [--host ADDR]
+用法: start.ps1 / start.cmd [--host ADDR] [--reload]
 
   --host, -H ADDR   绑定地址（默认 127.0.0.1；对局域网开放可用 0.0.0.0）
+  --reload          启用 uvicorn 热重载（默认关闭；开发改代码可用）
   -h, --help        显示帮助
 "@
 }
@@ -28,6 +31,11 @@ while ($i -lt $args.Count) {
         if ($i + 1 -ge $args.Count) { throw '缺少 --host 参数值' }
         $HostAddr = [string]$args[$i + 1]
         $i += 2
+        continue
+    }
+    if ($arg -eq '--reload') {
+        $Reload = $true
+        $i += 1
         continue
     }
     if ($arg -eq '--help' -or $arg -eq '-h') {
@@ -104,8 +112,10 @@ try {
 }
 
 # 用 cmd 重定向，避免 Start-Process 无法把 stdout/stderr 写到同一文件
+# 默认不 --reload；需要热重载时传 --reload（只监视 app/，避免 data/ 误触发）
+$reloadArgs = if ($Reload) { " --reload --reload-dir `"$BackendDir\app`"" } else { '' }
 $backendCmd = @"
-"$Uvicorn" app.main:app --app-dir "$BackendDir" --host $HostAddr --port 8000 --reload --reload-dir "$BackendDir\app" --timeout-graceful-shutdown 0 > "$BackendLog" 2>&1
+"$Uvicorn" app.main:app --app-dir "$BackendDir" --host $HostAddr --port 8000$reloadArgs --timeout-graceful-shutdown 0 > "$BackendLog" 2>&1
 "@
 $backend = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', $backendCmd) `
     -WorkingDirectory $BackendDir `

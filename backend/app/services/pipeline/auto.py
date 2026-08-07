@@ -49,6 +49,29 @@ def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _has_completed_poc_artifact(vuln: Vulnerability) -> bool:
+    """基于 Artifact 行做轻量 completed 自愈判定（避免旧状态占并发）。"""
+    art = vuln.artifact
+    if art is None:
+        return False
+    if str(art.reproduction_result or "").strip().lower() != "success":
+        return False
+    if str(art.nuclei_result or "").strip().lower() != "hit":
+        return False
+    report = (art.report_path or "").strip()
+    poc = (art.poc_path or "").strip()
+    nuclei = (art.nuclei_path or "").strip()
+    if not (report and poc and nuclei):
+        return False
+    try:
+        report_ok = Path(report).is_file() and Path(report).stat().st_size > 0
+        poc_ok = Path(poc).exists()
+        nuclei_ok = Path(nuclei).exists()
+    except OSError:
+        return False
+    return bool(report_ok and poc_ok and nuclei_ok)
+
+
 def docker_has_real_outputs(work: Path) -> bool:
     """docker/ 下是否已有真实产物（env / Dockerfile·compose）；不含仅 failure_reason。"""
     env = work / "env.json"
@@ -118,6 +141,38 @@ def _completed_entries_sorted(completed: dict[str, Any]) -> list[dict[str, Any]]
 
 
 class AutoMixin:
+    def _reconcile_completed_snapshot(
+        self, completed: dict[str, dict[str, Any]]
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
+        """
+        用数据库真实 completed 状态修正 auto summary.completed 旧快照。
+        典型场景：漏洞已手动/历史流程完成，但 summary 里仍残留 poc=false。
+        """
+        if not completed:
+            return completed, False
+        changed = False
+        identifiers = [str(k) for k in completed.keys() if str(k).strip()]
+        with SessionLocal() as db:
+            rows = (
+                db.query(Vulnerability.identifier, Vulnerability.status)
+                .filter(Vulnerability.identifier.in_(identifiers))
+                .all()
+            )
+        status_by_identifier = {
+            str(identifier): str(status or "")
+            for identifier, status in rows
+            if identifier is not None
+        }
+        for identifier, entry in completed.items():
+            if status_by_identifier.get(str(identifier)) != "completed":
+                continue
+            if not entry.get("docker") or not entry.get("poc"):
+                entry["docker"] = True
+                entry["poc"] = True
+                entry["at"] = entry.get("at") or _utc_iso()
+                changed = True
+        return completed, changed
+
     def _persist_auto_summary(self, summary: dict[str, Any]) -> None:
         text = json.dumps(summary, ensure_ascii=False, indent=2)
         try:
@@ -135,7 +190,14 @@ class AutoMixin:
         completed_raw = summary.get("completed") or {}
         if not isinstance(completed_raw, dict):
             completed_raw = {}
-        entries = _completed_entries_sorted(completed_raw)
+        normalized = {
+            str(key): _normalize_completed_entry(val) for key, val in completed_raw.items()
+        }
+        normalized, changed = self._reconcile_completed_snapshot(normalized)
+        if changed:
+            summary["completed"] = normalized
+            self._persist_auto_summary(summary)
+        entries = _completed_entries_sorted(normalized)
         # 旧记录无 at 时，用漏洞 updated_at 回填展示（不写回文件）
         missing = [e["identifier"] for e in entries if not e.get("at")]
         if missing:
@@ -696,6 +758,12 @@ class AutoMixin:
                 if sev_allow and (v.severity or "").strip().lower() not in sev_allow:
                     continue
                 status = str(v.status or "")
+                # 运行中自愈：若 artifact 已满足 completed 硬条件，则先落库再按 completed 分支处理。
+                if status != "completed" and _has_completed_poc_artifact(v):
+                    v.status = "completed"
+                    v.error = None
+                    db.commit()
+                    status = "completed"
                 if status == "completed":
                     if not want_backfill:
                         continue
@@ -975,6 +1043,10 @@ class AutoMixin:
         for key, val in (prev.get("completed") or {}).items():
             if isinstance(val, dict):
                 completed[str(key)] = _normalize_completed_entry(val)
+        completed, completed_changed = self._reconcile_completed_snapshot(completed)
+        if completed_changed:
+            prev["completed"] = completed
+            self._persist_auto_summary(prev)
 
         # 本轮已尝试过的 vuln_id，避免 skipped/failed 被反复挑中
         attempted: set[int] = set()

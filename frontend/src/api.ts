@@ -1,4 +1,4 @@
-export type JobMode = 'crawler' | 'natural_language' | 'closed_source'
+export type JobMode = 'crawler' | 'natural_language' | 'closed_source' // crawler 仅历史任务
 
 export type DockerEnv = {
   id: number
@@ -453,10 +453,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listJobs: () => request<JobListItem[]>('/api/jobs'),
-  createJob: (mode: JobMode, input: string) =>
+  createJob: (input: string) =>
     request<Job>('/api/jobs', {
       method: 'POST',
-      body: JSON.stringify({ mode, input }),
+      body: JSON.stringify({ input }),
     }),
   createClosedSourceJob: async (params: {
     targetUrl: string
