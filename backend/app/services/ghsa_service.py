@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,99 @@ from ..vuln_types import resolve_vuln_type_and_severity
 GHSA_ADVISORIES = "https://api.github.com/advisories"
 DEFAULT_ECOSYSTEMS = ("maven", "npm", "pip")
 DEFAULT_SINCE_DAYS = 365 * 3  # 近 3 年
+# GitHub REST 主限额：未认证 60/h，PAT 认证 5000/h（按最大稳态速率 pacing）
+_RATE_LIMIT_UNAUTH = 60
+_RATE_LIMIT_AUTH = 5000
+_RATE_LIMIT_MAX_RETRIES = 8
 _CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.I)
 _GHSA_RE = re.compile(r"GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}", re.I)
+
+
+def _has_github_token() -> bool:
+    return bool(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+
+
+def _default_primary_limit() -> int:
+    return _RATE_LIMIT_AUTH if _has_github_token() else _RATE_LIMIT_UNAUTH
+
+
+class _GitHubRateLimiter:
+    """按 GitHub 主限额最大稳态速率限速，并在 429 / remaining=0 时等到窗口重置。"""
+
+    def __init__(self) -> None:
+        limit = _default_primary_limit()
+        self._limit = limit
+        self._remaining: int | None = None
+        self._reset_epoch: float | None = None
+        self._min_interval = 3600.0 / max(1, limit)
+        self._next_allowed_at = 0.0
+
+    def wait_before_request(self) -> None:
+        now = time.monotonic()
+        delay = self._next_allowed_at - now
+        if delay > 0:
+            time.sleep(delay)
+
+    def observe(self, response: httpx.Response) -> None:
+        headers = response.headers
+        limit_raw = headers.get("x-ratelimit-limit")
+        remaining_raw = headers.get("x-ratelimit-remaining")
+        reset_raw = headers.get("x-ratelimit-reset")
+        if limit_raw and limit_raw.isdigit():
+            self._limit = max(1, int(limit_raw))
+            self._min_interval = 3600.0 / self._limit
+        if remaining_raw is not None and remaining_raw.isdigit():
+            self._remaining = int(remaining_raw)
+        if reset_raw and reset_raw.isdigit():
+            self._reset_epoch = float(reset_raw)
+
+        # 最大稳态：两次请求至少间隔 3600/limit；若剩余配额紧张则按 reset 均摊
+        interval = self._min_interval
+        if (
+            self._remaining is not None
+            and self._reset_epoch is not None
+            and self._remaining >= 0
+        ):
+            secs_left = max(0.0, self._reset_epoch - time.time())
+            if self._remaining == 0:
+                interval = max(interval, secs_left + 0.5)
+            elif secs_left > 0:
+                interval = max(interval, secs_left / max(self._remaining, 1))
+        self._next_allowed_at = time.monotonic() + interval
+
+    def sleep_for_rate_limit(self, response: httpx.Response) -> float:
+        """根据 429/403 响应计算等待秒数并 sleep；返回实际等待秒数。"""
+        headers = response.headers
+        retry_after = headers.get("retry-after")
+        wait = 0.0
+        if retry_after:
+            try:
+                wait = float(retry_after)
+            except ValueError:
+                wait = 0.0
+        if wait <= 0:
+            reset_raw = headers.get("x-ratelimit-reset")
+            if reset_raw and reset_raw.isdigit():
+                wait = max(0.0, float(reset_raw) - time.time()) + 0.5
+        if wait <= 0:
+            wait = 60.0
+        # 上限避免异常 header 卡死过久（主限额窗口最长约 1h）
+        wait = min(wait, 3600.0)
+        time.sleep(wait)
+        self._next_allowed_at = time.monotonic()
+        return wait
+
+
+def _is_rate_limited(response: httpx.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    remaining = response.headers.get("x-ratelimit-remaining")
+    if remaining == "0":
+        return True
+    body = (response.text or "").lower()
+    return "rate limit" in body or "secondary rate" in body
 
 
 def since_date(days: int = DEFAULT_SINCE_DAYS) -> str:
@@ -151,12 +243,14 @@ def fetch_advisories_for_package(
     per_page: int = 100,
     max_pages: int = 5,
     client: httpx.Client | None = None,
+    limiter: _GitHubRateLimiter | None = None,
 ) -> list[dict[str, Any]]:
     """分页拉取某生态下 affects=package 且 published>=since 的 reviewed advisories。"""
     owns_client = client is None
     if owns_client:
         client = httpx.Client(timeout=45.0, headers=_github_headers())
     assert client is not None
+    rate = limiter or _GitHubRateLimiter()
     out: list[dict[str, Any]] = []
     after: str | None = None
     try:
@@ -172,11 +266,30 @@ def fetch_advisories_for_package(
             }
             if after:
                 params["after"] = after
-            r = client.get(GHSA_ADVISORIES, params=params)
+            r: httpx.Response | None = None
+            for attempt in range(_RATE_LIMIT_MAX_RETRIES):
+                rate.wait_before_request()
+                r = client.get(GHSA_ADVISORIES, params=params)
+                rate.observe(r)
+                if _is_rate_limited(r):
+                    if attempt + 1 >= _RATE_LIMIT_MAX_RETRIES:
+                        raise httpx.HTTPStatusError(
+                            f"GitHub rate limit exceeded after {_RATE_LIMIT_MAX_RETRIES} retries",
+                            request=r.request,
+                            response=r,
+                        )
+                    rate.sleep_for_rate_limit(r)
+                    continue
+                break
+            assert r is not None
             if r.status_code == 404:
                 break
             if r.status_code != 200:
-                break
+                raise httpx.HTTPStatusError(
+                    f"GitHub advisories HTTP {r.status_code}",
+                    request=r.request,
+                    response=r,
+                )
             batch = r.json()
             if not isinstance(batch, list) or not batch:
                 break
@@ -223,6 +336,7 @@ def crawl_ghsa(
     published_since = since_date(since_days)
     merged: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
+    limiter = _GitHubRateLimiter()
 
     with httpx.Client(timeout=45.0, headers=_github_headers()) as client:
         for eco in ecosystems:
@@ -236,6 +350,7 @@ def crawl_ghsa(
                         ecosystem=eco_l,
                         published_since=published_since,
                         client=client,
+                        limiter=limiter,
                     )
                 except httpx.HTTPError as exc:
                     errors.append(f"{eco_l}:{pkg}: {exc}")
@@ -260,6 +375,11 @@ def crawl_ghsa(
         "packages": uniq_packages,
         "fetched": len(results),
         "errors": errors,
+        "rate_limit": {
+            "assumed_limit_per_hour": limiter._limit,
+            "min_interval_sec": round(limiter._min_interval, 4),
+            "authenticated": _has_github_token(),
+        },
     }
     return results, meta
 
