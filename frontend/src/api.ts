@@ -255,6 +255,7 @@ export type AppSettings = {
   docker_image_prune_interval_hours: number
   docker_image_prune_remove_stopped: boolean
   docker_image_prune_max_gb: number
+  docker_image_prune_volumes: boolean
   backup_enabled: boolean
   backup_interval_hours: number
   backup_keep: number
@@ -325,6 +326,7 @@ export type DockerImagePruneResult = {
   images_deleted: number
   containers_removed: number
   build_cache_deleted: number
+  volumes_deleted: number
   freed_bytes: number
   freed_mb: number
   max_gb: number
@@ -699,6 +701,7 @@ export const api = {
     prune_build_cache?: boolean
     remove_stopped?: boolean
     max_gb?: number
+    prune_volumes?: boolean
   }) =>
     request<DockerImagePruneResult>('/api/docker/images/prune', {
       method: 'POST',

@@ -160,10 +160,11 @@ def images_usage():
 
 @router.post("/images/prune", response_model=DockerImagePruneResult)
 def prune_images(body: DockerImagePruneRequest | None = None):
-    """手动清理 Docker 镜像 / 构建缓存。
+    """手动清理 Docker 镜像 / 构建缓存 / Volume。
 
     默认只清悬空镜像；``unused`` 可清全部未引用镜像。
     ``remove_stopped=true`` 时先删已停止的 autopoc 容器，便于回收对应镜像。
+    ``prune_volumes=true`` 时清理未被容器引用的本地 Volume。
     """
     body = body or DockerImagePruneRequest()
     raw = (body.mode or "unused").strip().lower()
@@ -180,6 +181,7 @@ def prune_images(body: DockerImagePruneRequest | None = None):
         mode=mode,
         prune_build_cache=bool(body.prune_build_cache),
         remove_stopped=bool(body.remove_stopped),
+        prune_volumes=bool(body.prune_volumes),
         max_gb=max_gb,
     )
     return DockerImagePruneResult.model_validate(result)

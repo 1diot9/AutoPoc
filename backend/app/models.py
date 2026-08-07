@@ -195,6 +195,8 @@ class AppSettings(Base):
     docker_image_prune_remove_stopped: Mapped[bool] = mapped_column(Boolean, default=False)
     # 仅清理小于该体积（GB）的镜像；0 = 不限制
     docker_image_prune_max_gb: Mapped[float] = mapped_column(Float, default=0.0)
+    # 是否清理未被容器引用的本地 Volume
+    docker_image_prune_volumes: Mapped[bool] = mapped_column(Boolean, default=False)
     # 定时备份
     backup_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     backup_interval_hours: Mapped[int] = mapped_column(Integer, default=24)
@@ -439,6 +441,13 @@ def _migrate_app_settings() -> None:
                 text(
                     "ALTER TABLE app_settings ADD COLUMN docker_image_prune_max_gb "
                     "FLOAT DEFAULT 0"
+                )
+            )
+        if "docker_image_prune_volumes" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN docker_image_prune_volumes "
+                    "BOOLEAN DEFAULT 0"
                 )
             )
         if "backup_enabled" not in names:

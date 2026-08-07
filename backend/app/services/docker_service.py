@@ -481,6 +481,20 @@ class DockerService:
             "space_reclaimed": reclaimed,
         }
 
+    def prune_volumes(self) -> dict[str, Any]:
+        """清理未被任何容器引用的本地 Volume（``docker volume prune``）。
+
+        仍被容器（含已停止）挂载的卷不会删除。
+        """
+        result = self.client.volumes.prune()
+        deleted = result.get("VolumesDeleted") or []
+        reclaimed = int(result.get("SpaceReclaimed") or 0)
+        return {
+            "deleted_count": len(deleted),
+            "deleted": deleted,
+            "space_reclaimed": reclaimed,
+        }
+
     def remove_stopped_autopoc_containers(self) -> dict[str, Any]:
         """强制删除已停止的 autopoc 容器，便于后续回收其镜像。
 

@@ -5,6 +5,7 @@
   - 未被任何容器引用的镜像（unused，对应 ``docker image prune -a``）
   - Docker 构建缓存（builder prune）
   - 可选：先删除已停止的 autopoc 容器，以便 unused 能回收其镜像
+  - 可选：清理未被容器引用的本地 Volume（``docker volume prune``）
 
 清理规则由设置控制：
   - ``docker_image_prune_mode``：``off`` / ``dangling`` / ``unused``
@@ -12,6 +13,7 @@
   - ``docker_image_prune_build_cache``：是否清理构建缓存
   - ``docker_image_prune_remove_stopped``：自动清理时是否先删已停靶场容器
   - ``docker_image_prune_max_gb``：仅清理小于该体积（GB）的镜像；0 = 不限制
+  - ``docker_image_prune_volumes``：是否清理未使用的 Volume
 """
 from __future__ import annotations
 
@@ -66,6 +68,31 @@ def max_gb_to_bytes(max_gb: float | None) -> int | None:
     return int(gb * (1024**3))
 
 
+def _empty_result(
+    *,
+    mode: str,
+    skipped: bool,
+    reason: str | None,
+    max_gb: float,
+    errors: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "mode": mode,
+        "skipped": skipped,
+        "reason": reason,
+        "images_deleted": 0,
+        "containers_removed": 0,
+        "build_cache_deleted": 0,
+        "volumes_deleted": 0,
+        "freed_bytes": 0,
+        "freed_mb": 0.0,
+        "max_gb": max_gb,
+        "before": None,
+        "after": None,
+        "errors": list(errors or []),
+    }
+
+
 def _load_prune_settings() -> dict[str, Any]:
     from ..models import AppSettings, SessionLocal
 
@@ -76,6 +103,7 @@ def _load_prune_settings() -> dict[str, Any]:
                 "mode": "off",
                 "prune_build_cache": True,
                 "remove_stopped": False,
+                "prune_volumes": False,
                 "interval_hours": _DEFAULT_INTERVAL_HOURS,
                 "max_gb": _DEFAULT_MAX_GB,
             }
@@ -83,6 +111,7 @@ def _load_prune_settings() -> dict[str, Any]:
             "mode": normalize_mode(getattr(row, "docker_image_prune_mode", None)),
             "prune_build_cache": bool(getattr(row, "docker_image_prune_build_cache", True)),
             "remove_stopped": bool(getattr(row, "docker_image_prune_remove_stopped", False)),
+            "prune_volumes": bool(getattr(row, "docker_image_prune_volumes", False)),
             "interval_hours": clamp_interval_hours(
                 getattr(row, "docker_image_prune_interval_hours", _DEFAULT_INTERVAL_HOURS)
             ),
@@ -95,50 +124,32 @@ def run_cleanup(
     mode: str = "unused",
     prune_build_cache: bool = True,
     remove_stopped: bool = False,
+    prune_volumes: bool = False,
     max_gb: float | None = None,
 ) -> dict[str, Any]:
-    """执行一次镜像清理，返回统计摘要。"""
+    """执行一次镜像 / Volume 清理，返回统计摘要。"""
     from .docker_service import docker_service
 
     mode = normalize_mode(mode)
     max_gb = clamp_max_gb(max_gb)
     if mode == "off":
-        return {
-            "mode": mode,
-            "skipped": True,
-            "reason": "mode=off",
-            "images_deleted": 0,
-            "containers_removed": 0,
-            "build_cache_deleted": 0,
-            "freed_bytes": 0,
-            "freed_mb": 0.0,
-            "max_gb": max_gb,
-            "before": None,
-            "after": None,
-            "errors": [],
-        }
+        return _empty_result(mode=mode, skipped=True, reason="mode=off", max_gb=max_gb)
 
     if not docker_service.ping():
-        return {
-            "mode": mode,
-            "skipped": True,
-            "reason": "docker unavailable",
-            "images_deleted": 0,
-            "containers_removed": 0,
-            "build_cache_deleted": 0,
-            "freed_bytes": 0,
-            "freed_mb": 0.0,
-            "max_gb": max_gb,
-            "before": None,
-            "after": None,
-            "errors": ["docker unavailable"],
-        }
+        return _empty_result(
+            mode=mode,
+            skipped=True,
+            reason="docker unavailable",
+            max_gb=max_gb,
+            errors=["docker unavailable"],
+        )
 
     errors: list[str] = []
     before = docker_service.image_disk_usage()
     containers_removed = 0
     images_deleted = 0
     build_cache_deleted = 0
+    volumes_deleted = 0
     freed_bytes = 0
 
     if remove_stopped:
@@ -173,6 +184,15 @@ def run_cleanup(
             errors.append(f"prune_build_cache: {exc}")
             logger.exception("[image_cleaner] 清理构建缓存失败")
 
+    if prune_volumes:
+        try:
+            vols = docker_service.prune_volumes()
+            volumes_deleted = int(vols.get("deleted_count") or 0)
+            freed_bytes += int(vols.get("space_reclaimed") or 0)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"prune_volumes: {exc}")
+            logger.exception("[image_cleaner] 清理 Volume 失败")
+
     after = None
     try:
         after = docker_service.image_disk_usage()
@@ -186,6 +206,7 @@ def run_cleanup(
         "images_deleted": images_deleted,
         "containers_removed": containers_removed,
         "build_cache_deleted": build_cache_deleted,
+        "volumes_deleted": volumes_deleted,
         "freed_bytes": freed_bytes,
         "freed_mb": round(freed_bytes / (1024 * 1024), 2),
         "max_gb": max_gb,
@@ -204,6 +225,7 @@ def run_cleanup_from_settings() -> dict[str, Any]:
         mode=cfg["mode"],
         prune_build_cache=cfg["prune_build_cache"],
         remove_stopped=cfg["remove_stopped"],
+        prune_volumes=cfg["prune_volumes"],
         max_gb=cfg["max_gb"],
     )
 
@@ -226,6 +248,7 @@ def _cleaner_loop() -> None:
                 mode=cfg["mode"],
                 prune_build_cache=cfg["prune_build_cache"],
                 remove_stopped=cfg["remove_stopped"],
+                prune_volumes=cfg["prune_volumes"],
                 max_gb=cfg["max_gb"],
             )
             _last_run_at = time.monotonic()
@@ -233,12 +256,13 @@ def _cleaner_loop() -> None:
                 continue
             logger.info(
                 "[image_cleaner] 自动清理完成（周期 %dh，max_gb=%s）：镜像 %d · 容器 %d · "
-                "构建缓存 %d · 释放 %.2f MB",
+                "构建缓存 %d · Volume %d · 释放 %.2f MB",
                 cfg["interval_hours"],
                 cfg["max_gb"] if cfg["max_gb"] > 0 else "unlimited",
                 result.get("images_deleted", 0),
                 result.get("containers_removed", 0),
                 result.get("build_cache_deleted", 0),
+                result.get("volumes_deleted", 0),
                 result.get("freed_mb", 0.0),
             )
             if result.get("errors"):

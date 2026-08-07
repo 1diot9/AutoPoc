@@ -926,6 +926,7 @@ export default function SettingsPage() {
             intervalHours={settings.docker_image_prune_interval_hours ?? 24}
             removeStopped={settings.docker_image_prune_remove_stopped ?? false}
             maxGb={settings.docker_image_prune_max_gb ?? 0}
+            pruneVolumes={settings.docker_image_prune_volumes ?? false}
             onModeChange={(v) => setSettings({ ...settings, docker_image_prune_mode: v })}
             onBuildCacheChange={(v) =>
               setSettings({ ...settings, docker_image_prune_build_cache: v })
@@ -938,6 +939,9 @@ export default function SettingsPage() {
             }
             onMaxGbChange={(v) =>
               setSettings({ ...settings, docker_image_prune_max_gb: v })
+            }
+            onPruneVolumesChange={(v) =>
+              setSettings({ ...settings, docker_image_prune_volumes: v })
             }
             onSave={save}
             saveBusy={busy}
@@ -1075,11 +1079,13 @@ function ImageCleanCard({
   intervalHours,
   removeStopped: autoRemoveStopped,
   maxGb,
+  pruneVolumes,
   onModeChange,
   onBuildCacheChange,
   onIntervalChange,
   onRemoveStoppedChange,
   onMaxGbChange,
+  onPruneVolumesChange,
   onSave,
   saveBusy,
   saved,
@@ -1090,11 +1096,13 @@ function ImageCleanCard({
   intervalHours: number
   removeStopped: boolean
   maxGb: number
+  pruneVolumes: boolean
   onModeChange: (v: 'off' | 'dangling' | 'unused') => void
   onBuildCacheChange: (v: boolean) => void
   onIntervalChange: (v: number) => void
   onRemoveStoppedChange: (v: boolean) => void
   onMaxGbChange: (v: number) => void
+  onPruneVolumesChange: (v: boolean) => void
   onSave: () => Promise<void>
   saveBusy: boolean
   saved: boolean
@@ -1115,6 +1123,7 @@ function ImageCleanCard({
         prune_build_cache: pruneBuildCache,
         remove_stopped: autoRemoveStopped,
         max_gb: maxGb,
+        prune_volumes: pruneVolumes,
       })
       setCleanResult(result)
     } catch (e) {
@@ -1129,7 +1138,7 @@ function ImageCleanCard({
       <CardHeader>
         <CardTitle className="text-base">镜像清理</CardTitle>
         <CardDescription>
-          定期回收 Docker 未使用镜像与构建缓存。靶场镜像体积大时建议用「全部未使用镜像」，
+          定期回收 Docker 未使用镜像、构建缓存与 Volume。靶场镜像体积大时建议用「全部未使用镜像」，
           并视情况勾选删除已停止容器；仅清悬空镜像通常不够。
         </CardDescription>
       </CardHeader>
@@ -1217,6 +1226,14 @@ function ImageCleanCard({
             />
             先删除已停止的靶场容器（便于回收镜像；运行中不受影响）
           </label>
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <Checkbox
+              checked={pruneVolumes}
+              onCheckedChange={(v) => onPruneVolumesChange(v === true)}
+              disabled={mode === 'off'}
+            />
+            一并清理未使用的 Volume（仍被容器挂载的不会删；建议配合「删除已停容器」）
+          </label>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -1232,7 +1249,7 @@ function ImageCleanCard({
         <div className="space-y-3">
           <p className="text-sm font-medium">手动清理</p>
           <p className="text-xs text-muted-foreground">
-            立即按上方设置执行一次清理（模式 / 体积上限 / 构建缓存 / 已停容器）；模式为「关闭」时按「全部未使用镜像」执行。
+            立即按上方设置执行一次清理（模式 / 体积上限 / 构建缓存 / Volume / 已停容器）；模式为「关闭」时按「全部未使用镜像」执行。
             未保存的修改也会生效于本次手动清理。
           </p>
           <Button
@@ -1249,6 +1266,7 @@ function ImageCleanCard({
               <p className="text-xs text-muted-foreground">
                 镜像：{cleanResult.images_deleted} 个 &nbsp;·&nbsp;
                 构建缓存条目：{cleanResult.build_cache_deleted} &nbsp;·&nbsp;
+                Volume：{cleanResult.volumes_deleted ?? 0} &nbsp;·&nbsp;
                 已停容器：{cleanResult.containers_removed} &nbsp;·&nbsp;
                 释放：{cleanResult.freed_mb} MB
                 {cleanResult.max_gb > 0 ? ` · 体积上限 ${cleanResult.max_gb} GB` : ''}

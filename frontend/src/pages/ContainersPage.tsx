@@ -240,7 +240,7 @@ export default function ContainersPage() {
   const pruneImages = async () => {
     if (
       !window.confirm(
-        '清理未使用镜像、构建缓存，并删除已停止的靶场容器？\n运行中的容器不受影响；更细粒度选项请到「设置 → 镜像清理」。',
+        '清理未使用镜像、构建缓存、Volume，并删除已停止的靶场容器？\n运行中的容器不受影响；更细粒度选项请到「设置 → 镜像清理」。',
       )
     ) {
       return
@@ -253,6 +253,7 @@ export default function ContainersPage() {
         mode: 'unused',
         prune_build_cache: true,
         remove_stopped: true,
+        prune_volumes: true,
       })
       setPruneResult(result)
       await refreshUsage()
@@ -315,7 +316,8 @@ export default function ContainersPage() {
       {pruneResult && !pruneResult.skipped && (
         <p className="text-sm text-green-400">
           镜像清理完成：删除 {pruneResult.images_deleted} 个镜像 · 构建缓存{' '}
-          {pruneResult.build_cache_deleted} · 释放 {pruneResult.freed_mb} MB
+          {pruneResult.build_cache_deleted} · Volume {pruneResult.volumes_deleted ?? 0} · 释放{' '}
+          {pruneResult.freed_mb} MB
           {pruneResult.errors.length > 0 ? `（部分错误：${pruneResult.errors.join('；')}）` : ''}
         </p>
       )}

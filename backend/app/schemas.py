@@ -254,6 +254,7 @@ class SettingsOut(BaseModel):
     docker_image_prune_interval_hours: int = 24
     docker_image_prune_remove_stopped: bool = False
     docker_image_prune_max_gb: float = 0.0
+    docker_image_prune_volumes: bool = False
     backup_enabled: bool = False
     backup_interval_hours: int = 24
     backup_keep: int = 7
@@ -287,6 +288,7 @@ class SettingsUpdate(BaseModel):
     docker_image_prune_interval_hours: int | None = None
     docker_image_prune_remove_stopped: bool | None = None
     docker_image_prune_max_gb: float | None = None
+    docker_image_prune_volumes: bool | None = None
     backup_enabled: bool | None = None
     backup_interval_hours: int | None = None
     backup_keep: int | None = None
@@ -385,12 +387,14 @@ class DockerImagePruneRequest(BaseModel):
       - unused：所有未被容器引用的镜像
     remove_stopped：先删除已停止的 autopoc 容器，便于 unused 回收其镜像
     max_gb：仅删除小于该体积（GB）的镜像；0 / 省略 = 不限制
+    prune_volumes：清理未被任何容器引用的本地 Volume
     """
 
     mode: str = "unused"
     prune_build_cache: bool = True
     remove_stopped: bool = False
     max_gb: float = 0.0
+    prune_volumes: bool = False
 
 
 class DockerImagePruneResult(BaseModel):
@@ -400,6 +404,7 @@ class DockerImagePruneResult(BaseModel):
     images_deleted: int = 0
     containers_removed: int = 0
     build_cache_deleted: int = 0
+    volumes_deleted: int = 0
     freed_bytes: int = 0
     freed_mb: float = 0.0
     max_gb: float = 0.0
