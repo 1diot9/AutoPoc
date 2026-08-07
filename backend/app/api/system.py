@@ -113,6 +113,16 @@ def update_settings(body: SettingsUpdate, db: Session = Depends(get_db)):
         if hours < 1 or hours > 720:
             raise HTTPException(400, "docker_image_prune_interval_hours 必须在 1–720")
         data["docker_image_prune_interval_hours"] = clamp_interval_hours(hours)
+    if "docker_image_prune_max_gb" in data and data["docker_image_prune_max_gb"] is not None:
+        from ..services.image_cleaner import clamp_max_gb
+
+        try:
+            max_gb = float(data["docker_image_prune_max_gb"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "docker_image_prune_max_gb 须为数字") from exc
+        if max_gb < 0 or max_gb > 500:
+            raise HTTPException(400, "docker_image_prune_max_gb 必须在 0–500（0 = 不限制）")
+        data["docker_image_prune_max_gb"] = clamp_max_gb(max_gb)
     for k, v in data.items():
         setattr(row, k, v)
     db.commit()

@@ -173,10 +173,14 @@ def prune_images(body: DockerImagePruneRequest | None = None):
     if mode == "off":
         # 手动接口不允许传 off：视为 unused
         mode = "unused"
+    from ..services.image_cleaner import clamp_max_gb
+
+    max_gb = clamp_max_gb(body.max_gb)
     result = run_cleanup(
         mode=mode,
         prune_build_cache=bool(body.prune_build_cache),
         remove_stopped=bool(body.remove_stopped),
+        max_gb=max_gb,
     )
     return DockerImagePruneResult.model_validate(result)
 

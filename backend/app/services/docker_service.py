@@ -407,15 +407,64 @@ class DockerService:
         image, _logs = self.client.images.build(path=path, tag=tag, rm=True)
         return tag if image.tags else image.id
 
-    def prune_images(self, *, dangling_only: bool = True) -> dict[str, Any]:
+    def prune_images(
+        self,
+        *,
+        dangling_only: bool = True,
+        max_bytes: int | None = None,
+    ) -> dict[str, Any]:
         """清理未使用镜像。
 
         dangling_only=True  → 仅悬空镜像（``<none>:<none>``）
         dangling_only=False → 所有未被任何容器引用的镜像（含带 tag）
+        max_bytes           → 仅删除 Size 严格小于该值的镜像；None/≤0 表示不限体积
         """
-        result = self.client.images.prune(filters={"dangling": dangling_only})
-        deleted = result.get("ImagesDeleted") or []
-        reclaimed = int(result.get("SpaceReclaimed") or 0)
+        if not max_bytes or max_bytes <= 0:
+            result = self.client.images.prune(filters={"dangling": dangling_only})
+            deleted = result.get("ImagesDeleted") or []
+            reclaimed = int(result.get("SpaceReclaimed") or 0)
+            return {
+                "deleted_count": len(deleted),
+                "deleted": deleted,
+                "space_reclaimed": reclaimed,
+            }
+
+        referenced: set[str] = set()
+        for container in self.client.containers.list(all=True):
+            attrs = container.attrs or {}
+            image_id = attrs.get("Image")
+            if image_id:
+                referenced.add(str(image_id))
+            try:
+                if container.image and container.image.id:
+                    referenced.add(container.image.id)
+            except Exception:  # noqa: BLE001
+                pass
+
+        deleted: list[dict[str, Any]] = []
+        reclaimed = 0
+        # 大镜像优先跳过；同轮多次 list 避免删子镜像后父镜像状态漂移带来的误删，按当前快照处理即可
+        for img in self.client.images.list(all=True):
+            img_id = img.id
+            if not img_id or img_id in referenced:
+                continue
+            tags = list(img.tags or [])
+            if dangling_only and tags:
+                continue
+            attrs = img.attrs or {}
+            size = int(attrs.get("Size") or 0)
+            if size >= max_bytes:
+                continue
+            try:
+                self.client.images.remove(img_id, force=False, noprune=False)
+            except Exception:  # noqa: BLE001
+                # 仍被其他镜像层依赖或竞态占用时跳过
+                continue
+            entry: dict[str, Any] = {"Deleted": img_id}
+            if tags:
+                entry["Untagged"] = tags[0]
+            deleted.append(entry)
+            reclaimed += size
         return {
             "deleted_count": len(deleted),
             "deleted": deleted,

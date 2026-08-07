@@ -254,6 +254,7 @@ export type AppSettings = {
   docker_image_prune_build_cache: boolean
   docker_image_prune_interval_hours: number
   docker_image_prune_remove_stopped: boolean
+  docker_image_prune_max_gb: number
   backup_enabled: boolean
   backup_interval_hours: number
   backup_keep: number
@@ -326,6 +327,7 @@ export type DockerImagePruneResult = {
   build_cache_deleted: number
   freed_bytes: number
   freed_mb: number
+  max_gb: number
   before: DockerImageUsage | null
   after: DockerImageUsage | null
   errors: string[]
@@ -696,6 +698,7 @@ export const api = {
     mode?: 'dangling' | 'unused'
     prune_build_cache?: boolean
     remove_stopped?: boolean
+    max_gb?: number
   }) =>
     request<DockerImagePruneResult>('/api/docker/images/prune', {
       method: 'POST',

@@ -11,6 +11,7 @@
   - ``docker_image_prune_interval_hours``：自动清理周期（小时）
   - ``docker_image_prune_build_cache``：是否清理构建缓存
   - ``docker_image_prune_remove_stopped``：自动清理时是否先删已停靶场容器
+  - ``docker_image_prune_max_gb``：仅清理小于该体积（GB）的镜像；0 = 不限制
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ _VALID_MODES = frozenset({"off", "dangling", "unused"})
 _DEFAULT_INTERVAL_HOURS = 24
 _MIN_INTERVAL_HOURS = 1
 _MAX_INTERVAL_HOURS = 720  # 30 天
+_DEFAULT_MAX_GB = 0.0
+_MAX_MAX_GB = 500.0
 _POLL_SECONDS = 60
 
 _cleaner_thread: threading.Thread | None = None
@@ -45,6 +48,24 @@ def clamp_interval_hours(hours: int | None) -> int:
     return max(_MIN_INTERVAL_HOURS, min(_MAX_INTERVAL_HOURS, value))
 
 
+def clamp_max_gb(max_gb: float | None) -> float:
+    """0 = 不限制体积；其余钳到 [0, 500]。"""
+    try:
+        value = float(max_gb) if max_gb is not None else _DEFAULT_MAX_GB
+    except (TypeError, ValueError):
+        value = _DEFAULT_MAX_GB
+    if value < 0:
+        value = 0.0
+    return round(min(_MAX_MAX_GB, value), 2)
+
+
+def max_gb_to_bytes(max_gb: float | None) -> int | None:
+    gb = clamp_max_gb(max_gb)
+    if gb <= 0:
+        return None
+    return int(gb * (1024**3))
+
+
 def _load_prune_settings() -> dict[str, Any]:
     from ..models import AppSettings, SessionLocal
 
@@ -56,6 +77,7 @@ def _load_prune_settings() -> dict[str, Any]:
                 "prune_build_cache": True,
                 "remove_stopped": False,
                 "interval_hours": _DEFAULT_INTERVAL_HOURS,
+                "max_gb": _DEFAULT_MAX_GB,
             }
         return {
             "mode": normalize_mode(getattr(row, "docker_image_prune_mode", None)),
@@ -64,6 +86,7 @@ def _load_prune_settings() -> dict[str, Any]:
             "interval_hours": clamp_interval_hours(
                 getattr(row, "docker_image_prune_interval_hours", _DEFAULT_INTERVAL_HOURS)
             ),
+            "max_gb": clamp_max_gb(getattr(row, "docker_image_prune_max_gb", _DEFAULT_MAX_GB)),
         }
 
 
@@ -72,11 +95,13 @@ def run_cleanup(
     mode: str = "unused",
     prune_build_cache: bool = True,
     remove_stopped: bool = False,
+    max_gb: float | None = None,
 ) -> dict[str, Any]:
     """执行一次镜像清理，返回统计摘要。"""
     from .docker_service import docker_service
 
     mode = normalize_mode(mode)
+    max_gb = clamp_max_gb(max_gb)
     if mode == "off":
         return {
             "mode": mode,
@@ -87,6 +112,7 @@ def run_cleanup(
             "build_cache_deleted": 0,
             "freed_bytes": 0,
             "freed_mb": 0.0,
+            "max_gb": max_gb,
             "before": None,
             "after": None,
             "errors": [],
@@ -102,6 +128,7 @@ def run_cleanup(
             "build_cache_deleted": 0,
             "freed_bytes": 0,
             "freed_mb": 0.0,
+            "max_gb": max_gb,
             "before": None,
             "after": None,
             "errors": ["docker unavailable"],
@@ -127,7 +154,10 @@ def run_cleanup(
             logger.exception("[image_cleaner] 删除已停止容器失败")
 
     try:
-        pruned = docker_service.prune_images(dangling_only=(mode == "dangling"))
+        pruned = docker_service.prune_images(
+            dangling_only=(mode == "dangling"),
+            max_bytes=max_gb_to_bytes(max_gb),
+        )
         images_deleted = int(pruned.get("deleted_count") or 0)
         freed_bytes += int(pruned.get("space_reclaimed") or 0)
     except Exception as exc:  # noqa: BLE001
@@ -158,6 +188,7 @@ def run_cleanup(
         "build_cache_deleted": build_cache_deleted,
         "freed_bytes": freed_bytes,
         "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+        "max_gb": max_gb,
         "before": before,
         "after": after,
         "errors": errors,
@@ -173,6 +204,7 @@ def run_cleanup_from_settings() -> dict[str, Any]:
         mode=cfg["mode"],
         prune_build_cache=cfg["prune_build_cache"],
         remove_stopped=cfg["remove_stopped"],
+        max_gb=cfg["max_gb"],
     )
 
 
@@ -194,14 +226,16 @@ def _cleaner_loop() -> None:
                 mode=cfg["mode"],
                 prune_build_cache=cfg["prune_build_cache"],
                 remove_stopped=cfg["remove_stopped"],
+                max_gb=cfg["max_gb"],
             )
             _last_run_at = time.monotonic()
             if result.get("skipped"):
                 continue
             logger.info(
-                "[image_cleaner] 自动清理完成（周期 %dh）：镜像 %d · 容器 %d · "
+                "[image_cleaner] 自动清理完成（周期 %dh，max_gb=%s）：镜像 %d · 容器 %d · "
                 "构建缓存 %d · 释放 %.2f MB",
                 cfg["interval_hours"],
+                cfg["max_gb"] if cfg["max_gb"] > 0 else "unlimited",
                 result.get("images_deleted", 0),
                 result.get("containers_removed", 0),
                 result.get("build_cache_deleted", 0),

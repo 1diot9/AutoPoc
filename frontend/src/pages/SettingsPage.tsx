@@ -925,6 +925,7 @@ export default function SettingsPage() {
             pruneBuildCache={settings.docker_image_prune_build_cache ?? true}
             intervalHours={settings.docker_image_prune_interval_hours ?? 24}
             removeStopped={settings.docker_image_prune_remove_stopped ?? false}
+            maxGb={settings.docker_image_prune_max_gb ?? 0}
             onModeChange={(v) => setSettings({ ...settings, docker_image_prune_mode: v })}
             onBuildCacheChange={(v) =>
               setSettings({ ...settings, docker_image_prune_build_cache: v })
@@ -934,6 +935,9 @@ export default function SettingsPage() {
             }
             onRemoveStoppedChange={(v) =>
               setSettings({ ...settings, docker_image_prune_remove_stopped: v })
+            }
+            onMaxGbChange={(v) =>
+              setSettings({ ...settings, docker_image_prune_max_gb: v })
             }
             onSave={save}
             saveBusy={busy}
@@ -1070,10 +1074,12 @@ function ImageCleanCard({
   pruneBuildCache,
   intervalHours,
   removeStopped: autoRemoveStopped,
+  maxGb,
   onModeChange,
   onBuildCacheChange,
   onIntervalChange,
   onRemoveStoppedChange,
+  onMaxGbChange,
   onSave,
   saveBusy,
   saved,
@@ -1083,10 +1089,12 @@ function ImageCleanCard({
   pruneBuildCache: boolean
   intervalHours: number
   removeStopped: boolean
+  maxGb: number
   onModeChange: (v: 'off' | 'dangling' | 'unused') => void
   onBuildCacheChange: (v: boolean) => void
   onIntervalChange: (v: number) => void
   onRemoveStoppedChange: (v: boolean) => void
+  onMaxGbChange: (v: number) => void
   onSave: () => Promise<void>
   saveBusy: boolean
   saved: boolean
@@ -1095,19 +1103,18 @@ function ImageCleanCard({
   const [cleaning, setCleaning] = useState(false)
   const [cleanResult, setCleanResult] = useState<DockerImagePruneResult | null>(null)
   const [cleanError, setCleanError] = useState<string | null>(null)
-  const [manualMode, setManualMode] = useState<'dangling' | 'unused'>('unused')
-  const [removeStopped, setRemoveStopped] = useState(true)
-  const [manualBuildCache, setManualBuildCache] = useState(true)
 
   const handleClean = async () => {
     setCleaning(true)
     setCleanResult(null)
     setCleanError(null)
     try {
+      // 与上方自动清理设置一致；mode=off 时手动仍按 unused 执行（同后端兜底）
       const result = await api.pruneDockerImages({
-        mode: manualMode,
-        prune_build_cache: manualBuildCache,
-        remove_stopped: removeStopped,
+        mode: mode === 'off' ? 'unused' : mode,
+        prune_build_cache: pruneBuildCache,
+        remove_stopped: autoRemoveStopped,
+        max_gb: maxGb,
       })
       setCleanResult(result)
     } catch (e) {
@@ -1129,7 +1136,7 @@ function ImageCleanCard({
       <CardContent className="space-y-5">
         <div className="grid gap-4 sm:grid-cols-2 max-w-xl">
           <div className="space-y-1.5">
-            <Label htmlFor="image-prune-mode">自动清理模式</Label>
+            <Label htmlFor="image-prune-mode">清理模式</Label>
             <Select
               value={mode}
               onValueChange={(value) => {
@@ -1176,6 +1183,23 @@ function ImageCleanCard({
           自动模式结束后仍会额外轻量清理悬空镜像。
         </p>
 
+        <div className="space-y-1.5 max-w-xs">
+          <Label htmlFor="image-prune-max-gb">仅清理小于（GB）</Label>
+          <Input
+            id="image-prune-max-gb"
+            type="number"
+            min={0}
+            max={500}
+            step={0.1}
+            value={maxGb}
+            onChange={(e) => onMaxGbChange(Number(e.target.value))}
+            disabled={mode === 'off'}
+          />
+          <p className="text-xs text-muted-foreground">
+            0 = 不限制体积。设为例如 2 时只删小于 2GB 的未使用镜像，保留大体积靶场镜像（重新拉取较慢）。
+          </p>
+        </div>
+
         <div className="space-y-2">
           <label className="flex items-center gap-2 text-sm cursor-pointer">
             <Checkbox
@@ -1183,7 +1207,7 @@ function ImageCleanCard({
               onCheckedChange={(v) => onBuildCacheChange(v === true)}
               disabled={mode === 'off'}
             />
-            自动清理时一并清理构建缓存
+            一并清理构建缓存
           </label>
           <label className="flex items-center gap-2 text-sm cursor-pointer">
             <Checkbox
@@ -1191,7 +1215,7 @@ function ImageCleanCard({
               onCheckedChange={(v) => onRemoveStoppedChange(v === true)}
               disabled={mode === 'off'}
             />
-            自动清理时先删除已停止的靶场容器（便于回收镜像；运行中不受影响）
+            先删除已停止的靶场容器（便于回收镜像；运行中不受影响）
           </label>
         </div>
 
@@ -1207,46 +1231,9 @@ function ImageCleanCard({
 
         <div className="space-y-3">
           <p className="text-sm font-medium">手动清理</p>
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="space-y-1">
-              <Label htmlFor="manual-image-mode" className="text-xs text-muted-foreground">
-                清理范围
-              </Label>
-              <Select
-                value={manualMode}
-                onValueChange={(value) => {
-                  if (value == null) return
-                  setManualMode(value as 'dangling' | 'unused')
-                }}
-              >
-                <SelectTrigger id="manual-image-mode" size="sm" className="w-48">
-                  <SelectValue>
-                    {manualMode === 'unused' ? '全部未使用镜像' : '仅悬空镜像'}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
-                  <SelectItem value="dangling">仅悬空镜像</SelectItem>
-                  <SelectItem value="unused">全部未使用镜像</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <label className="flex items-center gap-2 text-sm cursor-pointer mt-5">
-              <Checkbox
-                checked={manualBuildCache}
-                onCheckedChange={(v) => setManualBuildCache(v === true)}
-              />
-              构建缓存
-            </label>
-            <label className="flex items-center gap-2 text-sm cursor-pointer mt-5">
-              <Checkbox
-                checked={removeStopped}
-                onCheckedChange={(v) => setRemoveStopped(v === true)}
-              />
-              先删除已停止靶场容器
-            </label>
-          </div>
           <p className="text-xs text-muted-foreground">
-            建议对当前约百 GB 级占用使用「全部未使用 + 删除已停容器 + 构建缓存」。
+            立即按上方设置执行一次清理（模式 / 体积上限 / 构建缓存 / 已停容器）；模式为「关闭」时按「全部未使用镜像」执行。
+            未保存的修改也会生效于本次手动清理。
           </p>
           <Button
             variant="outline"
@@ -1264,6 +1251,7 @@ function ImageCleanCard({
                 构建缓存条目：{cleanResult.build_cache_deleted} &nbsp;·&nbsp;
                 已停容器：{cleanResult.containers_removed} &nbsp;·&nbsp;
                 释放：{cleanResult.freed_mb} MB
+                {cleanResult.max_gb > 0 ? ` · 体积上限 ${cleanResult.max_gb} GB` : ''}
               </p>
               {cleanResult.before && cleanResult.after && (
                 <p className="text-xs text-muted-foreground">
