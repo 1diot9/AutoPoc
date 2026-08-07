@@ -45,4 +45,6 @@ or
 
 Be conservative: prefer `continue` when unsure. Interrupt only when the window shows repeated failure without strategy change, wrong-scope work (e.g. closed-source deep docker), or clear abandonment of the focus gap.
 
+**Narration without artifacts (interrupt):** If several recent turns are mostly the same next-step commentary / analysis / “I'll write it next”, with little or no `file_change` toward the focus gap (`report.md` / PoC `.py` / `nuclei/*.yaml` / `result.json`), treat that as thrashing — interrupt and push one concrete write/patch (or a single verification that unblocks writing). Long talk without landing files is not effective progress.
+
 Note: forbidden compose `restart:` policies (`always` / `yes` / `unless-stopped` / `on-failure`) are handled by a **separate file-level guard** (auto-rewrite + interrupt). Do not duplicate that check in your LLM decision.

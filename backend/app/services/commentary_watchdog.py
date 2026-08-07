@@ -29,7 +29,7 @@ class CommentaryLoopWatchdog:
     中间没有 file_change 也会触发（探索型任务易误报，默认关闭）。
     """
 
-    max_think_tags_per_message: int = 8
+    max_think_tags_per_message: int = 20
     max_repeated_segments: int = 6
     max_stale_agent_messages: int = 0  # 0 = disabled
     max_near_duplicate_messages: int = 3

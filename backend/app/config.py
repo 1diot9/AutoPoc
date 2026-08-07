@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     codex_timeout_conclude: int = 1800  # 超时/失败后 resume 收尾
     # commentary 死循环看门狗（JSONL 流式检测）
     codex_loop_watchdog: bool = True
-    codex_loop_max_think_tags: int = 8
+    codex_loop_max_think_tags: int = 20
     codex_loop_max_repeated_segments: int = 6
     # 0=关闭；探索阶段常有多条 agent_message 才写文件，默认不开以免误杀
     codex_loop_max_stale_agent_messages: int = 0
