@@ -358,6 +358,38 @@ export type BenchmarkValidateResult = {
   groups: Record<string, number[]>
 }
 
+export type BenchmarkTokenIO = {
+  input?: number
+  output?: number
+  cached?: number
+  total?: number
+}
+
+export type BenchmarkTokensDetail = {
+  total?: BenchmarkTokenIO
+  roles?: {
+    worker?: BenchmarkTokenIO
+    reviewer?: BenchmarkTokenIO
+    observer?: BenchmarkTokenIO
+  }
+  phases?: {
+    docker?: BenchmarkTokenIO
+    poc?: BenchmarkTokenIO
+    review?: BenchmarkTokenIO
+    observer?: BenchmarkTokenIO
+  }
+}
+
+export type BenchmarkFailureByVuln = {
+  clone_id?: number
+  source_id?: number
+  identifier?: string
+  component?: string
+  status?: string
+  success?: boolean
+  failure_reasons?: string[]
+}
+
 export type BenchmarkRunSummary = {
   run_id: string
   suite_id?: string
@@ -377,7 +409,9 @@ export type BenchmarkRunSummary = {
     duration_avg_s?: number
     tokens_total?: number
     tokens_avg?: number
+    tokens_detail?: BenchmarkTokensDetail
     failure_counts?: Record<string, number>
+    failures_by_vuln?: BenchmarkFailureByVuln[]
   }
   vulns?: Array<Record<string, unknown>>
   results?: Array<Record<string, unknown>>
@@ -618,12 +652,15 @@ export const api = {
     id: string,
     body: Partial<{ name: string; vuln_ids: number[]; notes: string | null }>,
   ) =>
-    request<BenchmarkSuite>(`/api/benchmark/suites/${id}`, {
+    request<BenchmarkSuite>(`/api/benchmark/suites/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
   deleteBenchmarkSuite: (id: string) =>
-    request<{ ok: boolean }>(`/api/benchmark/suites/${id}`, { method: 'DELETE' }),
+    request<{ ok: boolean }>(
+      `/api/benchmark/suites/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
   validateBenchmarkSuite: (body: {
     name: string
     vuln_ids: number[]

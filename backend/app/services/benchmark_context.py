@@ -18,6 +18,8 @@ class BenchmarkOverlay:
     poc_observer_enabled: bool
     memory_root: Path
     naming_prefix: str  # e.g. autopoc-bm12ab34cd
+    # 产物根目录：data/benchmark/runs/{run_id}/workspace（与 data/jobs 隔离）
+    workspace_root: Path
 
 
 _overlay: ContextVar[BenchmarkOverlay | None] = ContextVar(

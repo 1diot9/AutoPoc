@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 from typing import Any
 
@@ -9,6 +10,16 @@ from docker.errors import DockerException, NotFound
 from docker.models.containers import Container
 
 from ..config import settings
+
+# 跑分清镜像时：不删这些常见底座（除非 tag 里带漏洞 slug）
+_SHARED_BASE_IMAGE_RE = re.compile(
+    r"^(?:docker\.io/library/|library/)?"
+    r"(?:mysql|mariadb|postgres|postgresql|redis|mongo|mongodb|"
+    r"elasticsearch|rabbitmq|zookeeper|nginx|memcached|busybox|alpine|"
+    r"ubuntu|debian|centos|node|python|openjdk|eclipse-temurin)"
+    r"(?:[:@]|$)",
+    re.IGNORECASE,
+)
 
 
 class DockerService:
@@ -362,6 +373,203 @@ class DockerService:
                     }
                 )
         return results
+
+    @staticmethod
+    def _is_shared_base_image(ref: str, slugs: set[str]) -> bool:
+        """官方底座镜像：无漏洞 slug 时跳过，避免误删公共依赖。"""
+        text = (ref or "").strip().lower()
+        if not text:
+            return False
+        if any(s and s.lower() in text for s in slugs):
+            return False
+        # 去掉 digest / tag 只看仓库名
+        bare = text.split("@", 1)[0]
+        return bool(_SHARED_BASE_IMAGE_RE.match(bare))
+
+    def list_containers_matching_slugs(self, slugs: set[str]) -> list[Container]:
+        """名称含 slug 且以 autopoc 开头的容器（含历史 benchmark 前缀）。"""
+        needles = {s.strip().lower() for s in slugs if s and s.strip()}
+        if not needles:
+            return []
+        out: list[Container] = []
+        for c in self.client.containers.list(all=True):
+            name = (c.name or "").lower()
+            if not name.startswith("autopoc"):
+                continue
+            if any(n in name for n in needles):
+                out.append(c)
+        return out
+
+    def remove_images_by_refs(
+        self,
+        refs: set[str],
+        *,
+        force: bool = True,
+    ) -> list[dict[str, Any]]:
+        """按 repo:tag / id 删除镜像；已占用则 force 尝试。"""
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for ref in sorted(r for r in refs if r and str(r).strip()):
+            key = str(ref).strip()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                img = self.client.images.get(key)
+            except NotFound:
+                results.append(
+                    {"ref": key, "id": None, "status": "absent", "error": None}
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001
+                results.append(
+                    {"ref": key, "id": None, "status": "error", "error": str(exc)}
+                )
+                continue
+            img_id = img.id
+            tags = list(img.tags or [])
+            try:
+                self.client.images.remove(img_id, force=force, noprune=False)
+                results.append(
+                    {
+                        "ref": key,
+                        "id": img_id,
+                        "tags": tags,
+                        "status": "removed",
+                        "error": None,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                results.append(
+                    {
+                        "ref": key,
+                        "id": img_id,
+                        "tags": tags,
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+        return results
+
+    def find_image_refs_matching_slugs(self, slugs: set[str]) -> set[str]:
+        """本地镜像 tag / RepoTags 含 slug 的引用（优先 tag，否则 id）。"""
+        needles = {s.strip().lower() for s in slugs if s and s.strip()}
+        if not needles:
+            return set()
+        found: set[str] = set()
+        for img in self.client.images.list(all=True):
+            tags = list(img.tags or [])
+            matched_tags = [
+                t for t in tags if any(n in t.lower() for n in needles)
+            ]
+            if matched_tags:
+                found.update(matched_tags)
+                continue
+            # 无 tag 时看 RepoDigests / Id 字符串（少见）
+            attrs = img.attrs or {}
+            digests = attrs.get("RepoDigests") or []
+            blob = " ".join(str(x) for x in digests).lower()
+            if any(n in blob for n in needles):
+                found.add(img.id)
+        return found
+
+    def purge_lab_images_for_benchmark(
+        self,
+        *,
+        slugs: set[str],
+        image_refs: set[str],
+        identifiers: list[str] | None = None,
+        primary_container_ids: list[str | None] | None = None,
+    ) -> dict[str, Any]:
+        """跑分前：停删相关 autopoc 容器，再删漏洞对应镜像，强制冷启动。
+
+        - 删除 env/DB 记录的主镜像（跳过无 slug 的官方底座）
+        - 删除 tag 含漏洞 slug 的本地镜像
+        - 顺带清掉同 slug 的历史 autopoc / autopoc-bm* 容器
+        """
+        if not self.ping():
+            return {
+                "ok": False,
+                "error": "docker unavailable",
+                "containers_removed": [],
+                "images_removed": [],
+                "images_skipped": [],
+                "images_deleted_count": 0,
+            }
+
+        containers_removed: list[dict[str, Any]] = []
+        # 1) 按漏洞 identifier 清源靶场容器
+        for i, ident in enumerate(identifiers or []):
+            primary = None
+            if primary_container_ids and i < len(primary_container_ids):
+                primary = primary_container_ids[i]
+            try:
+                containers_removed.extend(
+                    self.remove_for_vuln(
+                        identifier=ident,
+                        primary_container_id=primary,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                containers_removed.append(
+                    {
+                        "id": None,
+                        "name": ident,
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+
+        # 2) 名称含 slug 的残留（含旧 benchmark 前缀）
+        seen_cids = {r.get("id") for r in containers_removed if r.get("id")}
+        for c in self.list_containers_matching_slugs(slugs):
+            if c.id in seen_cids:
+                continue
+            try:
+                name = c.name
+                cid = c.id
+                c.remove(force=True)
+                containers_removed.append(
+                    {"id": cid, "name": name, "status": "removed", "error": None}
+                )
+                seen_cids.add(cid)
+            except NotFound:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                containers_removed.append(
+                    {
+                        "id": getattr(c, "id", None),
+                        "name": getattr(c, "name", None),
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+
+        # 3) 汇总待删镜像
+        to_remove: set[str] = set()
+        skipped: list[dict[str, str]] = []
+        for ref in image_refs:
+            r = str(ref or "").strip()
+            if not r:
+                continue
+            if self._is_shared_base_image(r, slugs):
+                skipped.append({"ref": r, "reason": "shared_base"})
+                continue
+            to_remove.add(r)
+        to_remove |= self.find_image_refs_matching_slugs(slugs)
+
+        images_removed = self.remove_images_by_refs(to_remove, force=True)
+        return {
+            "ok": True,
+            "error": None,
+            "slugs": sorted(slugs),
+            "containers_removed": containers_removed,
+            "images_removed": images_removed,
+            "images_skipped": skipped,
+            "images_deleted_count": sum(
+                1 for x in images_removed if x.get("status") == "removed"
+            ),
+        }
 
     def run_container(
         self,

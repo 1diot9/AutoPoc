@@ -297,7 +297,7 @@ def delete_vuln(vuln_id: int, db: Session = Depends(get_db)):
     """手动删除漏洞建档（含 docker/artifact 记录与磁盘目录）。discover 重跑不会自动删除。"""
     import shutil
 
-    from ..config import JOBS_DIR
+    from ..services import paths
     from ..services.docker_service import docker_service
 
     row = (
@@ -319,7 +319,7 @@ def delete_vuln(vuln_id: int, db: Session = Depends(get_db)):
         except Exception:  # noqa: BLE001
             pass
 
-    disk = JOBS_DIR / str(job_id) / "vulns" / str(vuln_id)
+    disk = paths.vuln_dir(job_id, vuln_id)
     db.delete(row)
     db.commit()
     if disk.exists():
@@ -546,14 +546,14 @@ def run_poc(vuln_id: int, body: PocRunRequest, db: Session = Depends(get_db)):
 @router.get("/{vuln_id}/failure-reasons", response_model=FailureReasonsOut)
 def get_failure_reasons(vuln_id: int, db: Session = Depends(get_db)):
     """读取 docker/poc 阶段 conclude 落盘的 failure_reason.md（不存在则省略）。"""
-    from ..config import JOBS_DIR
+    from ..services import paths
     from ..services.paths import FAILURE_REASON_NAME
 
     row = db.get(Vulnerability, vuln_id)
     if not row:
         raise HTTPException(404, "vulnerability not found")
 
-    base = JOBS_DIR / str(row.job_id) / "vulns" / str(row.id)
+    base = paths.vuln_dir(row.job_id, row.id)
     items: list[FailureReasonItemOut] = []
     for phase in ("docker", "poc"):
         path = base / phase / FAILURE_REASON_NAME

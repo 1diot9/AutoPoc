@@ -6,10 +6,13 @@ import {
   type BenchmarkStatus,
   type BenchmarkSuite,
   type BenchmarkSwitches,
+  type BenchmarkTokenIO,
+  type BenchmarkTokensDetail,
   type LogEvent,
   type VulnerabilityListItem,
 } from '../api'
 import LiveLogPanel from '@/components/LiveLogPanel'
+import { BenchmarkRunChartsDialog } from '@/components/BenchmarkRunChartsDialog'
 import { ComponentFilterCombobox } from '@/components/ComponentFilterCombobox'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge } from '@/components/VulnBadges'
@@ -18,6 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { BarChart3 } from 'lucide-react'
 import {
   Select,
   SelectContent,
@@ -88,6 +92,50 @@ function suiteDisplayName(
   return suite?.name || fromLabel || item.suite_id
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  worker: 'Worker',
+  reviewer: 'Reviewer',
+  observer: 'Observer',
+  docker: 'docker',
+  poc: 'poc',
+  review: 'review',
+}
+
+function formatTokenIO(io: BenchmarkTokenIO | null | undefined) {
+  if (!io) return 'in0/out0/cache0'
+  return `in${io.input ?? 0}/out${io.output ?? 0}/cache${io.cached ?? 0}`
+}
+
+function formatRolesLine(detail: BenchmarkTokensDetail | null | undefined) {
+  if (!detail?.roles) return null
+  return (['worker', 'reviewer', 'observer'] as const)
+    .map((k) => {
+      const io = detail.roles?.[k]
+      if (!io || !(io.total || io.input || io.output || io.cached)) return null
+      return `${ROLE_LABELS[k]} ${formatTokenIO(io)} (Σ${io.total ?? 0})`
+    })
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function formatPhasesLine(detail: BenchmarkTokensDetail | null | undefined) {
+  if (!detail?.phases) return null
+  return (['docker', 'poc', 'review', 'observer'] as const)
+    .map((k) => {
+      const io = detail.phases?.[k]
+      if (!io || !(io.total || io.input || io.output || io.cached)) return null
+      return `${ROLE_LABELS[k]} ${formatTokenIO(io)}`
+    })
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function rowTokensDetail(row: Record<string, unknown>): BenchmarkTokensDetail | null {
+  const d = row.tokens_detail
+  if (d && typeof d === 'object') return d as BenchmarkTokensDetail
+  return null
+}
+
 export default function BenchmarkPage() {
   const [tab, setTab] = useState<'suites' | 'queue' | 'runs'>('suites')
   const [vulns, setVulns] = useState<VulnerabilityListItem[]>([])
@@ -95,6 +143,8 @@ export default function BenchmarkPage() {
   const [queue, setQueue] = useState<BenchmarkQueueItem[]>([])
   const [runs, setRuns] = useState<BenchmarkRunSummary[]>([])
   const [selectedRun, setSelectedRun] = useState<BenchmarkRunSummary | null>(null)
+  const [chartsOpen, setChartsOpen] = useState(false)
+  const [chartsFocusCloneId, setChartsFocusCloneId] = useState<number | null>(null)
   const [status, setStatus] = useState<BenchmarkStatus | null>(null)
   const [events, setEvents] = useState<LogEvent[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -337,7 +387,6 @@ export default function BenchmarkPage() {
   const selectionOk = checkedIds.size > 0
 
   const toggleId = (id: number, on: boolean) => {
-    if (running) return
     setCheckedIds((prev) => {
       const next = new Set(prev)
       if (on) next.add(id)
@@ -349,7 +398,13 @@ export default function BenchmarkPage() {
   const loadSuiteToEditor = (s: BenchmarkSuite) => {
     setEditingId(s.id)
     setSuiteName(s.name)
-    setCheckedIds(new Set(s.vuln_ids))
+    // 强制 number，避免 JSON/历史数据里 id 成 string 导致 has() 对不上
+    setCheckedIds(new Set((s.vuln_ids || []).map((id) => Number(id)).filter((id) => id > 0)))
+    // 清筛选，避免已选漏洞被藏在过滤结果外，看起来像「无法编辑」
+    setFilter('')
+    setComponentFilter('all')
+    setSeverityFilter('all')
+    setStatusFilter('all')
     setTab('suites')
   }
 
@@ -600,6 +655,9 @@ export default function BenchmarkPage() {
                   }>
                 }
                 const t = snap.totals || {}
+                const rolesLine = formatRolesLine(
+                  (t as { tokens_detail?: BenchmarkTokensDetail }).tokens_detail,
+                )
                 return (
                   <>
                     <div>
@@ -609,15 +667,22 @@ export default function BenchmarkPage() {
                         ? `（docker ${t.tokens_docker ?? 0} / poc ${t.tokens_poc ?? 0} / review ${t.tokens_review ?? 0} / obs ${t.tokens_observer ?? 0}）`
                         : ''}
                     </div>
-                    {(snap.vulns || []).slice(0, 8).map((v) => (
-                      <div key={`${v.identifier}-${v.phase}`}>
-                        {v.identifier} · {v.phase || '-'} · {v.duration_total_s ?? 0}s ·{' '}
-                        {v.tokens_total ?? 0} tok
-                        {v.codex_session
-                          ? ` · session ${String(v.codex_session).slice(0, 8)}…`
-                          : ''}
-                      </div>
-                    ))}
+                    {rolesLine ? <div>角色 Token：{rolesLine}</div> : null}
+                    {(snap.vulns || []).slice(0, 8).map((v) => {
+                      const vd = (v as { tokens_detail?: BenchmarkTokensDetail }).tokens_detail
+                      const role = formatRolesLine(vd)
+                      return (
+                        <div key={`${v.identifier}-${v.phase}`}>
+                          {v.identifier} · {v.phase || '-'} · {v.duration_total_s ?? 0}s ·{' '}
+                          {v.tokens_total ?? 0} tok
+                          {vd?.total ? `（${formatTokenIO(vd.total)}）` : ''}
+                          {role ? ` · ${role}` : ''}
+                          {v.codex_session
+                            ? ` · session ${String(v.codex_session).slice(0, 8)}…`
+                            : ''}
+                        </div>
+                      )
+                    })}
                   </>
                 )
               })()}
@@ -665,7 +730,6 @@ export default function BenchmarkPage() {
               <Input
                 placeholder="预设名称"
                 value={suiteName}
-                disabled={running}
                 onChange={(e) => setSuiteName(e.target.value)}
               />
               <div className="text-xs text-muted-foreground">
@@ -678,6 +742,11 @@ export default function BenchmarkPage() {
                 ) : (
                   <span className="text-amber-400 ml-2">请至少选一条</span>
                 )}
+                {running ? (
+                  <span className="text-muted-foreground ml-2">
+                    （跑分中仍可改预设，不影响本轮）
+                  </span>
+                ) : null}
               </div>
               <div className="grid grid-cols-1 gap-1.5">
                 <Input
@@ -762,17 +831,20 @@ export default function BenchmarkPage() {
                   <p className="px-2 py-3 text-xs text-muted-foreground">无匹配漏洞</p>
                 ) : (
                   filteredVulns.map((v) => (
-                    <label
+                    <div
                       key={v.id}
-                      className="flex items-start gap-2 px-2 py-1.5 text-sm hover:bg-muted/40 cursor-pointer"
+                      className="flex items-start gap-2 px-2 py-1.5 text-sm hover:bg-muted/40"
                     >
                       <Checkbox
                         checked={checkedIds.has(v.id)}
-                        disabled={running}
-                        onCheckedChange={(c) => toggleId(v.id, Boolean(c))}
+                        onCheckedChange={(c) => toggleId(v.id, c === true)}
                         className="mt-0.5"
                       />
-                      <span className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => toggleId(v.id, !checkedIds.has(v.id))}
+                      >
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium font-mono text-xs">{v.identifier}</span>
                           <SeverityBadge severity={v.severity} />
@@ -785,19 +857,19 @@ export default function BenchmarkPage() {
                         <span className="block text-xs text-muted-foreground truncate">
                           {v.title}
                         </span>
-                      </span>
-                    </label>
+                      </button>
+                    </div>
                   ))
                 )}
               </div>
               <div className="flex gap-2">
-                <Button disabled={busy || running || !selectionOk} onClick={onSaveSuite}>
+                <Button disabled={busy || !selectionOk} onClick={onSaveSuite}>
                   {editingId ? '保存修改' : '创建预设'}
                 </Button>
                 {editingId ? (
                   <Button
                     variant="outline"
-                    disabled={busy || running}
+                    disabled={busy}
                     onClick={() => {
                       setEditingId(null)
                       setSuiteName('')
@@ -996,60 +1068,110 @@ export default function BenchmarkPage() {
           </Card>
 
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">明细</CardTitle>
-              <CardDescription>
-                {selectedRun
-                  ? `${selectedRun.run_id} · ${selectedRun.status || ''}`
-                  : '选择左侧记录'}
-              </CardDescription>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2 space-y-0">
+              <div className="space-y-1.5">
+                <CardTitle className="text-base">明细</CardTitle>
+                <CardDescription>
+                  {selectedRun
+                    ? `${selectedRun.run_id} · ${selectedRun.status || ''}`
+                    : '选择左侧记录'}
+                </CardDescription>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!selectedRun?.totals && !(selectedRun?.results || []).length}
+                onClick={() => {
+                  setChartsFocusCloneId(null)
+                  setChartsOpen(true)
+                }}
+              >
+                <BarChart3 className="size-3.5" />
+                图表
+              </Button>
             </CardHeader>
             <CardContent className="space-y-3">
               {selectedRun?.totals ? (
-                <div className="text-xs text-muted-foreground space-y-1">
+                <div className="text-xs text-muted-foreground space-y-1.5">
                   <div>
                     成功率 {(selectedRun.totals.success_rate || 0) * 100}% · 总耗时{' '}
-                    {selectedRun.totals.duration_total_s}s · Token{' '}
+                    {selectedRun.totals.duration_total_s}s · Token Σ{' '}
                     {selectedRun.totals.tokens_total}
+                    {selectedRun.totals.tokens_detail?.total
+                      ? `（${formatTokenIO(selectedRun.totals.tokens_detail.total)}）`
+                      : ''}
                   </div>
+                  {formatRolesLine(selectedRun.totals.tokens_detail) ? (
+                    <div>角色 Token：{formatRolesLine(selectedRun.totals.tokens_detail)}</div>
+                  ) : null}
+                  {formatPhasesLine(selectedRun.totals.tokens_detail) ? (
+                    <div>阶段 Token：{formatPhasesLine(selectedRun.totals.tokens_detail)}</div>
+                  ) : null}
                   {selectedRun.totals.failure_counts &&
                   Object.keys(selectedRun.totals.failure_counts).length ? (
                     <div>
-                      失败原因：
+                      失败原因合计：
                       {Object.entries(selectedRun.totals.failure_counts)
                         .map(([k, n]) => `${k}×${n}`)
                         .join('、')}
                     </div>
-                  ) : null}
+                  ) : (
+                    <div>失败原因合计：无</div>
+                  )}
                   {selectedRun.switches ? (
                     <div>开关：{switchesLabel(selectedRun.switches)}</div>
                   ) : null}
                 </div>
               ) : null}
               <Separator />
-              <div className="max-h-72 overflow-auto text-xs space-y-2">
-                {(selectedRun?.results || []).map((row) => (
-                  <div
-                    key={String(row.clone_id)}
-                    className="border border-border rounded-md px-2 py-1.5"
-                  >
-                    <div className="font-medium">
-                      {String(row.identifier)} · {String(row.component || '')}
-                    </div>
-                    <div className="text-muted-foreground">
-                      {row.success ? '成功' : '失败'} · {String(row.status)} ·{' '}
-                      {Number(row.duration_total_s || 0)}s · {Number(row.tokens_total || 0)} tok
-                      {(row.failure_reasons as string[] | undefined)?.length
-                        ? ` · ${(row.failure_reasons as string[]).join(',')}`
-                        : ''}
-                    </div>
-                  </div>
-                ))}
+              <div className="max-h-96 overflow-auto text-xs space-y-2">
+                {(selectedRun?.results || []).map((row) => {
+                  const detail = rowTokensDetail(row)
+                  const reasons = (row.failure_reasons as string[] | undefined) || []
+                  return (
+                    <button
+                      key={String(row.clone_id)}
+                      type="button"
+                      className="w-full text-left border border-border rounded-md px-2 py-1.5 space-y-1 hover:bg-muted/40"
+                      onClick={() => {
+                        setChartsFocusCloneId(Number(row.clone_id) || null)
+                        setChartsOpen(true)
+                      }}
+                    >
+                      <div className="font-medium">
+                        {String(row.identifier)} · {String(row.component || '')}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {row.success ? '成功' : '失败'} · {String(row.status)} ·{' '}
+                        {Number(row.duration_total_s || 0)}s · Token Σ{' '}
+                        {Number(row.tokens_total || 0)}
+                        {detail?.total ? `（${formatTokenIO(detail.total)}）` : ''}
+                      </div>
+                      {formatRolesLine(detail) ? (
+                        <div className="text-muted-foreground">角色：{formatRolesLine(detail)}</div>
+                      ) : null}
+                      {formatPhasesLine(detail) ? (
+                        <div className="text-muted-foreground">阶段：{formatPhasesLine(detail)}</div>
+                      ) : null}
+                      <div className="text-muted-foreground">
+                        失败原因：{reasons.length ? reasons.join('、') : '无'}
+                        <span className="ml-2 text-sky-400/80">点击查看图表</span>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
             </CardContent>
           </Card>
         </div>
       ) : null}
+
+      <BenchmarkRunChartsDialog
+        open={chartsOpen}
+        onOpenChange={setChartsOpen}
+        run={selectedRun}
+        focusCloneId={chartsFocusCloneId}
+      />
 
       <Card>
         <CardHeader className="py-3 space-y-3">

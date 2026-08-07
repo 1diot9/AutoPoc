@@ -6,6 +6,7 @@ import json
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session, joinedload
@@ -371,11 +372,82 @@ def summarize_failures(results: list[dict[str, Any]]) -> dict[str, int]:
     return dict(counts)
 
 
+def _empty_token_io() -> dict[str, int]:
+    return {"input": 0, "output": 0, "cached": 0, "total": 0}
+
+
+def _merge_token_io(dst: dict[str, int], src: Any) -> None:
+    if not isinstance(src, dict):
+        return
+    dst["input"] += int(src.get("input") or 0)
+    dst["output"] += int(src.get("output") or 0)
+    dst["cached"] += int(src.get("cached") or 0)
+    dst["total"] = int(dst["input"]) + int(dst["output"])
+
+
+def failures_by_vuln(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """每个漏洞的失败原因明细（成功且无原因也保留空列表，便于前端对齐）。"""
+    out: list[dict[str, Any]] = []
+    for r in results:
+        reasons = [str(x) for x in (r.get("failure_reasons") or [])]
+        out.append(
+            {
+                "clone_id": r.get("clone_id"),
+                "source_id": r.get("source_id"),
+                "identifier": r.get("identifier"),
+                "component": r.get("component"),
+                "status": r.get("status"),
+                "success": bool(r.get("success")),
+                "failure_reasons": reasons,
+            }
+        )
+    return out
+
+
 def aggregate_run_totals(results: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(results)
     ok = sum(1 for r in results if r.get("success"))
     dur = sum(float(r.get("duration_total_s") or 0) for r in results)
     tok = sum(int(r.get("tokens_total") or 0) for r in results)
+
+    tokens_by_role = {
+        "worker": _empty_token_io(),
+        "reviewer": _empty_token_io(),
+        "observer": _empty_token_io(),
+    }
+    tokens_by_phase = {
+        "docker": _empty_token_io(),
+        "poc": _empty_token_io(),
+        "review": _empty_token_io(),
+        "observer": _empty_token_io(),
+    }
+    tokens_total_io = _empty_token_io()
+    for r in results:
+        detail = r.get("tokens_detail")
+        if isinstance(detail, dict):
+            roles = detail.get("roles") if isinstance(detail.get("roles"), dict) else {}
+            phases = detail.get("phases") if isinstance(detail.get("phases"), dict) else {}
+            for key, bucket in tokens_by_role.items():
+                _merge_token_io(bucket, roles.get(key))
+            for key, bucket in tokens_by_phase.items():
+                _merge_token_io(bucket, phases.get(key))
+            _merge_token_io(tokens_total_io, detail.get("total"))
+        else:
+            # 兼容旧结果：只有阶段合计
+            tokens_by_phase["docker"]["total"] += int(r.get("tokens_docker") or 0)
+            tokens_by_phase["poc"]["total"] += int(r.get("tokens_poc") or 0)
+            tokens_by_phase["review"]["total"] += int(r.get("tokens_review") or 0)
+            tokens_by_phase["observer"]["total"] += int(r.get("tokens_observer") or 0)
+            tokens_by_role["worker"]["total"] = (
+                tokens_by_phase["docker"]["total"] + tokens_by_phase["poc"]["total"]
+            )
+            tokens_by_role["reviewer"]["total"] = tokens_by_phase["review"]["total"]
+            tokens_by_role["observer"]["total"] = tokens_by_phase["observer"]["total"]
+            tokens_total_io["total"] = tok
+
+    if not tokens_total_io["total"] and tok:
+        tokens_total_io["total"] = tok
+
     return {
         "vuln_count": n,
         "success_count": ok,
@@ -385,5 +457,11 @@ def aggregate_run_totals(results: list[dict[str, Any]]) -> dict[str, Any]:
         "duration_avg_s": round(dur / n, 2) if n else 0.0,
         "tokens_total": tok,
         "tokens_avg": int(tok / n) if n else 0,
+        "tokens_detail": {
+            "total": tokens_total_io,
+            "roles": tokens_by_role,
+            "phases": tokens_by_phase,
+        },
         "failure_counts": summarize_failures(results),
+        "failures_by_vuln": failures_by_vuln(results),
     }

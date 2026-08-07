@@ -66,28 +66,94 @@ def phase_tokens(db: Session, vuln_id: int) -> dict[str, int]:
     tokens_observer 仅汇总独立 Observer LLM；打断后的 Codex resume 已计入
     docker/poc 的 Worker token，二者不重叠。
     """
+    detail = phase_tokens_detail(db, vuln_id)
+    phases = detail.get("phases") or {}
+    return {
+        "docker": int((phases.get("docker") or {}).get("total") or 0),
+        "poc": int((phases.get("poc") or {}).get("total") or 0),
+        "review": int((phases.get("review") or {}).get("total") or 0),
+        "observer": int((phases.get("observer") or {}).get("total") or 0),
+    }
+
+
+def _empty_token_io() -> dict[str, int]:
+    return {"input": 0, "output": 0, "cached": 0, "total": 0}
+
+
+def _add_token_io(
+    dst: dict[str, int], *, tin: int, tout: int, tcached: int
+) -> None:
+    dst["input"] += int(tin or 0)
+    dst["output"] += int(tout or 0)
+    dst["cached"] += int(tcached or 0)
+    dst["total"] = int(dst["input"]) + int(dst["output"])
+
+
+def _merge_token_io(dst: dict[str, int], src: dict[str, Any] | None) -> None:
+    if not isinstance(src, dict):
+        return
+    _add_token_io(
+        dst,
+        tin=int(src.get("input") or 0),
+        tout=int(src.get("output") or 0),
+        tcached=int(src.get("cached") or 0),
+    )
+
+
+def phase_tokens_detail(db: Session, vuln_id: int) -> dict[str, Any]:
+    """按阶段与 LLM 角色汇总 input / output / cached（多次 attempt 求和）。
+
+    - phases: docker / poc / review / observer
+    - roles: worker(=docker+poc Worker Codex) / reviewer / observer
+    - total: 全角色合计（observer 与 worker/reviewer 不重叠）
+    """
+    phases = {
+        "docker": _empty_token_io(),
+        "poc": _empty_token_io(),
+        "review": _empty_token_io(),
+        "observer": _empty_token_io(),
+    }
     rows = (
         db.query(PhaseRun)
         .filter(PhaseRun.vulnerability_id == vuln_id)
         .all()
     )
-    totals: dict[str, int] = {"docker": 0, "poc": 0, "review": 0, "observer": 0}
     for run in rows:
         key = str(run.phase or "")
         if key in ("docker", "poc", "review"):
-            total = run.tokens_total
-            if total is None:
-                tin = int(run.tokens_input or 0)
-                tout = int(run.tokens_output or 0)
-                total = tin + tout if (tin or tout) else 0
-            totals[key] += int(total or 0)
-        obs = run.tokens_observer_total
-        if obs is None:
-            oin = int(run.tokens_observer_input or 0)
-            oout = int(run.tokens_observer_output or 0)
-            obs = oin + oout if (oin or oout) else 0
-        totals["observer"] += int(obs or 0)
-    return totals
+            tin = int(run.tokens_input or 0)
+            tout = int(run.tokens_output or 0)
+            tcached = int(run.tokens_cached or 0)
+            # 历史行可能只有 total
+            if not tin and not tout:
+                total = run.tokens_total
+                if total is not None:
+                    tin = int(total or 0)
+            _add_token_io(phases[key], tin=tin, tout=tout, tcached=tcached)
+
+        oin = int(run.tokens_observer_input or 0)
+        oout = int(run.tokens_observer_output or 0)
+        ocached = int(run.tokens_observer_cached or 0)
+        if not oin and not oout:
+            obs = run.tokens_observer_total
+            if obs is not None:
+                oin = int(obs or 0)
+        if oin or oout or ocached:
+            _add_token_io(phases["observer"], tin=oin, tout=oout, tcached=ocached)
+
+    roles = {
+        "worker": _empty_token_io(),
+        "reviewer": dict(phases["review"]),
+        "observer": dict(phases["observer"]),
+    }
+    _merge_token_io(roles["worker"], phases["docker"])
+    _merge_token_io(roles["worker"], phases["poc"])
+
+    total = _empty_token_io()
+    for role_io in roles.values():
+        _merge_token_io(total, role_io)
+
+    return {"phases": phases, "roles": roles, "total": total}
 
 
 def record_vuln_outcome(

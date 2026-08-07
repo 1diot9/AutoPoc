@@ -20,9 +20,11 @@ from ..metrics import (
     phase_attempt_counts,
     phase_durations_seconds,
     phase_tokens,
+    phase_tokens_detail,
 )
 from .manager import pipeline_manager
-from .util import is_commentary_loop_failure
+from .util import is_commentary_loop_failure, lab_name_slug, load_json_file
+from ..docker_service import docker_service
 
 
 def _naming_prefix(run_id: str) -> str:
@@ -139,6 +141,7 @@ class BenchmarkRunner:
             vuln = db.get(Vulnerability, clone_id)
             durations = phase_durations_seconds(db, clone_id)
             tokens = phase_tokens(db, clone_id)
+            tokens_detail = phase_tokens_detail(db, clone_id)
             attempts = phase_attempt_counts(db, clone_id)
             latest = (
                 db.query(PhaseRun)
@@ -157,12 +160,14 @@ class BenchmarkRunner:
             + float(durations["poc"])
             + float(durations["review"])
         )
-        tokens_total = (
-            int(tokens["docker"])
-            + int(tokens["poc"])
-            + int(tokens["review"])
-            + int(tokens["observer"])
-        )
+        tokens_total = int((tokens_detail.get("total") or {}).get("total") or 0)
+        if not tokens_total:
+            tokens_total = (
+                int(tokens["docker"])
+                + int(tokens["poc"])
+                + int(tokens["review"])
+                + int(tokens["observer"])
+            )
         return {
             "clone_id": clone_id,
             "identifier": identifier,
@@ -183,6 +188,7 @@ class BenchmarkRunner:
             "tokens_review": tokens["review"],
             "tokens_observer": tokens["observer"],
             "tokens_total": tokens_total,
+            "tokens_detail": tokens_detail,
         }
 
     def _build_pause_snapshot(self, run_id: str) -> dict[str, Any]:
@@ -204,22 +210,33 @@ class BenchmarkRunner:
                 if db_status not in _IN_FLIGHT_STATUSES:
                     continue
             rows.append(self._collect_vuln_metrics(clone_id))
-        totals = {
-            "vuln_count": len(rows),
-            "duration_total_s": round(
-                sum(float(r.get("duration_total_s") or 0) for r in rows), 2
-            ),
-            "tokens_total": sum(int(r.get("tokens_total") or 0) for r in rows),
-            "tokens_docker": sum(int(r.get("tokens_docker") or 0) for r in rows),
-            "tokens_poc": sum(int(r.get("tokens_poc") or 0) for r in rows),
-            "tokens_review": sum(int(r.get("tokens_review") or 0) for r in rows),
-            "tokens_observer": sum(int(r.get("tokens_observer") or 0) for r in rows),
-        }
+        totals = store.aggregate_run_totals(
+            [
+                {
+                    **r,
+                    "success": False,
+                    "failure_reasons": [],
+                }
+                for r in rows
+            ]
+        )
+        # 暂停快照关注进行中用量，不强调成功率
         return {
             "paused_at": store._utc_iso(),
             "run_id": run_id,
             "vulns": rows,
-            "totals": totals,
+            "totals": {
+                "vuln_count": len(rows),
+                "duration_total_s": round(
+                    sum(float(r.get("duration_total_s") or 0) for r in rows), 2
+                ),
+                "tokens_total": sum(int(r.get("tokens_total") or 0) for r in rows),
+                "tokens_docker": sum(int(r.get("tokens_docker") or 0) for r in rows),
+                "tokens_poc": sum(int(r.get("tokens_poc") or 0) for r in rows),
+                "tokens_review": sum(int(r.get("tokens_review") or 0) for r in rows),
+                "tokens_observer": sum(int(r.get("tokens_observer") or 0) for r in rows),
+                "tokens_detail": totals.get("tokens_detail"),
+            },
         }
 
     def _persist_pause_snapshot(self, run_id: str, snap: dict[str, Any]) -> None:
@@ -455,6 +472,7 @@ class BenchmarkRunner:
         suite_type = str(suite.get("type") or "custom")
         vuln_ids = [int(x) for x in (suite.get("vuln_ids") or [])]
         memory_root = paths.benchmark_run_memory_root(run_id)
+        workspace_root = paths.benchmark_run_workspace(run_id)
         overlay = BenchmarkOverlay(
             run_id=run_id,
             docker_memory_enabled=bool(switches["docker_memory"]),
@@ -463,6 +481,7 @@ class BenchmarkRunner:
             poc_observer_enabled=bool(switches["observer"]),
             memory_root=memory_root,
             naming_prefix=_naming_prefix(run_id),
+            workspace_root=workspace_root,
         )
 
         live_log.append_benchmark(
@@ -476,6 +495,22 @@ class BenchmarkRunner:
             )
             if not ok:
                 raise RuntimeError("套件校验失败：" + "；".join(msgs))
+
+            # 跑分前清掉预设漏洞对应镜像/残留容器，强制冷启动
+            purge_info = self._purge_preset_lab_images(db, vuln_ids)
+            live_log.append_benchmark(
+                run_id,
+                "跑分前镜像清理："
+                f"deleted={purge_info.get('images_deleted_count', 0)} "
+                f"skipped_base={len(purge_info.get('images_skipped') or [])} "
+                f"containers={sum(1 for c in (purge_info.get('containers_removed') or []) if c.get('status') == 'removed')}"
+                + (
+                    f" error={purge_info.get('error')}"
+                    if purge_info.get("error")
+                    else ""
+                ),
+                level="WARNING" if purge_info.get("error") else "INFO",
+            )
 
             job = ComponentJob(
                 component=f"benchmark:{run_id}",
@@ -522,6 +557,13 @@ class BenchmarkRunner:
             db.commit()
             job_id = job.id
 
+        # 产物落到 runs/{run_id}/workspace；指针供无 overlay 的 API/日志读取
+        paths.bind_benchmark_job_workspace(job_id, run_id)
+        live_log.append_benchmark(
+            run_id,
+            f"工作区已绑定 job_id={job_id} → {workspace_root}",
+        )
+
         manifest = {
             "run_id": run_id,
             "suite_id": suite.get("id"),
@@ -530,6 +572,7 @@ class BenchmarkRunner:
             "label": label,
             "switches": switches,
             "job_id": job_id,
+            "workspace": str(workspace_root),
             "naming_prefix": overlay.naming_prefix,
             "vulns": clones,
             "started_at": store._utc_iso(),
@@ -659,6 +702,66 @@ class BenchmarkRunner:
             f"tokens={totals.get('tokens_total')} "
             f"duration_s={totals.get('duration_total_s')}",
         )
+
+    def _purge_preset_lab_images(
+        self, db: Any, source_vuln_ids: list[int]
+    ) -> dict[str, Any]:
+        """根据预设源漏洞收集 image / slug，调用 docker 清理。"""
+        slugs: set[str] = set()
+        image_refs: set[str] = set()
+        identifiers: list[str] = []
+        primary_ids: list[str | None] = []
+
+        rows = (
+            db.query(Vulnerability)
+            .options(joinedload(Vulnerability.docker_env))
+            .filter(Vulnerability.id.in_([int(x) for x in source_vuln_ids]))
+            .all()
+        )
+        for src in rows:
+            ident = str(src.identifier or "")
+            identifiers.append(ident)
+            slug = lab_name_slug(ident, src.id)
+            if slug:
+                slugs.add(slug)
+            # CVE 小写也作为匹配针（镜像 tag 常用）
+            cve = (ident or "").strip().lower()
+            if cve.startswith("cve-"):
+                slugs.add(cve)
+
+            env = src.docker_env
+            primary_ids.append(env.container_id if env else None)
+            if env and env.image:
+                image_refs.add(str(env.image).strip())
+
+            env_path = paths.docker_dir(src.job_id, src.id) / "env.json"
+            meta = load_json_file(env_path) or {}
+            if isinstance(meta, dict):
+                img = meta.get("image")
+                if img:
+                    image_refs.add(str(img).strip())
+                # compose 里偶发的自定义构建 tag
+                for key in ("image", "app_image", "build_tag"):
+                    val = meta.get(key)
+                    if isinstance(val, str) and val.strip():
+                        image_refs.add(val.strip())
+
+        try:
+            return docker_service.purge_lab_images_for_benchmark(
+                slugs=slugs,
+                image_refs=image_refs,
+                identifiers=identifiers,
+                primary_container_ids=primary_ids,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "error": str(exc),
+                "containers_removed": [],
+                "images_removed": [],
+                "images_skipped": [],
+                "images_deleted_count": 0,
+            }
 
     def _run_phase_pausable(
         self,
@@ -883,6 +986,7 @@ class BenchmarkRunner:
             attempts = phase_attempt_counts(db, clone_id)
             durations = phase_durations_seconds(db, clone_id)
             tokens = phase_tokens(db, clone_id)
+            tokens_detail = phase_tokens_detail(db, clone_id)
             status = str(vuln.status if vuln else "unknown")
             review_rounds = int(getattr(vuln, "review_rounds", 0) or 0) if vuln else 0
             forced = bool(getattr(vuln, "review_forced_pass", False)) if vuln else False
@@ -917,12 +1021,14 @@ class BenchmarkRunner:
                 + float(durations["poc"])
                 + float(durations["review"])
             )
-            tokens_total = (
-                int(tokens["docker"])
-                + int(tokens["poc"])
-                + int(tokens["review"])
-                + int(tokens["observer"])
-            )
+            tokens_total = int((tokens_detail.get("total") or {}).get("total") or 0)
+            if not tokens_total:
+                tokens_total = (
+                    int(tokens["docker"])
+                    + int(tokens["poc"])
+                    + int(tokens["review"])
+                    + int(tokens["observer"])
+                )
             result = {
                 "clone_id": clone_id,
                 "source_id": item.get("source_id"),
@@ -949,6 +1055,7 @@ class BenchmarkRunner:
                 "tokens_review": tokens["review"],
                 "tokens_observer": tokens["observer"],
                 "tokens_total": tokens_total,
+                "tokens_detail": tokens_detail,
                 "finished_at": store._utc_iso(),
             }
             store.write_vuln_result(run_id, clone_id, result)
@@ -982,6 +1089,7 @@ class BenchmarkRunner:
                     "tokens_review": tokens["review"],
                     "tokens_observer": tokens["observer"],
                     "tokens_total": tokens_total,
+                    "tokens_detail": tokens_detail,
                 }
             )
 

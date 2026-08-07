@@ -4,6 +4,27 @@ from ..config import JOBS_DIR
 
 
 def job_dir(job_id: int) -> Path:
+    """任务工作区根目录。
+
+    Benchmark 跑分：优先 overlay.workspace_root，其次 job→run 指针文件，
+    落在 ``data/benchmark/runs/{run_id}/workspace``，与正常 ``data/jobs`` 隔离。
+    """
+    try:
+        from .benchmark_context import get_overlay
+
+        overlay = get_overlay()
+        if overlay is not None and getattr(overlay, "workspace_root", None):
+            path = Path(overlay.workspace_root)
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+    except Exception:  # noqa: BLE001
+        pass
+
+    bound = resolve_benchmark_job_workspace(job_id)
+    if bound is not None:
+        bound.mkdir(parents=True, exist_ok=True)
+        return bound
+
     path = JOBS_DIR / str(job_id)
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -283,6 +304,56 @@ def benchmark_run_dir(run_id: str) -> Path:
     path = benchmark_runs_dir() / run_id
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def benchmark_run_workspace(run_id: str) -> Path:
+    """跑分产物工作区：``…/runs/{run_id}/workspace/vulns/{clone_id}/``。"""
+    path = benchmark_run_dir(run_id) / "workspace"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def benchmark_job_pointer_path(job_id: int) -> Path:
+    """``data/jobs/{job_id}.benchmark_run`` → run_id，供无 overlay 时解析工作区。"""
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    return JOBS_DIR / f"{job_id}.benchmark_run"
+
+
+def resolve_benchmark_job_workspace(job_id: int) -> Path | None:
+    pointer = benchmark_job_pointer_path(job_id)
+    if not pointer.is_file():
+        # 兼容：若曾建过指向 workspace 的符号链接
+        link = JOBS_DIR / str(job_id)
+        if link.is_symlink():
+            try:
+                return link.resolve()
+            except OSError:
+                return None
+        return None
+    try:
+        run_id = pointer.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not run_id:
+        return None
+    return benchmark_run_workspace(run_id)
+
+
+def bind_benchmark_job_workspace(job_id: int, run_id: str) -> Path:
+    """把 ComponentJob 绑到跑分 workspace，并写指针（可选符号链接便于浏览）。"""
+    ws = benchmark_run_workspace(run_id)
+    pointer = benchmark_job_pointer_path(job_id)
+    try:
+        pointer.write_text(run_id, encoding="utf-8")
+    except OSError:
+        pass
+    link = JOBS_DIR / str(job_id)
+    if not link.exists() and not link.is_symlink():
+        try:
+            link.symlink_to(ws.resolve(), target_is_directory=True)
+        except OSError:
+            pass
+    return ws
 
 
 def benchmark_run_manifest_path(run_id: str) -> Path:
