@@ -138,8 +138,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/kb/vuln-kb-mcp.sh \
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `q` | string \| null | `null` | 自由文本，模糊匹配 identifier / title / summary / component |
-| `component` | string \| null | `null` | 组件标签，如 `confluence`、`activemq` |
+| `component` | string \| null | `null` | 组件标签，如 `confluence`、`activemq`（模糊匹配） |
 | `severity` | string \| null | `"critical"` | 逗号或 `+` 分隔，如 `critical,high`；不区分大小写 |
 | `limit` | int | `10` | 返回条数，范围 1–50 |
 
@@ -153,19 +152,9 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/kb/vuln-kb-mcp.sh \
 }
 ```
 
-或按 CVE / 关键词：
-
-```json
-{
-  "q": "CVE-2024-21683",
-  "severity": "critical,high,medium",
-  "limit": 5
-}
-```
-
 ### 示例输出
 
-列表项为身份字段，**不含** `summary`（减少候选列表 token；需要简介时调 [`get_vuln`](#7-get_vuln)）。`q` 仍可模糊匹配库内 `summary`。
+列表项为身份字段，**不含** `summary`（减少候选列表 token；需要简介时调 [`get_vuln`](#7-get_vuln)）。
 
 ```json
 {

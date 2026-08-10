@@ -4,7 +4,7 @@ You are helping AutoPoc discover vulnerabilities for a software component/librar
 
 ## Task
 1. If `known_vulnerabilities.json` exists, read it — skip any CVE listed in `known_cves` (already in AutoPoc).
-2. If the `autopoc-vuln-kb` MCP is available, you may `search_vulns(q=CVE-…)` / `search_vulns(component=…)` to cross-check completed entries in the knowledge base (read-only). Prefer skipping CVEs already completed; do not dump full artifacts during discover.
+2. If the `autopoc-vuln-kb` MCP is available, you may `search_vulns(component=…)` to cross-check completed entries in the knowledge base (read-only). Prefer skipping CVEs already completed; do not dump full artifacts during discover.
 3. Research publicly known vulnerabilities for the component named in `input.json`.
 4. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
 5. Write **newly found** results to `vulnerabilities.json` in this working directory (pipeline dedupes by CVE).

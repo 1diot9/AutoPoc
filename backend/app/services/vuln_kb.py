@@ -347,15 +347,14 @@ def list_components(
 
 def search_vulns(
     *,
-    q: str | None = None,
     component: str | None = None,
     severity: str | None = "critical",
     limit: int = DEFAULT_SEARCH_LIMIT,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    """检索漏洞；固定 status=completed；严重度默认 critical。
+    """检索漏洞；固定 status=completed；按组件筛选；严重度默认 critical。
 
-    列表项不含 summary（详见 get_vuln）；q 仍可匹配库内 summary。
+    列表项不含 summary（详见 get_vuln）。
     """
     own_session = db is None
     if own_session:
@@ -373,16 +372,6 @@ def search_vulns(
         if severities:
             query = query.filter(
                 or_(*[Vulnerability.severity.ilike(s) for s in severities])
-            )
-        if q and q.strip():
-            term = f"%{q.strip()}%"
-            query = query.filter(
-                or_(
-                    Vulnerability.identifier.ilike(term),
-                    Vulnerability.title.ilike(term),
-                    Vulnerability.summary.ilike(term),
-                    Vulnerability.component.ilike(term),
-                )
             )
         total = query.count()
         rows = query.order_by(Vulnerability.id.desc()).limit(limit).all()

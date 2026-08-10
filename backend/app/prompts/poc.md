@@ -10,7 +10,7 @@ If a **PoC memory catalog** section is present, read only its listed `_memory/*.
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when this MCP is available):
 
-1. `search_vulns` with `component` / `q` (status fixed to completed; severity defaults to critical).
+1. `search_vulns` with `component` (status fixed to completed; severity defaults to critical).
 2. Optionally `run_nuclei` on candidates against **this lab** `target_url` (returns `job_id` immediately), then poll `get_nuclei_result` until `status=done` (never other hosts).
 3. `get_vuln` for metadata + **relative** file lists (`report` / `poc`).
 4. `get_artifact` with `path` from `get_vuln` files (e.g. `report.md`, `cve_….py`). If `truncated=true`, continue with `offset=next_offset` (or `full=true`) until done.

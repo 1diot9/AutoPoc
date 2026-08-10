@@ -134,7 +134,6 @@ def cmd_search_vulns(ns: argparse.Namespace) -> int:
     try:
         _emit(
             store.search_vulns(
-                q=ns.q,
                 component=ns.component,
                 severity=ns.severity,
                 limit=ns.limit,
@@ -318,7 +317,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_list_components)
 
     sp = _add("search-vulns", help="检索漏洞")
-    sp.add_argument("-q", "--q", default=None, help="关键词")
     sp.add_argument("-c", "--component", default=None, help="组件（模糊）")
     sp.add_argument(
         "-s",

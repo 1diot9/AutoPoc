@@ -415,7 +415,6 @@ def list_components(
 
 def search_vulns(
     *,
-    q: str | None = None,
     component: str | None = None,
     severity: str | None = "critical",
     limit: int = DEFAULT_SEARCH_LIMIT,
@@ -424,7 +423,6 @@ def search_vulns(
     limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
     severities = _parse_severities(severity)
     comp = (component or "").strip().casefold()
-    term = (q or "").strip().casefold()
 
     items: list[dict[str, Any]] = []
     for ent in entries:
@@ -433,18 +431,6 @@ def search_vulns(
             continue
         if comp and comp not in (ent.component or "").casefold():
             continue
-        if term:
-            blob = " ".join(
-                [
-                    ent.identifier,
-                    ent.title or "",
-                    ent.summary or "",
-                    ent.component or "",
-                    ent.slug,
-                ]
-            ).casefold()
-            if term not in blob:
-                continue
         items.append(
             {
                 "id": ent.id,

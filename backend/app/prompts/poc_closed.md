@@ -15,7 +15,7 @@ If a **PoC memory catalog** section is present, read only its listed `_memory/*.
 
 Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when available):
 
-1. `search_vulns` with `component` / `q` (severity defaults to critical).
+1. `search_vulns` with `component` (severity defaults to critical).
 2. Optionally `run_nuclei` on candidates against this job's `target_url` only (returns `job_id`), then poll `get_nuclei_result`.
 3. `get_vuln` / `get_artifact` for reference techniques.
 4. Treat historical artifacts as **reference only** — do not copy verbatim; adapt a new PoC.

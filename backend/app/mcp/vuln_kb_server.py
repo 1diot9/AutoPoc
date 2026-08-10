@@ -42,7 +42,7 @@ a deliverable for the real environment. Do not invent fingerprints here.
 
 Workflow:
 0. list_components — when the exact component label is unknown; optional q for fuzzy match
-1. search_vulns — candidates by component / q (status fixed to completed; severity defaults to critical)
+1. search_vulns — candidates by component (status fixed to completed; severity defaults to critical)
 2. run_nuclei(vuln_ids, target) — starts background scan, returns job_id immediately
 3. get_nuclei_result(job_id) — poll; while running returns only status=running; results only after done/failed (vuln identity + hit, no raw dump)
 4. get_poc_meta(vuln_id) — list runnable .py scripts and CLI flags (flag/required/arg_type/help)
@@ -99,12 +99,6 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
 
     @mcp.tool()
     def search_vulns(
-        q: Annotated[
-            str | None,
-            Field(
-                description="自由文本关键词，匹配 identifier / title / summary / component（模糊）",
-            ),
-        ] = None,
         component: Annotated[
             str | None,
             Field(description="受影响组件标签，如 activemq、lodash、jetty（模糊匹配）"),
@@ -123,11 +117,10 @@ def create_mcp(*, host: str, port: int) -> FastMCP:
             Field(description="返回条数上限，默认 10，最大 50", ge=1, le=50),
         ] = 10,
     ) -> str:
-        """检索漏洞库条目；固定 completed，严重度默认 critical。返回候选身份字段（不含 summary，详见 get_vuln）。"""
+        """检索漏洞库条目；固定 completed，按组件筛选，严重度默认 critical。返回候选身份字段（不含 summary，详见 get_vuln）。"""
         try:
             return _json(
                 vuln_kb.search_vulns(
-                    q=q,
                     component=component,
                     severity=severity,
                     limit=limit,

@@ -7,7 +7,7 @@ This is **pass 1** (Codex research only). A later pipeline pass will run a GHSA 
 ## Task
 1. Read `input.json` — fields `mode`, `input` (user text), and optional `component` label.
 2. If `known_vulnerabilities.json` exists, read it first — job-local entries are **already catalogued**; `known_cves` lists every CVE already in AutoPoc (any job). Treat those CVEs as a skip list.
-3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by `q` / `component` to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
+3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by `component` to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
 4. Understand what the user wants (component, CVE, middleware, npm/PyPI package, version range, scenario).
 5. Research publicly known **Java, Node.js, or Python** vulnerabilities matching the request, focusing on **new** CVEs not in `known_cves`.
 6. Write results to `vulnerabilities.json` in this working directory.

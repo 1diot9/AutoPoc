@@ -12,7 +12,7 @@ export function fuzzyScore(haystack: string, needle: string): number {
   return 0
 }
 
-/** 漏洞列表字段模糊匹配（对齐 MCP search_vulns 的 q：CVE / 标题 / 简介 / 组件 / 别名）。 */
+/** 漏洞列表字段模糊匹配（CVE / 标题 / 简介 / 组件 / 别名）。 */
 export function vulnMatchesQuery(
   v: {
     identifier?: string | null

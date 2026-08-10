@@ -23,7 +23,7 @@ function isApplePlatform() {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
 }
 
-/** 顶栏全局漏洞搜索（⌘K / Ctrl+K），字段对齐 MCP search_vulns 的 q。 */
+/** 顶栏全局漏洞搜索（⌘K / Ctrl+K）。 */
 export function GlobalVulnSearch() {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
