@@ -217,9 +217,11 @@ class AppSettings(Base):
     poc_memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # 实验 cohort 标签（写入 auto summary / metrics）
     metrics_cohort: Mapped[str] = mapped_column(String(64), default="baseline")
-    # LLM Provider 列表 + Worker/Reviewer/Observer 角色分配（JSON）
+    # LLM Provider 列表 + Worker/Reviewer/Observer/Tools Builder 角色分配（JSON）
     llm_providers: Mapped[str] = mapped_column(Text, default="[]")
     llm_roles: Mapped[str] = mapped_column(Text, default="{}")
+    # Tools Builder（completed 后从 tmp/ 演进 data/tools）
+    tools_builder_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class PocProxy(Base):
@@ -543,6 +545,13 @@ def _migrate_app_settings() -> None:
         if "llm_roles" not in names:
             conn.execute(
                 text("ALTER TABLE app_settings ADD COLUMN llm_roles TEXT DEFAULT '{}'")
+            )
+        if "tools_builder_enabled" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_settings ADD COLUMN tools_builder_enabled "
+                    "BOOLEAN DEFAULT 0"
+                )
             )
         conn.commit()
 

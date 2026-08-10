@@ -130,6 +130,7 @@ class PocMixin:
             nuclei = paths.nuclei_dir(vuln.job_id, vuln.id)
             exp = paths.exp_dir(vuln.job_id, vuln.id)
             report = paths.report_path(vuln.job_id, vuln.id)
+            tmp = paths.tmp_dir(vuln.job_id, vuln.id)
             log = paths.phase_log_path(work, "poc", 0)
             run = self._create_phase_run(
                 db,
@@ -292,7 +293,8 @@ class PocMixin:
                     load_prompt(focus_prompt)
                     + progress_ctx
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` if needed."
-                    + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`.\n"
+                    + f"\nContinue writing report to `{report}`, nuclei under `{nuclei}`."
+                    + f"\nScratch/temp files → `{tmp}` (relative `../tmp/` from this cwd).\n"
                     + failure_ctx
                     + review_ctx
                     + memory_ctx
@@ -331,7 +333,8 @@ class PocMixin:
                     load_prompt(main_prompt)
                     + "\n\n## Context files\nRead `vuln.json` and `env.json` "
                     "(JSON already on disk; do not expect them inline)."
-                    + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`.\n"
+                    + f"\nWrite report to `{report}`, nuclei templates under `{nuclei}`."
+                    + f"\nScratch/temp files → `{tmp}` (relative `../tmp/` from this cwd).\n"
                     + failure_ctx
                     + review_ctx
                     + memory_ctx
@@ -351,6 +354,9 @@ class PocMixin:
                     f"\nHost-side Java reproduction tools directory: `{java_tools}` "
                     "(prefer `JNDIInject-*.jar` for JNDI/LDAP; see prompt `tools/java` section).\n"
                 )
+            from .. import ai_tools
+
+            prompt += "\n" + ai_tools.format_tools_catalog_for_prompt()
 
             conclude_name = "poc_closed_conclude.md" if is_closed else "poc_conclude.md"
             conclude_prompt = (

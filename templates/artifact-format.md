@@ -66,6 +66,7 @@ poc/
 - 不得依赖 `docker exec`、容器内路径、仅本机可解析的主机名等才能跑通。
 - 可用本地靶场地址做联调与 README 示例，但脚本本身须可对任意同协议目标复用。
 - `README.md` 至少包含：参数说明、前置条件、一条可执行示例（中文说明，形如 `python exploit.py -u http://TARGET:PORT ...`）。
+- **临时 / scratch 文件**（下载、dump、中间产物等）写在同级 `../tmp/`（即 `data/jobs/{job_id}/vulns/{vuln_id}/tmp/`），不要写到 `/tmp` 或散落在 `poc/` 正式产物旁；随 PoC 交付的 payload 仍可放在 `poc/`。
 
 ## nuclei/*.yaml
 

@@ -184,6 +184,7 @@ class DockerMixin:
             )
 
             work = paths.docker_dir(job_id, vuln.id)
+            tmp = paths.tmp_dir(job_id, vuln.id)
             log = paths.phase_log_path(work, "docker", 0)
             run = self._create_phase_run(
                 db,
@@ -272,7 +273,8 @@ class DockerMixin:
             if use_resume and session_id:
                 prompt = (
                     load_prompt("docker_resume.md")
-                    + "\n\n## Context files\nRead `vuln.json` and `limits.json` if needed.\n"
+                    + "\n\n## Context files\nRead `vuln.json` and `limits.json` if needed."
+                    + f"\nScratch/temp files → `{tmp}` (relative `../tmp/` from this cwd).\n"
                     + failure_ctx
                     + memory_ctx
                     + memory_write_ctx
@@ -289,7 +291,8 @@ class DockerMixin:
                 prompt = (
                     load_prompt("docker.md")
                     + "\n\n## Context files\nRead `vuln.json` and `limits.json` "
-                    "(JSON already on disk; do not expect them inline).\n"
+                    "(JSON already on disk; do not expect them inline)."
+                    + f"\nScratch/temp files → `{tmp}` (relative `../tmp/` from this cwd).\n"
                     + failure_ctx
                     + memory_ctx
                     + memory_write_ctx

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type AppSettings, type BackupFile, type BackupStatus, type CustomArtifact, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LlmProvider, type LlmRoleAssignment, type LogCleanResult, type PocProxy } from '../api'
+import { api, type AppSettings, type BackupFile, type BackupStatus, type CustomArtifact, type DockerImagePruneResult, type KbImportResult, type KbMcpStatus, type LlmProvider, type LlmRoleAssignment, type LogCleanResult, type PocProxy, type ToolsCatalog } from '../api'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { id: 'models', label: '模型配置' },
   { id: 'custom-artifacts', label: '自定义产出' },
   { id: 'reviewer', label: 'Reviewer' },
+  { id: 'tools-builder', label: 'Tools Builder' },
   { id: 'observer', label: 'PoC Observer' },
   { id: 'proxy', label: 'PoC 代理池' },
   { id: 'mcp', label: '漏洞库 MCP' },
@@ -31,10 +32,15 @@ const NAV_ITEMS = [
   { id: 'migration', label: '跨机器迁移' },
 ] as const
 
-const LLM_ROLE_LABELS: { id: 'worker' | 'reviewer' | 'observer'; label: string; hint: string }[] = [
+const LLM_ROLE_LABELS: {
+  id: 'worker' | 'reviewer' | 'observer' | 'tools_builder'
+  label: string
+  hint: string
+}[] = [
   { id: 'worker', label: 'Worker', hint: 'Discover / Docker / PoC / Enten 等主 Agent' },
   { id: 'reviewer', label: 'Reviewer', hint: '产物审核阶段' },
   { id: 'observer', label: 'Observer', hint: 'PoC 目标漂移审查（HTTP）' },
+  { id: 'tools_builder', label: 'Tools Builder', hint: '从 tmp/ 演进 data/tools' },
 ]
 
 const EMPTY_ROLE: LlmRoleAssignment = { provider_id: '', model: '', reasoning_effort: '' }
@@ -56,6 +62,7 @@ function normalizeSettings(raw: AppSettings): AppSettings {
       worker: { ...EMPTY_ROLE, ...(roles.worker ?? {}) },
       reviewer: { ...EMPTY_ROLE, ...(roles.reviewer ?? {}) },
       observer: { ...EMPTY_ROLE, ...(roles.observer ?? {}) },
+      tools_builder: { ...EMPTY_ROLE, ...(roles.tools_builder ?? {}) },
     },
   }
 }
@@ -175,6 +182,8 @@ export default function SettingsPage() {
   const [customBusy, setCustomBusy] = useState(false)
   const [customError, setCustomError] = useState<string | null>(null)
   const [customMsg, setCustomMsg] = useState<string | null>(null)
+  const [toolsCatalog, setToolsCatalog] = useState<ToolsCatalog | null>(null)
+  const [toolsError, setToolsError] = useState<string | null>(null)
   const [proxyMsg, setProxyMsg] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [batchText, setBatchText] = useState('')
@@ -216,12 +225,22 @@ export default function SettingsPage() {
     }
   }, [])
 
+  const refreshTools = useCallback(async () => {
+    try {
+      setToolsCatalog(await api.listTools())
+      setToolsError(null)
+    } catch (e) {
+      setToolsError(String(e))
+    }
+  }, [])
+
   useEffect(() => {
     api.getSettings().then((s) => setSettings(normalizeSettings(s))).catch((e) => setError(String(e)))
     void refreshMcp()
     void refreshProxies()
     void refreshCustoms()
-  }, [refreshMcp, refreshProxies, refreshCustoms])
+    void refreshTools()
+  }, [refreshMcp, refreshProxies, refreshCustoms, refreshTools])
 
   const saveCustomArtifact = async () => {
     setCustomBusy(true)
@@ -342,7 +361,7 @@ export default function SettingsPage() {
       // 所有绑到该 Provider 的角色模型（去重）都做推理探测
       const boundModels = [
         ...new Set(
-          (['worker', 'reviewer', 'observer'] as const)
+          (['worker', 'reviewer', 'observer', 'tools_builder'] as const)
             .map((role) => settings.llm_roles[role])
             .filter((r) => r?.provider_id === providerId)
             .map((r) => (r.model || '').trim())
@@ -686,6 +705,7 @@ export default function SettingsPage() {
                                     worker: clearRole(settings.llm_roles.worker),
                                     reviewer: clearRole(settings.llm_roles.reviewer),
                                     observer: clearRole(settings.llm_roles.observer),
+                                    tools_builder: clearRole(settings.llm_roles.tools_builder),
                                   },
                                 })
                               }}
@@ -1215,6 +1235,89 @@ export default function SettingsPage() {
                   {busy ? '保存中…' : '保存设置'}
                 </Button>
               </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card id="section-tools-builder">
+        <CardHeader>
+          <CardTitle className="text-base">Tools Builder</CardTitle>
+          <CardDescription>
+            漏洞 completed 后读取本漏洞 tmp/ scratch，决定是否在 data/tools/&#123;tool_name&#125;/ 新建或演进
+            AI 工具（与仓库 tools/ 人工区隔离）。与 Reviewer 同级：由本开关统一约束自动模式；包装入口 bin/run 会计入调用次数。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {settings ? (
+            <div className="space-y-5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={Boolean(settings.tools_builder_enabled ?? false)}
+                  onCheckedChange={(next) =>
+                    setSettings({ ...settings, tools_builder_enabled: next === true })
+                  }
+                />
+                <span>
+                  <span className="text-sm font-medium">启用 Tools Builder</span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    开启后自动模式在漏洞 completed 且 tmp/ 有可复用 scratch 时会跑 Tools Builder；关闭则自动模式跳过。漏洞详情仍可手动触发试跑
+                  </p>
+                </span>
+              </label>
+              <div className="flex items-center gap-3">
+                <Button onClick={save} disabled={busy}>
+                  {busy ? '保存中…' : '保存设置'}
+                </Button>
+                <Button variant="outline" onClick={() => void refreshTools()}>
+                  刷新工具目录
+                </Button>
+              </div>
+              {toolsError && <p className="text-sm text-destructive">{toolsError}</p>}
+              {toolsCatalog && (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground font-mono break-all">
+                    AI：{toolsCatalog.ai_tools_root}
+                    <br />
+                    人工：{toolsCatalog.manual_tools_root}
+                  </p>
+                  <div className="rounded-md border overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b text-left text-muted-foreground">
+                          <th className="px-3 py-2 font-medium">名称</th>
+                          <th className="px-3 py-2 font-medium">来源</th>
+                          <th className="px-3 py-2 font-medium">调用</th>
+                          <th className="px-3 py-2 font-medium">说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {toolsCatalog.tools.length === 0 ? (
+                          <tr>
+                            <td className="px-3 py-3 text-muted-foreground" colSpan={4}>
+                              暂无登记工具
+                            </td>
+                          </tr>
+                        ) : (
+                          toolsCatalog.tools.map((t) => (
+                            <tr key={`${t.provenance}-${t.name}`} className="border-b last:border-0">
+                              <td className="px-3 py-2 font-mono">{t.name}</td>
+                              <td className="px-3 py-2">{t.provenance}</td>
+                              <td className="px-3 py-2 tabular-nums">
+                                {t.invoke_count == null ? '—' : t.invoke_count}
+                              </td>
+                              <td className="px-3 py-2 text-muted-foreground">{t.summary || '—'}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{error ?? '加载中…'}</p>

@@ -76,6 +76,8 @@ AutoPoc/
 
 **Reviewer**：设置可开关；提示词 `backend/app/prompts/poc_review.md`；打回理由 `poc/review_feedback.md`。
 
+**Tools Builder**：设置可开关（与 Reviewer 同级，非自动模式勾选）；漏洞 `completed` 后读 `tmp/`，在 `data/tools/{tool_name}/` 新建/演进 AI 宿主工具（与仓库 `tools/` 隔离）；提示词 `backend/app/prompts/tools_builder.md`。
+
 **Docker Memory**：`data/memory/docker/{component}/` 下按组件存 Markdown；docker 开跑只注入文档名（`_memory/` 符号链接），Agent 按需读取；仅当本漏洞 docker **曾失败后最终成功** 时写入/更新（优先改已有文档，否则新建 `build.md`）。内容为**组件级**最快构建流程与注意点（镜像族、初始化/license 陷阱、sidecar 顺序、日志路径、内存底线等）；用 `<affected-version>` / `autopoc-<slug>` 等占位符。**不得**写入 CVE/GHSA、本漏洞容器名/卷 ID/宿主端口、CVE 标签补丁镜像或「本机复用资产」清单（那些留在本漏洞 `env.json` / `failure_reason.md`）。
 
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
@@ -118,10 +120,14 @@ data/jobs/{job_id}/
     docker/          # env.json；failure_reason.md（conclude 落盘，接续引用，completed 删除）
     poc/             # result.json；failure_reason.md（同上）
     nuclei/
-    exp/           # Enten：{组件名}/xxx.go + xxx.yml
+    exp/             # Enten：{组件名}/xxx.go + xxx.yml
+    tmp/             # docker / poc 阶段临时与 scratch（勿写 /tmp 或散落 poc/）
+    tools_builder/   # Tools Builder 工作区（decision.json）；可选
     report.md
     live.events.jsonl
 ```
+
+全局 AI 工具（与仓库 `tools/` 人工区隔离）：`data/tools/{tool_name}/` + `catalog.json`（含 `invoke_count`）。
 
 ### 产物语言（强制）
 
@@ -156,7 +162,7 @@ data/jobs/{job_id}/
 
 - **范围**：全局漏洞列表（非任务级），动态排队未 `completed` 的漏洞（严重度 → CVE 新鲜度）；运行中新增漏洞也会纳入，不锁定启动时快照。**跳过**已在跑或待审的：`docker_building` / `poc_running` / `pending_review`，以及仍有 running `phase_run`（docker/poc/review）的条目，避免 PoC 写到一半被自动模式抢回去重开 docker。靶场：容器已在跑则跳过构建；已停但 `docker/` 有可复用产物（`env.json` accepted / 镜像 / Dockerfile·compose）时用 `lab_recreate` 拉起，**不**再跑 Codex docker；仅无产物或复用失败才重开 docker 阶段。
 - **严重度过滤**：启动时可勾选 `critical` / `high` / `medium` / `low`；默认只处理严重、高危、中危；写入 `summary.severities`，排队只纳入勾选级别。
-- **可选补产出**：可勾选「产出 Enten」与已安装的自定义单文件模版名；对 `completed` 但缺对应产物的漏洞也会入队轻量补跑（不走 Reviewer）。
+- **可选补产出**：可勾选「产出 Enten」与已安装的自定义单文件模版名；对 `completed` 但缺对应产物的漏洞也会入队轻量补跑（不走 Reviewer）。Tools Builder 不由此勾选，而由设置 `tools_builder_enabled` 统一约束。
 - **并发**：按设置 `max_concurrent_vuln_phases`（「并发阶段数」）并行处理多条漏洞；与手动 docker/poc 共用同一信号量。
 - **入口**：前端 `/auto`（`AutoPage.tsx`），不是漏洞列表页内嵌面板。
 - **API**：`/api/auto/start`（可选 body `{ severities, produce_enten, custom_names }`）、`/api/auto/stop`、`/api/auto/events`；状态含 `running` / `stopping`。

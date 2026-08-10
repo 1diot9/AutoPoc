@@ -237,7 +237,7 @@ export default function AutoPage() {
         <CardHeader>
           <CardTitle>自动模式</CardTitle>
           <CardDescription>
-            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC（默认 report / poc / nuclei）；可另勾选补跑 Enten 或设置中的自定义单文件产出（对已完成但缺该项的漏洞也会处理）；并发度与设置中的「并发阶段数」一致。
+            对勾选严重度的全局漏洞按优先度与 CVE 新鲜度构建 Docker 并编写 PoC（默认 report / poc / nuclei）；可另勾选补跑 Enten 或设置中的自定义单文件产出。Tools Builder 与 Reviewer 一样由「设置」统一开关，开启后自动模式会在 completed 后按需演进。并发度与设置中的「并发阶段数」一致。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

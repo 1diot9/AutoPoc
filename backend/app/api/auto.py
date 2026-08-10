@@ -42,8 +42,14 @@ def _count_backfill_pending(
     produce_enten: bool,
     custom_names: list[str],
 ) -> int:
-    if not produce_enten and not custom_names:
+    from ..models import AppSettings
+    from ..services import ai_tools
+
+    row = db.query(AppSettings).first()
+    tools_on = bool(row and getattr(row, "tools_builder_enabled", False))
+    if not produce_enten and not tools_on and not custom_names:
         return 0
+
     vulns = (
         db.query(Vulnerability)
         .options(joinedload(Vulnerability.job))
@@ -57,6 +63,9 @@ def _count_backfill_pending(
         if (v.severity or "").strip().lower() not in sev_set:
             continue
         if produce_enten and not poc_has_enten_pair(paths.exp_dir(v.job_id, v.id)):
+            n += 1
+            continue
+        if tools_on and ai_tools.needs_tools_builder(v.job_id, v.id):
             n += 1
             continue
         for name in custom_names:
@@ -147,6 +156,11 @@ def start_auto(body: AutoStartIn, db: Session = Depends(get_db)):
     extras = []
     if produce_enten:
         extras.append("Enten")
+    from ..models import AppSettings
+
+    settings_row = db.query(AppSettings).first()
+    if settings_row and getattr(settings_row, "tools_builder_enabled", False):
+        extras.append("Tools")
     if custom_names:
         extras.append("自定义:" + ",".join(custom_names))
     extra_label = f"；补产出：{'、'.join(extras)}" if extras else ""

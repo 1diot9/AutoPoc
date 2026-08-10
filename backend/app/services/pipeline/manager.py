@@ -14,6 +14,7 @@ from .phase_run import PhaseRunMixin
 from .poc import PocMixin
 from .review import ReviewMixin
 from .sessions import SessionMixin
+from .tools_builder import ToolsBuilderMixin
 from .util import utcnow
 
 
@@ -25,6 +26,7 @@ class PipelineManager(
     PocMixin,
     ReviewMixin,
     ExtraArtifactsMixin,
+    ToolsBuilderMixin,
     AutoMixin,
     ClosedSourceMixin,
 ):
@@ -153,6 +155,8 @@ class PipelineManager(
                 self._phase_review(vuln_id)
             elif phase == "enten":
                 self._phase_enten(vuln_id)
+            elif phase == "tools_builder":
+                self._phase_tools_builder(vuln_id, force=True)
             elif phase == "custom":
                 if not custom_name:
                     return

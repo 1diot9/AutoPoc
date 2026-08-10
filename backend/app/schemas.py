@@ -339,6 +339,7 @@ class SettingsOut(BaseModel):
     docker_memory_top_k: int = 3
     poc_memory_enabled: bool = True
     metrics_cohort: str = "baseline"
+    tools_builder_enabled: bool = False
     llm_providers: list[LlmProviderOut] = []
     llm_roles: dict[str, LlmRoleAssignment] = {}
 
@@ -375,8 +376,28 @@ class SettingsUpdate(BaseModel):
     docker_memory_top_k: int | None = None
     poc_memory_enabled: bool | None = None
     metrics_cohort: str | None = None
+    tools_builder_enabled: bool | None = None
     llm_providers: list[LlmProviderIn] | None = None
     llm_roles: dict[str, LlmRoleAssignment] | None = None
+
+
+class ToolCatalogItem(BaseModel):
+    name: str
+    provenance: str
+    summary: str = ""
+    path: str = ""
+    entry: str = ""
+    tags: list[str] = []
+    version: int | None = None
+    invoke_count: int | None = None
+    last_invoked_at: str | None = None
+    updated_at: str | None = None
+
+
+class ToolsCatalogOut(BaseModel):
+    tools: list[ToolCatalogItem]
+    ai_tools_root: str
+    manual_tools_root: str
 
 
 class PocProxyOut(BaseModel):

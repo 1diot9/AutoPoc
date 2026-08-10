@@ -787,6 +787,31 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 编写 poc
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || phaseBusy || vuln.status !== 'completed'}
+              title={
+                vuln.status !== 'completed'
+                  ? '仅 completed 后可演进 Tools'
+                  : '读取本漏洞 tmp/，决定是否新建/更新 data/tools/{tool_name}/'
+              }
+              onClick={async () => {
+                setBusy(true)
+                setError(null)
+                try {
+                  const updated = await api.runToolsBuilder(vulnId)
+                  setVuln(updated)
+                  setStreamKey((k) => k + 1)
+                } catch (e) {
+                  setError(String(e))
+                } finally {
+                  setBusy(false)
+                }
+              }}
+            >
+              演进 Tools
+            </Button>
           </div>
           {!closed && !hasDockerLab && (
             <p className="text-xs text-muted-foreground">

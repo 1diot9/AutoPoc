@@ -12,6 +12,7 @@ from .api import (
     migration,
     shell,
     system,
+    tools,
     vulns,
 )
 from .models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, init_db
@@ -38,6 +39,7 @@ app.include_router(exploit.router)
 app.include_router(migration.router)
 app.include_router(kb.router)
 app.include_router(custom_artifacts.router)
+app.include_router(tools.router)
 
 
 @app.on_event("startup")

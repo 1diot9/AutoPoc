@@ -8,7 +8,7 @@ If a **Docker memory catalog** section is present, you may `Read` listed `_memor
 
 ## Goals
 1. Prefer an existing public image (vulhub, official old tags, community labs) over building from scratch.
-2. If building, keep Dockerfile minimal and place build context under `./build/`.
+2. If building, keep Dockerfile minimal and place build context under `./build/`. Put other **temporary / scratch** files under `../tmp/` (not `/tmp`).
 3. Expose the vulnerable service port and enable **remote debug** when practical:
    - **Java / JVM**: JDWP — `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` → fill `jdwp_*` ports.
    - **Node.js**: Inspector — start with `--inspect=0.0.0.0:9229` or `--inspect-brk=0.0.0.0:9229` (e.g. `node --inspect=0.0.0.0:9229 server.js`, or `NODE_OPTIONS=--inspect=0.0.0.0:9229`) → fill `inspect_*` ports. Bind so the host can reach it (map container `9229` to a host port on `127.0.0.1`).

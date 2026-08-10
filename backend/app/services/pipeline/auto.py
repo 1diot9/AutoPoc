@@ -37,7 +37,7 @@ AUTO_BUSY_STATUSES = frozenset(
         "pending_review",
     }
 )
-_AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review", "enten"})
+_AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review", "enten", "tools_builder"})
 
 
 def _is_auto_active_phase(phase: str | None) -> bool:
@@ -277,11 +277,23 @@ class AutoMixin:
         return None
 
     def _missing_backfills(self, job_id: int, vuln_id: int) -> list[str]:
-        """返回仍缺的补产出任务标签：'enten' 或自定义 name。"""
+        """返回仍缺的补产出任务标签：'enten' / 'tools_builder' 或自定义 name。
+
+        Tools Builder 由设置 ``tools_builder_enabled`` 统一约束（与 Reviewer 同级），
+        不依赖自动模式勾选。
+        """
         missing: list[str] = []
         if getattr(self, "_auto_produce_enten", False):
             if not poc_has_enten_pair(paths.exp_dir(job_id, vuln_id)):
                 missing.append("enten")
+        from ...models import AppSettings
+        from .. import ai_tools
+
+        with SessionLocal() as db:
+            row = db.query(AppSettings).first()
+            tools_on = bool(row and getattr(row, "tools_builder_enabled", False))
+        if tools_on and ai_tools.needs_tools_builder(job_id, vuln_id):
+            missing.append("tools_builder")
         for name in getattr(self, "_auto_custom_names", None) or []:
             tpl = custom_artifacts.get_template(str(name))
             if not tpl:
@@ -725,7 +737,12 @@ class AutoMixin:
             for n in (getattr(self, "_auto_custom_names", None) or [])
             if str(n).strip()
         ]
-        want_backfill = produce_enten or bool(custom_names)
+        from ...models import AppSettings
+
+        with SessionLocal() as db:
+            row = db.query(AppSettings).first()
+            tools_on = bool(row and getattr(row, "tools_builder_enabled", False))
+        want_backfill = produce_enten or tools_on or bool(custom_names)
 
         with SessionLocal() as db:
             active_phase_rows = (
@@ -852,6 +869,15 @@ class AutoMixin:
                         vuln_id=vuln_id,
                     )
                     self._phase_enten(vuln_id, cancel_event=self._auto_stop)
+                elif task == "tools_builder":
+                    self._auto_log(
+                        f"{identifier} 跑 Tools Builder",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                    )
+                    self._phase_tools_builder(
+                        vuln_id, cancel_event=self._auto_stop, force=False
+                    )
                 else:
                     self._auto_log(
                         f"{identifier} 补跑自定义产出 {task}",
@@ -1032,9 +1058,16 @@ class AutoMixin:
         self._auto_severities = severities
         produce_enten = bool(getattr(self, "_auto_produce_enten", False))
         custom_names = list(getattr(self, "_auto_custom_names", None) or [])
+        from ...models import AppSettings
+
+        with SessionLocal() as db:
+            row = db.query(AppSettings).first()
+            tools_on = bool(row and getattr(row, "tools_builder_enabled", False))
         extra_bits = []
         if produce_enten:
             extra_bits.append("Enten")
+        if tools_on:
+            extra_bits.append("Tools")
         if custom_names:
             extra_bits.append("自定义:" + ",".join(custom_names))
         extra_label = f"；补产出：{'、'.join(extra_bits)}" if extra_bits else ""
@@ -1094,6 +1127,7 @@ class AutoMixin:
                     for k, v in completed.items()
                 }
             cohort = "baseline"
+            tools_on = False
             with SessionLocal() as db:
                 from ...models import AppSettings
 
@@ -1103,6 +1137,7 @@ class AutoMixin:
                         str(getattr(row, "metrics_cohort", None) or "baseline").strip()
                         or "baseline"
                     )
+                    tools_on = bool(getattr(row, "tools_builder_enabled", False))
             return {
                 "running": running,
                 "stopped": stopped,
@@ -1110,6 +1145,7 @@ class AutoMixin:
                 "current": current,
                 "severities": list(severities),
                 "produce_enten": bool(getattr(self, "_auto_produce_enten", False)),
+                "tools_builder_enabled": tools_on,
                 "custom_names": list(getattr(self, "_auto_custom_names", None) or []),
                 "cohort": cohort,
                 "completed": completed_copy,

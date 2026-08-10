@@ -287,8 +287,28 @@ export type AppSettings = {
   docker_memory_top_k: number
   poc_memory_enabled: boolean
   metrics_cohort: string
+  tools_builder_enabled: boolean
   llm_providers: LlmProvider[]
-  llm_roles: Record<'worker' | 'reviewer' | 'observer', LlmRoleAssignment>
+  llm_roles: Record<'worker' | 'reviewer' | 'observer' | 'tools_builder', LlmRoleAssignment>
+}
+
+export type ToolCatalogItem = {
+  name: string
+  provenance: 'manual' | 'ai' | string
+  summary: string
+  path: string
+  entry: string
+  tags: string[]
+  version?: number | null
+  invoke_count?: number | null
+  last_invoked_at?: string | null
+  updated_at?: string | null
+}
+
+export type ToolsCatalog = {
+  tools: ToolCatalogItem[]
+  ai_tools_root: string
+  manual_tools_root: string
 }
 
 export type BackupFile = {
@@ -642,6 +662,9 @@ export const api = {
     request<EventsChunk>(`/api/auto/events?offset=${offset}`),
   listAutoCompleted: (offset = 0, limit = 10) =>
     request<AutoCompletedList>(`/api/auto/completed?offset=${offset}&limit=${limit}`),
+  listTools: () => request<ToolsCatalog>('/api/tools'),
+  runToolsBuilder: (vulnId: number) =>
+    request<Vulnerability>(`/api/vulns/${vulnId}/tools-builder`, { method: 'POST' }),
 
   listBenchmarkSuites: () => request<BenchmarkSuite[]>('/api/benchmark/suites'),
   createBenchmarkSuite: (body: {

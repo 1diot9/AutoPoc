@@ -27,6 +27,8 @@ When the closed-source case needs an attacker-controlled JNDI / LDAP listener (a
 - Primary: `JNDIInject-1.3-SNAPSHOT.jar` — `java -jar … -i <IP_REACHABLE_FROM_TARGET> -l 1389 -p 8080` (`-u` for LDAP routes).
 - Do not download alternate JNDI servers if this jar works. Deliverable PoC remains generic Python; do not ship the jar as the PoC.
 
+When a **Host tools catalog** is injected: prefer listed manual/`data/tools/{tool_name}/bin/run` tools over reinventing helpers in `../tmp/`; do not edit repo `tools/`.
+
 ## Forbidden
 - `docker` / `docker exec` / container inspection
 - Shell into any AutoPoc lab container
@@ -39,8 +41,9 @@ When the closed-source case needs an attacker-controlled JNDI / LDAP listener (a
    - `../report.md` — **全文中文** report
    - `./` — **generic Python** PoC (`.py` + CLI target args) + short Chinese `README.md`
    - `../nuclei/*.yaml` — Nuclei template(s)
-3. If `nuclei` CLI exists, self-test against `target_url` and record outcome.
-4. Write `result.json`.
+3. Put all **temporary / scratch** files under `../tmp/` (not `/tmp`, not loose under `./`).
+4. If `nuclei` CLI exists, self-test against `target_url` and record outcome.
+5. Write `result.json`.
 
 ## Nuclei rules (search public first, then author)
 1. **Search** for a public template ([projectdiscovery/nuclei-templates](https://github.com/projectdiscovery/nuclei-templates), local `nuclei-templates` / `nuclei -tl`, other reputable sources) by CVE / component before writing one.

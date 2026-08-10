@@ -1,7 +1,7 @@
 """AppSettings 中的 LLM Provider / 角色解析。
 
-角色仅 worker / reviewer / observer；Discover、Docker、Enten 等沿用 worker。
-未配置时回退 AUTOPOC_CODEX_* / ~/.codex（与历史行为一致）。
+角色：worker / reviewer / observer / tools_builder；
+Discover、Docker、Enten 等沿用 worker。未配置时回退 AUTOPOC_CODEX_* / ~/.codex。
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from ..models import AppSettings
 from ..schemas import LlmProviderIn, LlmProviderOut, LlmRoleAssignment, SettingsOut
 from .codex_llm_config import CodexLlmEndpoint, resolve_codex_llm_endpoint
 
-LlmRole = Literal["worker", "reviewer", "observer"]
-LLM_ROLES: tuple[LlmRole, ...] = ("worker", "reviewer", "observer")
+LlmRole = Literal["worker", "reviewer", "observer", "tools_builder"]
+LLM_ROLES: tuple[LlmRole, ...] = ("worker", "reviewer", "observer", "tools_builder")
 _REASONING = frozenset({"", "minimal", "low", "medium", "high"})
 _WIRE = frozenset({"responses", "chat"})
 
@@ -173,7 +173,7 @@ def validate_and_dump_roles(
             "model": model,
             "reasoning_effort": effort,
         }
-    # 允许传入额外 key 时忽略；只持久化三角角色
+    # 允许传入额外 key 时忽略；只持久化已知角色
     return out
 
 

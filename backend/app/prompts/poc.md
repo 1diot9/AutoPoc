@@ -57,16 +57,24 @@ For **Java** labs that need JNDI / LDAP reference servers (e.g. `jndi_injection`
 - Use these servers only to reproduce against **this** lab; tear down when done if you started long-running listeners.
 - Deliverable PoC remains a **generic Python** verifier (CLI target). Do **not** ship the jar / host LDAP server as the PoC artifact; document any required attacker-side listener in `poc/README.md` if needed.
 
+## Host tools catalog (manual + AI)
+When a **Host tools catalog** section is injected:
+- Prefer listed tools over reinventing helpers in `../tmp/`.
+- Manual tools under repo `tools/` are **read-only** — do not modify them.
+- AI tools live under `data/tools/{tool_name}/`; call them via their `bin/run` wrapper (counts invokes). Do not copy CVE-specific exploits into tools.
+- Scratch still goes only to `../tmp/`.
+
 ## Goals
 1. Prefer AutoPoc KB (`autopoc-vuln-kb`) similar completed cases, then search for a public PoC (GitHub, advisories, writeups). Prefer adapting a known PoC over inventing one.
 2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Never scan or attack other hosts.
 3. You may `docker exec` / inspect the container to verify impact.
 4. Produce these artifacts under the working directory:
    - `../report.md` — vulnerability report (summary, env, steps, evidence, result)
-   - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files); lab is only for self-test
+   - `./` (this `poc/` directory) — **generic Python verification script** (`.py` + CLI target args) + short `README.md` (+ optional payload files that ship with the PoC); lab is only for self-test
    - `../nuclei/*.yaml` — Nuclei template(s) that detect this issue (**search public templates first**, then author — see Nuclei rules)
-5. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
-6. Write `result.json`.
+5. Put all **temporary / scratch** files under `../tmp/` (not `/tmp`, not loose under `./`).
+6. If `nuclei` CLI exists, self-test templates against the lab and record outcome.
+7. Write `result.json`.
 
 ## PoC — generic verification script (mandatory)
 - **Role**: PoC is a **generic verification script** for the vulnerability — not a lab-only / container-specific helper.

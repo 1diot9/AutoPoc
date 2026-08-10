@@ -99,6 +99,12 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 `env.json` 应写明 `runtime`: `java` | `nodejs` | `python`。  
 容器命名：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`；`slug` 优先小写 CVE。
 
+https://github.com/1diot9/Java-debug-mcp
+
+https://github.com/1diot9/Node-debug-mcp
+
+https://github.com/1diot9/Python-debug-mcp
+
 ### 产物约定
 
 - `report.md`：**全文中文**（CVE/组件专有名词可保留英文）
@@ -155,7 +161,7 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 3. 审阅清单、闭源脱敏后，提交更新后的 `autopoc-kb-completed.zip` 开 PR
 4. 他人 pull 后：空库首次启动会导入该 zip；也可在设置页手动导入 / 同步仓库 `kb/`
 
-规范与脱敏说明见 [`kb/README.md`](kb/README.md)。整库搬家仍用「跨机器迁移」tar.gz。
+规范与脱敏说明见 [`docs/kb.md`](docs/kb.md)。整库搬家仍用「跨机器迁移」tar.gz。
 
 ## 环境变量（可选，前缀 `AUTOPOC_`）
 
@@ -336,8 +342,11 @@ data/
       poc/                    # result.json；失败时可能有 failure_reason.md
       nuclei/
       exp/                    # Enten：{组件名}/xxx.go + xxx.yml
+      tmp/                    # docker / poc 临时与 scratch（非产物）
+      tools_builder/          # Tools Builder 工作区（可选）
       report.md
       live.events.jsonl
+  tools/                      # AI 工具：{tool_name}/ + catalog.json（与仓库 tools/ 隔离）
 ```
 
 运行时数据请勿提交仓库。Agent 开发约定见 `AGENTS.md`。

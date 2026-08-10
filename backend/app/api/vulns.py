@@ -586,6 +586,23 @@ def rerun_vuln(vuln_id: int, body: RerunRequest, db: Session = Depends(get_db)):
     return get_vuln(vuln_id, db)
 
 
+@router.post("/{vuln_id}/tools-builder", response_model=VulnerabilityOut)
+def run_tools_builder(vuln_id: int, db: Session = Depends(get_db)):
+    """手动触发 Tools Builder（读 tmp/，演进 data/tools/{tool_name}/；不降级 completed）。"""
+    row = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.job))
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+    if row.job and row.job.mode == "benchmark":
+        raise HTTPException(400, "Benchmark 克隆漏洞不跑 Tools Builder")
+    pipeline_manager.rerun_vuln_phase(vuln_id, "tools_builder")
+    return get_vuln(vuln_id, db)
+
+
 def _poc_root_or_404(row: Vulnerability) -> Path:
     if not row.artifact or not row.artifact.poc_path:
         raise HTTPException(404, "poc missing")

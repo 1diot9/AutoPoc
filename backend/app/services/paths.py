@@ -77,6 +77,49 @@ def poc_dir(job_id: int, vuln_id: int) -> Path:
     return path
 
 
+def tmp_dir(job_id: int, vuln_id: int) -> Path:
+    """漏洞级临时目录：docker / poc 等阶段的 scratch 文件写这里，勿散落 poc/ 或 /tmp。"""
+    path = vuln_dir(job_id, vuln_id) / "tmp"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def tools_builder_dir(job_id: int, vuln_id: int) -> Path:
+    """Tools Builder 阶段工作区（decision.json / input.json），不污染正式产物。"""
+    path = vuln_dir(job_id, vuln_id) / "tools_builder"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def ai_tools_dir() -> Path:
+    """AI 生成的宿主工具根目录：data/tools/（与仓库 tools/ 人工区隔离）。"""
+    from ..config import DATA_DIR
+
+    path = DATA_DIR / "tools"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def ai_tools_catalog_path() -> Path:
+    return ai_tools_dir() / "catalog.json"
+
+
+def ai_tool_dir(tool_name: str) -> Path:
+    """单个 AI 工具目录：data/tools/{tool_name}/。"""
+    import re
+
+    text = (tool_name or "").strip().lower()
+    text = re.sub(r"[^a-z0-9_-]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")
+    if not text or not re.match(r"^[a-z][a-z0-9_-]{1,62}$", text):
+        raise ValueError("tool_name 无效")
+    if text in ("catalog", "_runner", "bin", "src"):
+        raise ValueError("tool_name 保留名")
+    path = ai_tools_dir() / text
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def nuclei_dir(job_id: int, vuln_id: int) -> Path:
     path = vuln_dir(job_id, vuln_id) / "nuclei"
     path.mkdir(parents=True, exist_ok=True)
