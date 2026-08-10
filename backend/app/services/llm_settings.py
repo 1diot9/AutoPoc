@@ -292,6 +292,38 @@ def resolve_role_llm_from_db(role: LlmRole) -> ResolvedLlm | None:
         return resolve_role_llm(row, role)
 
 
+def prepare_llm_for_codex(resolved: ResolvedLlm | None) -> ResolvedLlm | None:
+    """Codex CLI 仅支持 Responses：``wire_api=chat`` 时改写到本地透明代理。
+
+    Observer / 连通性探测应继续直连上游 Chat，不要调用本函数。
+    """
+    if resolved is None:
+        return None
+    wire = (resolved.wire_api or "").strip().lower()
+    if wire != "chat":
+        return resolved
+    base = (resolved.base_url or "").rstrip("/")
+    if not base:
+        return resolved
+
+    from .wire_gateway.manager import wire_gateway_manager
+
+    route = wire_gateway_manager.register(
+        upstream_base=base,
+        api_key=(resolved.api_key or "").strip(),
+    )
+    local = wire_gateway_manager.local_base_url(route.route_id)
+    return ResolvedLlm(
+        base_url=local,
+        wire_api="responses",
+        model=resolved.model,
+        env_key=resolved.env_key,
+        api_key=resolved.api_key,
+        reasoning_effort=resolved.reasoning_effort,
+        source=f"{resolved.source}+wire_gateway",
+    )
+
+
 def resolved_to_endpoint(resolved: ResolvedLlm) -> CodexLlmEndpoint:
     return CodexLlmEndpoint(
         base_url=resolved.base_url,

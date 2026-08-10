@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     codex_base_url: str = ""
     codex_wire_api: str = "responses"  # responses | chat
     codex_env_key: str = "OPENAI_API_KEY"
+    # wire_api=chat 时本地 Responses→Chat 透明代理（仅 127.0.0.1）
+    wire_gateway_port: int = 18765
     codex_reasoning_effort: str = ""  # minimal|low|medium|high，空=不覆盖
     codex_timeout_discover: int = 1800
     codex_timeout_docker: int = 1800

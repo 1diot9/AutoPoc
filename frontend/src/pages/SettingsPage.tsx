@@ -600,6 +600,7 @@ export default function SettingsPage() {
             添加多个 OpenAI 兼容端点（BaseURL），并为 Worker / Reviewer / Observer 指定 Provider 与模型。
             Discover、Docker、PoC、Enten 等沿用 Worker。未配置时回退环境变量{' '}
             <code className="text-xs">AUTOPOC_CODEX_*</code> 与宿主 <code className="text-xs">~/.codex</code>。
+            Wire API 选 <code className="text-xs">chat</code> 时，Codex 经本地透明代理转 Responses。
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -745,6 +746,11 @@ export default function SettingsPage() {
                                 <SelectItem value="chat">chat</SelectItem>
                               </SelectContent>
                             </Select>
+                            <p className="text-xs text-muted-foreground">
+                              {p.wire_api === 'chat'
+                                ? '上游为 Chat Completions；Codex 经本地透明代理转 Responses'
+                                : '上游原生 Responses（Codex 直连）'}
+                            </p>
                           </div>
                           <div className="space-y-1.5 sm:col-span-2">
                             <Label>Base URL</Label>

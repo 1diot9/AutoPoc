@@ -67,6 +67,12 @@ def on_shutdown() -> None:
     except Exception:  # noqa: BLE001
         pass
     try:
+        from .services.wire_gateway.manager import wire_gateway_manager
+
+        wire_gateway_manager.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         backup_scheduler.stop()
     except Exception:  # noqa: BLE001
         pass

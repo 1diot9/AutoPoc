@@ -357,6 +357,31 @@ def load_prompt(name: str, *, with_hygiene: bool = True) -> str:
 
 def _provider_config_overrides(llm: ResolvedLlm | None = None) -> list[str]:
     """内联 -c provider 配置；exec / resume 必须逐字一致。"""
+    from .llm_settings import ResolvedLlm as _RL
+    from .llm_settings import prepare_llm_for_codex
+
+    if llm is not None:
+        llm = prepare_llm_for_codex(llm)
+    elif (settings.codex_wire_api or "").strip().lower() == "chat" and (
+        settings.codex_base_url or ""
+    ).strip():
+        # env 回退路径：AUTOPOC_CODEX_WIRE_API=chat 时同样经透明代理
+        llm = prepare_llm_for_codex(
+            _RL(
+                base_url=(settings.codex_base_url or "").strip(),
+                wire_api="chat",
+                model=(settings.codex_model or "").strip(),
+                env_key=(settings.codex_env_key or "OPENAI_API_KEY").strip()
+                or "OPENAI_API_KEY",
+                api_key=(
+                    os.environ.get(settings.codex_env_key or "OPENAI_API_KEY") or ""
+                ).strip()
+                or (os.environ.get("OPENAI_API_KEY") or "").strip(),
+                reasoning_effort=(settings.codex_reasoning_effort or "").strip(),
+                source="AUTOPOC_CODEX_*+wire_gateway",
+            )
+        )
+
     if llm is not None:
         base = (llm.base_url or "").strip()
         wire = (llm.wire_api or "responses").strip() or "responses"
@@ -367,6 +392,10 @@ def _provider_config_overrides(llm: ResolvedLlm | None = None) -> list[str]:
         wire = settings.codex_wire_api or "responses"
         env_key = settings.codex_env_key or "OPENAI_API_KEY"
         effort = (settings.codex_reasoning_effort or "").strip()
+
+    if wire == "chat":
+        # Codex 已移除 chat；若未成功改写，强制 responses 以免 CLI 硬错误
+        wire = "responses"
 
     if not base:
         overrides: list[str] = []
@@ -399,6 +428,10 @@ def _build_cmd(
       - prompt 必须用 ``--`` 分隔，避免 prompt 内 ``--xxx`` 被当选项
       - 两阶段 ``-c`` 配置块逐字一致
     """
+    from .llm_settings import prepare_llm_for_codex
+
+    llm = prepare_llm_for_codex(llm)
+
     if session_id:
         cmd = [settings.codex_bin, "exec", "resume", session_id]
     else:

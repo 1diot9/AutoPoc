@@ -165,7 +165,8 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 | `AUTOPOC_CODEX_BIN` | `codex` | Codex CLI 路径 |
 | `AUTOPOC_CODEX_MODEL` | 空 | 指定 model |
 | `AUTOPOC_CODEX_BASE_URL` | 空 | 自定义 OpenAI 兼容端点（空则用 `~/.codex/config.toml`） |
-| `AUTOPOC_CODEX_WIRE_API` | `responses` | `responses` \| `chat` |
+| `AUTOPOC_CODEX_WIRE_API` | `responses` | `responses` \| `chat`（`chat` 时 Codex 经本地透明代理转 Responses） |
+| `AUTOPOC_WIRE_GATEWAY_PORT` | `18765` | Chat→Responses 透明代理监听端口（仅 `127.0.0.1`） |
 | `AUTOPOC_CODEX_ENV_KEY` | `OPENAI_API_KEY` | API Key 环境变量名 |
 | `AUTOPOC_CODEX_REASONING_EFFORT` | 空 | `minimal` \| `low` \| `medium` \| `high` |
 | `AUTOPOC_CODEX_TIMEOUT_DISCOVER` | `1800` | discover 超时（秒） |
