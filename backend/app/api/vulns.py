@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import threading
 import zipfile
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
+from ..config import settings
 from ..models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, get_db
 from ..schemas import (
     ArtifactContentOut,
@@ -21,13 +23,17 @@ from ..schemas import (
     RerunRequest,
     VulnAliasesUpdate,
     VulnDownloadRequest,
+    VulnInjectOut,
+    VulnLogAppendRequest,
     VulnerabilityListOut,
     VulnerabilityOut,
 )
-from ..services import kb_pack, poc_runner
+from ..services import kb_pack, poc_runner, paths
 from ..services.aliases import dumps_aliases, parse_aliases
+from ..services.codex_runner import codex_runner
 from ..services.enten_exp import detect_app_slug, is_exp_file, list_exp_files, pack_relpath
 from ..services.live_log import live_log
+from ..services.llm_settings import resolve_role_llm_from_db
 from ..services.pipeline import pipeline_manager
 from ..services.pipeline.util import (
     OPENSOURCE_POC_REQUIRES_DOCKER_MSG,
@@ -344,6 +350,152 @@ def get_vuln_events(vuln_id: int, offset: int = 0, db: Session = Depends(get_db)
         raise HTTPException(404, "vulnerability not found")
     events, new_offset = live_log.read_vuln_events_from(row.job_id, vuln_id, offset)
     return {"offset": new_offset, "events": events}
+
+
+def _resolve_idle_inject_phase(row: Vulnerability) -> str | None:
+    """空闲时选择接续阶段：优先有 session 的最近阶段。"""
+    is_closed = bool(row.job and row.job.mode == "closed_source")
+    phase_runs = list(row.phase_runs or [])
+    docker_sess = None
+    if not is_closed:
+        docker_sess = pipeline_manager.find_docker_session(
+            job_id=row.job_id, vuln_id=row.id, phase_runs=phase_runs
+        )
+    poc_sess = pipeline_manager.find_poc_session(
+        job_id=row.job_id, vuln_id=row.id, phase_runs=phase_runs
+    )
+    status = row.status or ""
+
+    if is_closed:
+        return "poc" if poc_sess else None
+
+    if status == "docker_building":
+        return "docker" if docker_sess else None
+    if status in ("poc_running", "pending_review", "review_rejected"):
+        return "poc" if poc_sess else ("docker" if docker_sess else None)
+    if status == "docker_ready":
+        if poc_sess:
+            return "poc"
+        return "docker" if docker_sess else None
+
+    # completed / failed / discovered / queued / skipped：取最近带 session 的阶段
+    latest_docker = max(
+        (r.id for r in phase_runs if r.phase == "docker" and r.codex_session),
+        default=0,
+    )
+    latest_poc = max(
+        (r.id for r in phase_runs if r.phase == "poc" and r.codex_session),
+        default=0,
+    )
+    if latest_poc and latest_poc >= latest_docker:
+        return "poc"
+    if latest_docker:
+        return "docker"
+    if poc_sess:
+        return "poc"
+    if docker_sess:
+        return "docker"
+    return None
+
+
+@router.post("/{vuln_id}/inject", response_model=VulnInjectOut)
+def inject_vuln_message(
+    vuln_id: int, body: VulnLogAppendRequest, db: Session = Depends(get_db)
+):
+    """人工向 Codex 发消息：仅注入用户原文（无阶段提示词 / 无包装上下文）。"""
+    row = (
+        db.query(Vulnerability)
+        .options(
+            joinedload(Vulnerability.job),
+            joinedload(Vulnerability.docker_env),
+            joinedload(Vulnerability.phase_runs),
+        )
+        .filter(Vulnerability.id == vuln_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "vulnerability not found")
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "text is required")
+
+    # (a) Codex 运行中：打断并 resume 注入用户原文
+    if codex_runner.inject_user_message(vuln_id, text):
+        live_log.append_vuln(
+            row.job_id,
+            vuln_id,
+            text,
+            source="user",
+        )
+        return VulnInjectOut(ok=True, mode="inject", message="已注入当前 Codex")
+
+    # 阶段仍标 running 但 registry 无活跃进程：避免再开第二会话
+    active_phase = pipeline_manager._vuln_has_active_phase(db, vuln_id)
+    if active_phase:
+        raise HTTPException(
+            409,
+            f"阶段 {active_phase} 仍在运行但无法注入（请稍后重试，或停止后接续）",
+        )
+
+    # (b) 空闲：轻量 resume，prompt 仅为用户消息（不重跑阶段提示词）
+    phase = _resolve_idle_inject_phase(row)
+    if not phase:
+        raise HTTPException(400, "无可接续的 Codex session，请先运行 docker / poc")
+
+    phase_runs = list(row.phase_runs or [])
+    if phase == "docker":
+        session_id = pipeline_manager.find_docker_session(
+            job_id=row.job_id, vuln_id=row.id, phase_runs=phase_runs
+        )
+        cwd = paths.docker_dir(row.job_id, row.id)
+        timeout = settings.codex_timeout_docker
+    else:
+        session_id = pipeline_manager.find_poc_session(
+            job_id=row.job_id, vuln_id=row.id, phase_runs=phase_runs
+        )
+        cwd = paths.poc_dir(row.job_id, row.id)
+        timeout = settings.codex_timeout_poc
+    if not session_id:
+        raise HTTPException(400, "无可接续的 Codex session，请先运行 docker / poc")
+
+    job_id = int(row.job_id)
+    identifier = str(row.identifier)
+    live_log.append_vuln(job_id, vuln_id, text, source="user")
+
+    def _chat_resume() -> None:
+        try:
+            # chat_only：不触碰漏洞 status；答完即结束，不续跑阶段 Goals
+            codex_runner.run(
+                text,
+                cwd=cwd,
+                timeout=timeout,
+                session_id=session_id,
+                job_id=job_id,
+                vuln_id=vuln_id,
+                stream_label=f"{phase}:{identifier}:chat",
+                llm=resolve_role_llm_from_db("worker"),
+                chat_only=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            live_log.append_vuln(
+                job_id,
+                vuln_id,
+                f"用户接续对话失败：{exc}",
+                source="user",
+                level="ERROR",
+            )
+
+    threading.Thread(
+        target=_chat_resume,
+        daemon=True,
+        name=f"vuln-chat:{vuln_id}",
+    ).start()
+    return VulnInjectOut(
+        ok=True,
+        mode="resume",
+        phase=phase,
+        message=f"已接续 {phase} session（仅用户消息）",
+    )
 
 
 @router.get("/{vuln_id}/log/tail", response_class=PlainTextResponse)

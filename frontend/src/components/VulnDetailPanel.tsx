@@ -106,6 +106,8 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [resumeInstruction, setResumeInstruction] = useState('')
+  const [logNote, setLogNote] = useState('')
+  const [logNoteBusy, setLogNoteBusy] = useState(false)
   const [streamKey, setStreamKey] = useState(0)
   const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | 'debugpy' | null>(null)
   const [portInput, setPortInput] = useState('')
@@ -166,6 +168,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
     setEvents([])
     setError(null)
     setResumeInstruction('')
+    setLogNote('')
     setVuln(null)
     setStreamKey(0)
     pollKeyRef.current = ''
@@ -385,6 +388,22 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       setError(String(e))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const appendLogNote = async () => {
+    const text = logNote.trim()
+    if (!text || logNoteBusy) return
+    setLogNoteBusy(true)
+    setError(null)
+    try {
+      await api.injectVulnMessage(vulnId, text)
+      setLogNote('')
+      // 不改漏洞状态；SSE 已连接，对话输出会直接进日志
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setLogNoteBusy(false)
     }
   }
 
@@ -827,20 +846,48 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                   <PocRunPanel vulnId={vulnId} dockerStatus={env?.status} />
                 )}
                 {t === 'logs' ? (
-                  events.length > 0 ? (
-                    <LiveLogPanel
-                      events={events}
-                      placeholder="等待 docker / poc 输出…"
-                      autoScroll
-                      minHeight={360}
-                    />
-                  ) : (
-                    <ExpandableCode
-                      text={content}
-                      placeholder="等待 docker / poc 输出…"
-                      collapsedHeight={400}
-                    />
-                  )
+                  <div className="space-y-3">
+                    {events.length > 0 ? (
+                      <LiveLogPanel
+                        events={events}
+                        placeholder="等待 docker / poc 输出…"
+                        autoScroll
+                        minHeight={360}
+                      />
+                    ) : (
+                      <ExpandableCode
+                        text={content}
+                        placeholder="等待 docker / poc 输出…"
+                        collapsedHeight={400}
+                      />
+                    )}
+                    <div className="flex gap-2 items-end">
+                      <Textarea
+                        value={logNote}
+                        onChange={(e) => setLogNote(e.target.value)}
+                        disabled={logNoteBusy}
+                        placeholder="向 Codex 发消息（仅发送你输入的原文）"
+                        className="min-h-14 text-sm flex-1"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault()
+                            void appendLogNote()
+                          }
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={logNoteBusy || !logNote.trim()}
+                        onClick={() => void appendLogNote()}
+                      >
+                        {logNoteBusy ? '发送中…' : '发送'}
+                      </Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      ⌘/Ctrl + Enter 发送 · 仅注入原文，不改变漏洞状态
+                    </p>
+                  </div>
                 ) : t === 'report' || t === 'failure' ? (
                   <MarkdownView
                     text={

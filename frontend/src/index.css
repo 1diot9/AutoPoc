@@ -176,6 +176,7 @@ body,
 .ap-tag.meta { color: #4ade80; }
 .ap-tag.error { color: #f87171; }
 .ap-tag.system { color: #2dd4bf; }
+.ap-tag.user { color: #f0abfc; }
 .ap-body {
   white-space: pre-wrap;
   word-break: break-word;

@@ -37,6 +37,7 @@ function LogLine({ ev }: { ev: LogEvent }) {
   if (k === 'agent') {
     collapsible = true
     body = ev.text || ''
+    if (!body.trim()) return null
   } else if (k === 'reasoning') {
     collapsible = true
     body = ev.text || ''
@@ -80,7 +81,9 @@ function LogLine({ ev }: { ev: LogEvent }) {
     <div className={cls}>
       {ev.ts && <span className="ap-log-ts">{ev.ts}</span>}
       <span
-        className={'ap-tag ' + k}
+        className={
+          'ap-tag ' + (k === 'system' && ev.source === 'user' ? 'user' : k)
+        }
         onClick={collapsible ? () => setExpanded((e) => !e) : undefined}
       >
         {tag}

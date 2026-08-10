@@ -27,6 +27,10 @@ _RATE_LIMIT_RESUME_PROMPT = (
     "刚才因 API 429 Too Many Requests 限流中断。"
     "请从中断处继续完成任务，不要无故重来。"
 )
+_CONTINUE_AFTER_USER_PROMPT = (
+    "用户消息已处理完毕。请继续完成此前未完成的任务目标，"
+    "不要因为刚才的用户对话而停止；若用户要求调整方向，在满足其要求的前提下继续推进 Goals。"
+)
 
 ObserverConfig = PocObserverConfig | DockerObserverConfig
 ObserverRuntime = PocObserverRuntime | DockerObserverRuntime
@@ -49,6 +53,8 @@ class CodexResult:
     observer_aborted: bool = False
     observer_reason: str = ""
     observer_message: str = ""
+    user_aborted: bool = False
+    user_message: str = ""
     tokens_input: int = 0
     tokens_output: int = 0
     tokens_cached: int = 0  # ⊆ tokens_input（Codex cached_input_tokens）
@@ -74,6 +80,7 @@ class CodexResult:
             or self.loop_aborted
             or self.cancelled
             or self.observer_aborted
+            or self.user_aborted
             or self.returncode not in (0, None)
         )
 
@@ -108,6 +115,7 @@ def _is_codex_rate_limited(result: CodexResult) -> bool:
         or result.timed_out
         or result.loop_aborted
         or result.observer_aborted
+        or result.user_aborted
     ):
         return False
     if result.returncode in (0, None):
@@ -244,10 +252,25 @@ class _StreamState:
     observer_aborted: bool = False
     observer_reason: str = ""
     observer_message: str = ""
+    user_aborted: bool = False
+    user_message: str = ""
     proc_exited: bool = False
     tokens_input: int = 0
     tokens_output: int = 0
     tokens_cached: int = 0
+
+
+@dataclass
+class _ActiveRun:
+    """按 vuln_id 登记的进行中 Codex 轮次，供人工注入打断/排队。"""
+
+    vuln_id: int
+    stream_label: str
+    cancel_event: threading.Event | None = None
+    session_id: str | None = None
+    state: _StreamState | None = None
+    pending_message: str | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 def extract_session(
     stderr: str,
@@ -533,7 +556,9 @@ def _pump_jsonl(
                     observer.observe(raw)
                 except Exception:  # noqa: BLE001
                     pass
-                if state.abort_event.is_set() and state.observer_aborted:
+                if state.abort_event.is_set() and (
+                    state.observer_aborted or state.user_aborted
+                ):
                     break
             ev = simplify_codex_event(raw)
             if not ev:
@@ -588,6 +613,7 @@ class CodexRunner:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._active_procs: list[subprocess.Popen[str]] = []
+        self._active_by_vuln: dict[int, _ActiveRun] = {}
 
     def cancel_active(self) -> int:
         """立即杀掉当前活跃的 Codex 进程（用于自动模式停止）。"""
@@ -596,6 +622,45 @@ class CodexRunner:
         for proc in procs:
             _kill_process_tree(proc)
         return len(procs)
+
+    def has_active_vuln(self, vuln_id: int) -> bool:
+        with self._lock:
+            return vuln_id in self._active_by_vuln
+
+    def inject_user_message(self, vuln_id: int, text: str) -> bool:
+        """向进行中的 Codex 注入用户消息：打断当前进程并 resume，或排队到下一轮。
+
+        仅注入用户原文，不附加任何包装上下文。
+        返回 False 表示该 vuln 当前没有活跃 Codex（应走空闲接续路径）。
+        """
+        prompt = (text or "").strip()
+        if not prompt:
+            return False
+        with self._lock:
+            handle = self._active_by_vuln.get(vuln_id)
+        if handle is None:
+            return False
+        if handle.cancel_event is not None and handle.cancel_event.is_set():
+            return False
+        with handle.lock:
+            state = handle.state
+            if (
+                state is not None
+                and not state.proc_exited
+                and not state.abort_event.is_set()
+            ):
+                has_session = bool(handle.session_id or state.found_session)
+                if has_session:
+                    state.user_aborted = True
+                    state.user_message = prompt
+                    state.abort_event.set()
+                else:
+                    # 首轮尚未拿到 session：排队，等本轮结束后再 resume 注入
+                    handle.pending_message = prompt
+                return True
+            # 进程已在收尾 / Observer 已打断：排队，由 run() 下一轮消费
+            handle.pending_message = prompt
+            return True
 
     def run(
         self,
@@ -615,7 +680,13 @@ class CodexRunner:
         cancel_event: threading.Event | None = None,
         observer: ObserverConfig | None = None,
         llm: ResolvedLlm | None = None,
+        chat_only: bool = False,
     ) -> CodexResult:
+        """跑一轮 Codex。
+
+        chat_only=True：底部输入框空闲接续对话，整段 run 仅为用户消息，
+        结束后不自动续跑阶段 Goals（调用方也不应据此改漏洞状态）。
+        """
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
 
@@ -631,10 +702,24 @@ class CodexRunner:
                 level = "ERROR" if ev.get("kind") == "error" else "DEBUG"
                 live_log.append_event(job_id, {**ev, "phase_label": stream_label}, level=level)
 
+        handle: _ActiveRun | None = None
+        if vuln_id is not None:
+            handle = _ActiveRun(
+                vuln_id=vuln_id,
+                stream_label=stream_label,
+                cancel_event=cancel_event,
+                session_id=session_id,
+            )
+            with self._lock:
+                self._active_by_vuln[vuln_id] = handle
+
         overall_deadline = time.time() + max(1, int(timeout))
         current_prompt = prompt
         current_session = session_id
         intervenes = 0
+        user_injects = 0
+        # 阶段进行中注入用户消息后，需在答完后自动续跑原任务，避免阶段提前结束改状态
+        resume_goals_after_user = False
         rate_limit_retries = 0
         max_interrupts = (
             max(0, int(observer.max_interrupts))
@@ -677,253 +762,406 @@ class CodexRunner:
             r.tokens_observer_total = acc_obs_in + acc_obs_out
             return r
 
-        while True:
-            remaining = max(60, int(overall_deadline - time.time()))
-            if time.time() >= overall_deadline:
-                result.timed_out = True
-                result.returncode = 124
-                break
+        try:
+            while True:
+                remaining = max(60, int(overall_deadline - time.time()))
+                if time.time() >= overall_deadline:
+                    result.timed_out = True
+                    result.returncode = 124
+                    break
 
-            result = self._execute(
-                current_prompt,
-                cwd=cwd,
-                timeout=remaining,
-                log_path=log_path
-                if intervenes == 0
-                else (
-                    log_path.with_suffix(f".observer{intervenes}.log")
-                    if log_path
-                    else None
-                ),
-                session_id=current_session,
-                on_event=on_event,
-                on_session=on_session,
-                stream_label=stream_label
-                if intervenes == 0
-                else f"{stream_label}:observer{intervenes}",
-                cancel_event=cancel_event,
-                observer=observer if (observer and observer.enabled) else None,
-                observer_interrupts_remaining=max_interrupts - intervenes,
-                llm=llm,
-            )
-            _accumulate_tokens(result)
-            if result.stdout:
-                merged_stdout.append(result.stdout)
-            if result.stderr:
-                merged_stderr.append(result.stderr)
-
-            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
-                result.cancelled = True
-                result.stdout = "\n".join(merged_stdout)
-                result.stderr = "\n".join(merged_stderr)
-                return _stamp_tokens(result)
-
-            if (
-                result.observer_aborted
-                and result.session_id
-                and observer is not None
-                and observer.enabled
-                and intervenes < max_interrupts
-                and (result.observer_message or "").strip()
-            ):
-                if on_event:
-                    on_event(
-                        {
-                            "kind": "system",
-                            "text": (
-                                "Observer 打断并 resume 注入纠偏"
-                                + (
-                                    f"（{result.observer_reason}）"
-                                    if result.observer_reason
-                                    else ""
-                                )
-                            ),
-                        }
-                    )
-                current_prompt = result.observer_message.strip()
-                current_session = result.session_id
-                intervenes += 1
-                continue
-
-            # 429 限流：不判失败，休眠后继续（有 session 则 resume）
-            if (
-                _is_codex_rate_limited(result)
-                and rate_limit_retries < _RATE_LIMIT_MAX_RETRIES
-            ):
-                rate_limit_retries += 1
-                if on_event:
-                    on_event(
-                        {
-                            "kind": "system",
-                            "text": (
-                                f"检测到 API 429 Too Many Requests，"
-                                f"休眠 {_RATE_LIMIT_SLEEP_SEC}s 后继续"
-                                f"（{rate_limit_retries}/{_RATE_LIMIT_MAX_RETRIES}）"
-                            ),
-                        }
-                    )
-                slept = _interruptible_sleep(
-                    _RATE_LIMIT_SLEEP_SEC, cancel_event
+                suffix_n = intervenes + user_injects
+                result = self._execute(
+                    current_prompt,
+                    cwd=cwd,
+                    timeout=remaining,
+                    log_path=log_path
+                    if suffix_n == 0
+                    else (
+                        log_path.with_suffix(f".inject{suffix_n}.log")
+                        if log_path
+                        else None
+                    ),
+                    session_id=current_session,
+                    on_event=on_event,
+                    on_session=on_session,
+                    stream_label=stream_label
+                    if suffix_n == 0
+                    else f"{stream_label}:inject{suffix_n}",
+                    cancel_event=cancel_event,
+                    observer=observer if (observer and observer.enabled) else None,
+                    observer_interrupts_remaining=max_interrupts - intervenes,
+                    llm=llm,
+                    active=handle,
                 )
-                # 休眠不计入阶段工作预算
-                overall_deadline += max(0.0, slept)
-                if cancel_event is not None and cancel_event.is_set():
+                _accumulate_tokens(result)
+                if result.stdout:
+                    merged_stdout.append(result.stdout)
+                if result.stderr:
+                    merged_stderr.append(result.stderr)
+                if result.session_id and handle is not None:
+                    with handle.lock:
+                        handle.session_id = result.session_id
+
+                if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
                     result.cancelled = True
-                    result.returncode = 130
                     result.stdout = "\n".join(merged_stdout)
                     result.stderr = "\n".join(merged_stderr)
                     return _stamp_tokens(result)
-                if result.session_id:
-                    current_session = result.session_id
-                    current_prompt = _RATE_LIMIT_RESUME_PROMPT
-                else:
-                    current_session = None
-                    current_prompt = prompt
-                continue
 
-            break
-
-        result.stdout = "\n".join(merged_stdout) if merged_stdout else result.stdout
-        result.stderr = "\n".join(merged_stderr) if merged_stderr else result.stderr
-
-        # 用户取消：不再进入 conclude，尽快退出
-        if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
-            result.cancelled = True
-            return _stamp_tokens(result)
-
-        # Observer 打断若未再续跑（无 message / 达上限），不走 conclude
-        if result.observer_aborted and not result.loop_aborted:
-            return _stamp_tokens(result)
-
-        should_conclude = False
-        if conclude_prompt and result.session_id:
-            if needs_conclude is not None:
-                should_conclude = needs_conclude(result)
-            else:
-                should_conclude = (
-                    result.timed_out or result.loop_aborted or result.returncode != 0
-                )
-            # 墙钟超时 / 死循环中止时强制收尾，避免 needs_conclude 跳过
-            if result.timed_out or result.loop_aborted:
-                should_conclude = True
-
-        if should_conclude and conclude_prompt and result.session_id:
-            if on_event:
-                if result.loop_aborted:
-                    on_event(
-                        {
-                            "kind": "system",
-                            "text": (
-                                f"检测到 commentary 死循环（{result.loop_reason}），"
-                                "中止并立刻接续 conclude 收尾"
-                            ),
-                        }
-                    )
-                elif result.timed_out:
-                    on_event(
-                        {
-                            "kind": "system",
-                            "text": (
-                                "首轮因 timeout 结束，立刻接续 conclude 收尾"
-                            ),
-                        }
-                    )
-                else:
-                    on_event(
-                        {
-                            "kind": "system",
-                            "text": (
-                                f"首轮未干净结束（exit={result.returncode}），"
-                                "进入 conclude 收尾"
-                            ),
-                        }
-                    )
-            # conclude 用独立预算（默认 1800s），不与首轮 overall_deadline 抢时间。
-            # 否则首轮耗尽后 min(conclude, 剩余墙钟) 会落到 floor=60s。
-            conclude_budget = max(
-                60, int(conclude_timeout or settings.codex_timeout_conclude)
-            )
-            conclude_deadline = time.time() + conclude_budget
-            conclude_remaining = conclude_budget
-            conclude_rl = 0
-            while True:
-                conclude = self._execute(
-                    conclude_prompt,
-                    cwd=cwd,
-                    timeout=conclude_remaining,
-                    log_path=log_path.with_suffix(".conclude.log") if log_path else None,
-                    session_id=result.session_id,
-                    on_event=on_event,
-                    on_session=on_session,
-                    stream_label=f"{stream_label}:conclude",
-                    cancel_event=cancel_event,
-                    llm=llm,
-                )
-                _accumulate_tokens(conclude)
-                if conclude.cancelled or (
-                    cancel_event is not None and cancel_event.is_set()
-                ):
-                    result.cancelled = True
-                    result.returncode = 130
-                    return _stamp_tokens(result)
+                # 本轮由用户直接打断 → 优先 resume 用户消息（不计入 Observer 上限）
                 if (
-                    _is_codex_rate_limited(conclude)
-                    and conclude_rl < _RATE_LIMIT_MAX_RETRIES
+                    result.user_aborted
+                    and result.session_id
+                    and (result.user_message or "").strip()
                 ):
-                    conclude_rl += 1
+                    # 若同时排了队，合并进本轮（本轮已是用户打断）
+                    user_msg = (result.user_message or "").strip()
+                    if handle is not None:
+                        with handle.lock:
+                            pending = (handle.pending_message or "").strip()
+                            if pending:
+                                user_msg = pending
+                                handle.pending_message = None
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": "用户打断并 resume 注入消息",
+                                "source": "user",
+                            }
+                        )
+                    current_prompt = user_msg
+                    current_session = result.session_id
+                    user_injects += 1
+                    resume_goals_after_user = not chat_only
+                    continue
+                if result.user_aborted and not result.session_id:
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "error",
+                                "text": "用户注入失败：尚无 session，无法 resume",
+                                "source": "user",
+                            }
+                        )
+                    # 阶段内：丢弃注入，不因注入失败把整段标失败/改状态
+                    if not chat_only:
+                        resume_goals_after_user = False
+                        current_prompt = prompt
+                        continue
+                    break
+
+                if (
+                    result.observer_aborted
+                    and result.session_id
+                    and observer is not None
+                    and observer.enabled
+                    and intervenes < max_interrupts
+                    and (result.observer_message or "").strip()
+                ):
                     if on_event:
                         on_event(
                             {
                                 "kind": "system",
                                 "text": (
-                                    f"conclude 遇到 API 429，休眠 "
-                                    f"{_RATE_LIMIT_SLEEP_SEC}s 后继续"
-                                    f"（{conclude_rl}/{_RATE_LIMIT_MAX_RETRIES}）"
+                                    "Observer 打断并 resume 注入纠偏"
+                                    + (
+                                        f"（{result.observer_reason}）"
+                                        if result.observer_reason
+                                        else ""
+                                    )
+                                ),
+                            }
+                        )
+                    current_prompt = result.observer_message.strip()
+                    current_session = result.session_id
+                    intervenes += 1
+                    resume_goals_after_user = False
+                    continue
+
+                # Observer 未续跑时，消费排队中的用户消息
+                pending_msg = None
+                if handle is not None:
+                    with handle.lock:
+                        pending_msg = (handle.pending_message or "").strip() or None
+                if pending_msg and result.session_id:
+                    if handle is not None:
+                        with handle.lock:
+                            if (handle.pending_message or "").strip() == pending_msg:
+                                handle.pending_message = None
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": "用户消息已排队，resume 注入",
+                                "source": "user",
+                            }
+                        )
+                    current_prompt = pending_msg
+                    current_session = result.session_id
+                    user_injects += 1
+                    resume_goals_after_user = not chat_only
+                    continue
+
+                # 用户对话轮结束：阶段内自动续跑原任务，避免提前收尾改漏洞状态
+                if (
+                    resume_goals_after_user
+                    and not chat_only
+                    and result.session_id
+                    and not result.cancelled
+                ):
+                    resume_goals_after_user = False
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": "用户消息已处理，继续原任务",
+                                "source": "user",
+                            }
+                        )
+                    current_prompt = _CONTINUE_AFTER_USER_PROMPT
+                    current_session = result.session_id
+                    continue
+
+                # 429 限流：不判失败，休眠后继续（有 session 则 resume）
+                if (
+                    _is_codex_rate_limited(result)
+                    and rate_limit_retries < _RATE_LIMIT_MAX_RETRIES
+                ):
+                    resume_goals_after_user = False
+                    rate_limit_retries += 1
+                    if on_event:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": (
+                                    f"检测到 API 429 Too Many Requests，"
+                                    f"休眠 {_RATE_LIMIT_SLEEP_SEC}s 后继续"
+                                    f"（{rate_limit_retries}/{_RATE_LIMIT_MAX_RETRIES}）"
                                 ),
                             }
                         )
                     slept = _interruptible_sleep(
                         _RATE_LIMIT_SLEEP_SEC, cancel_event
                     )
-                    # 休眠不计入 conclude 工作预算
-                    conclude_deadline += max(0.0, slept)
+                    # 休眠不计入阶段工作预算
+                    overall_deadline += max(0.0, slept)
                     if cancel_event is not None and cancel_event.is_set():
                         result.cancelled = True
                         result.returncode = 130
+                        result.stdout = "\n".join(merged_stdout)
+                        result.stderr = "\n".join(merged_stderr)
                         return _stamp_tokens(result)
-                    conclude_remaining = max(
-                        60, int(conclude_deadline - time.time())
-                    )
-                    if time.time() >= conclude_deadline:
-                        break
+                    if result.session_id:
+                        current_session = result.session_id
+                        current_prompt = _RATE_LIMIT_RESUME_PROMPT
+                    else:
+                        current_session = None
+                        current_prompt = prompt
                     continue
-                break
-            # 收尾优先采用其产物；session 保持首轮/预置
-            merged = CodexResult(
-                returncode=conclude.returncode if not conclude.timed_out else result.returncode,
-                stdout=result.stdout + "\n" + conclude.stdout,
-                stderr=result.stderr + "\n" + conclude.stderr,
-                session_id=result.session_id,
-                timed_out=result.timed_out and conclude.timed_out,
-                last_message=conclude.last_message or result.last_message,
-                last_message_path=conclude.last_message_path or result.last_message_path,
-                stderr_snapshot=conclude.stderr_snapshot or result.stderr_snapshot,
-                agent_text="\n".join(
-                    x for x in (result.agent_text, conclude.agent_text) if x
-                ),
-                loop_aborted=result.loop_aborted or conclude.loop_aborted,
-                loop_reason=conclude.loop_reason or result.loop_reason,
-                cancelled=conclude.cancelled,
-                observer_aborted=False,
-            )
-            # 若收尾写出了可用正文，用收尾的 exit；否则保留首轮失败码便于上层诊断
-            if conclude.returncode == 0 and (conclude.last_message or conclude.agent_text):
-                if not conclude.loop_aborted:
-                    merged.returncode = 0
-                    merged.timed_out = False
-            return _stamp_tokens(merged)
 
-        return _stamp_tokens(result)
+                break
+
+            result.stdout = "\n".join(merged_stdout) if merged_stdout else result.stdout
+            result.stderr = "\n".join(merged_stderr) if merged_stderr else result.stderr
+
+            # 用户取消：不再进入 conclude，尽快退出
+            if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+                result.cancelled = True
+                return _stamp_tokens(result)
+
+            # Observer / 用户打断若未再续跑（无 message / 无 session），不走 conclude
+            if (result.observer_aborted or result.user_aborted) and not result.loop_aborted:
+                return _stamp_tokens(result)
+
+            should_conclude = False
+            if conclude_prompt and result.session_id:
+                if needs_conclude is not None:
+                    should_conclude = needs_conclude(result)
+                else:
+                    should_conclude = (
+                        result.timed_out or result.loop_aborted or result.returncode != 0
+                    )
+                # 墙钟超时 / 死循环中止时强制收尾，避免 needs_conclude 跳过
+                if result.timed_out or result.loop_aborted:
+                    should_conclude = True
+
+            if should_conclude and conclude_prompt and result.session_id:
+                if on_event:
+                    if result.loop_aborted:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": (
+                                    f"检测到 commentary 死循环（{result.loop_reason}），"
+                                    "中止并立刻接续 conclude 收尾"
+                                ),
+                            }
+                        )
+                    elif result.timed_out:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": (
+                                    "首轮因 timeout 结束，立刻接续 conclude 收尾"
+                                ),
+                            }
+                        )
+                    else:
+                        on_event(
+                            {
+                                "kind": "system",
+                                "text": (
+                                    f"首轮未干净结束（exit={result.returncode}），"
+                                    "进入 conclude 收尾"
+                                ),
+                            }
+                        )
+                # conclude 用独立预算（默认 1800s），不与首轮 overall_deadline 抢时间。
+                # 否则首轮耗尽后 min(conclude, 剩余墙钟) 会落到 floor=60s。
+                conclude_budget = max(
+                    60, int(conclude_timeout or settings.codex_timeout_conclude)
+                )
+                conclude_deadline = time.time() + conclude_budget
+                conclude_remaining = conclude_budget
+                conclude_rl = 0
+                current_conclude_prompt = conclude_prompt
+                conclude_resume_after_user = False
+                while True:
+                    conclude = self._execute(
+                        current_conclude_prompt,
+                        cwd=cwd,
+                        timeout=conclude_remaining,
+                        log_path=log_path.with_suffix(".conclude.log") if log_path else None,
+                        session_id=result.session_id,
+                        on_event=on_event,
+                        on_session=on_session,
+                        stream_label=f"{stream_label}:conclude",
+                        cancel_event=cancel_event,
+                        llm=llm,
+                        active=handle,
+                    )
+                    _accumulate_tokens(conclude)
+                    if conclude.cancelled or (
+                        cancel_event is not None and cancel_event.is_set()
+                    ):
+                        result.cancelled = True
+                        result.returncode = 130
+                        return _stamp_tokens(result)
+                    # conclude 中用户打断 / 排队消息 → 继续 resume
+                    conclude_user = ""
+                    if conclude.user_aborted:
+                        conclude_user = (conclude.user_message or "").strip()
+                    if handle is not None:
+                        with handle.lock:
+                            pending = (handle.pending_message or "").strip()
+                            if pending:
+                                conclude_user = pending
+                                handle.pending_message = None
+                    if conclude_user and (conclude.session_id or result.session_id):
+                        if on_event:
+                            on_event(
+                                {
+                                    "kind": "system",
+                                    "text": "用户打断 conclude 并注入消息",
+                                    "source": "user",
+                                }
+                            )
+                        current_conclude_prompt = conclude_user
+                        conclude_resume_after_user = not chat_only
+                        conclude_remaining = max(
+                            60, int(conclude_deadline - time.time())
+                        )
+                        if time.time() >= conclude_deadline:
+                            break
+                        continue
+                    if (
+                        conclude_resume_after_user
+                        and not chat_only
+                        and (conclude.session_id or result.session_id)
+                    ):
+                        conclude_resume_after_user = False
+                        if on_event:
+                            on_event(
+                                {
+                                    "kind": "system",
+                                    "text": "用户消息已处理，继续 conclude",
+                                    "source": "user",
+                                }
+                            )
+                        current_conclude_prompt = conclude_prompt
+                        conclude_remaining = max(
+                            60, int(conclude_deadline - time.time())
+                        )
+                        if time.time() >= conclude_deadline:
+                            break
+                        continue
+                    if (
+                        _is_codex_rate_limited(conclude)
+                        and conclude_rl < _RATE_LIMIT_MAX_RETRIES
+                    ):
+                        conclude_resume_after_user = False
+                        conclude_rl += 1
+                        if on_event:
+                            on_event(
+                                {
+                                    "kind": "system",
+                                    "text": (
+                                        f"conclude 遇到 API 429，休眠 "
+                                        f"{_RATE_LIMIT_SLEEP_SEC}s 后继续"
+                                        f"（{conclude_rl}/{_RATE_LIMIT_MAX_RETRIES}）"
+                                    ),
+                                }
+                            )
+                        slept = _interruptible_sleep(
+                            _RATE_LIMIT_SLEEP_SEC, cancel_event
+                        )
+                        # 休眠不计入 conclude 工作预算
+                        conclude_deadline += max(0.0, slept)
+                        if cancel_event is not None and cancel_event.is_set():
+                            result.cancelled = True
+                            result.returncode = 130
+                            return _stamp_tokens(result)
+                        conclude_remaining = max(
+                            60, int(conclude_deadline - time.time())
+                        )
+                        if time.time() >= conclude_deadline:
+                            break
+                        continue
+                    break
+                # 收尾优先采用其产物；session 保持首轮/预置
+                merged = CodexResult(
+                    returncode=conclude.returncode if not conclude.timed_out else result.returncode,
+                    stdout=result.stdout + "\n" + conclude.stdout,
+                    stderr=result.stderr + "\n" + conclude.stderr,
+                    session_id=result.session_id,
+                    timed_out=result.timed_out and conclude.timed_out,
+                    last_message=conclude.last_message or result.last_message,
+                    last_message_path=conclude.last_message_path or result.last_message_path,
+                    stderr_snapshot=conclude.stderr_snapshot or result.stderr_snapshot,
+                    agent_text="\n".join(
+                        x for x in (result.agent_text, conclude.agent_text) if x
+                    ),
+                    loop_aborted=result.loop_aborted or conclude.loop_aborted,
+                    loop_reason=conclude.loop_reason or result.loop_reason,
+                    cancelled=conclude.cancelled,
+                    observer_aborted=False,
+                    user_aborted=False,
+                )
+                # 若收尾写出了可用正文，用收尾的 exit；否则保留首轮失败码便于上层诊断
+                if conclude.returncode == 0 and (conclude.last_message or conclude.agent_text):
+                    if not conclude.loop_aborted:
+                        merged.returncode = 0
+                        merged.timed_out = False
+                return _stamp_tokens(merged)
+
+            return _stamp_tokens(result)
+        finally:
+            if vuln_id is not None:
+                with self._lock:
+                    if self._active_by_vuln.get(vuln_id) is handle:
+                        del self._active_by_vuln[vuln_id]
 
     def _execute(
         self,
@@ -940,6 +1178,7 @@ class CodexRunner:
         observer: ObserverConfig | None = None,
         observer_interrupts_remaining: int = 0,
         llm: ResolvedLlm | None = None,
+        active: _ActiveRun | None = None,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
         out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
@@ -960,6 +1199,11 @@ class CodexRunner:
             _read_rollout_total_usage(session_id) if session_id else None
         )
         state = _StreamState()
+        if active is not None:
+            with active.lock:
+                active.state = state
+                if session_id:
+                    active.session_id = session_id
         watchdog: CommentaryLoopWatchdog | None = None
         if settings.codex_loop_watchdog:
             watchdog = CommentaryLoopWatchdog(
@@ -988,6 +1232,9 @@ class CodexRunner:
         def _on_session(sid: str) -> None:
             if sid and not state.found_session:
                 state.found_session.append(sid)
+                if active is not None:
+                    with active.lock:
+                        active.session_id = sid
                 if on_session:
                     try:
                         on_session(sid)
@@ -1023,6 +1270,7 @@ class CodexRunner:
         timed_out = False
         loop_aborted = False
         observer_aborted = False
+        user_aborted = False
         cancelled = False
         deadline = started + timeout
         try:
@@ -1032,7 +1280,9 @@ class CodexRunner:
                     _kill_process_tree(proc)
                     break
                 if state.abort_event.is_set():
-                    if state.observer_aborted:
+                    if state.user_aborted:
+                        user_aborted = True
+                    elif state.observer_aborted:
                         observer_aborted = True
                     else:
                         loop_aborted = True
@@ -1052,6 +1302,10 @@ class CodexRunner:
                     state.abort_event.wait(timeout=min(0.5, remaining))
         finally:
             state.proc_exited = True
+            if active is not None:
+                with active.lock:
+                    if active.state is state:
+                        active.state = None
             with self._lock:
                 if proc in self._active_procs:
                     self._active_procs.remove(proc)
@@ -1064,6 +1318,7 @@ class CodexRunner:
         loop_reason = state.loop_reason
         observer_reason = state.observer_reason
         observer_message = state.observer_message
+        user_message = state.user_message
         if loop_aborted:
             diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
             stderr += (
@@ -1076,6 +1331,20 @@ class CodexRunner:
                 f"\n[autopoc] observer interrupt: {observer_reason}\n"
                 f"[autopoc] stderr_tail: {diag}\n"
             )
+        if user_aborted:
+            diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
+            stderr += (
+                "\n[autopoc] user interrupt\n"
+                f"[autopoc] stderr_tail: {diag}\n"
+            )
+            if on_event:
+                on_event(
+                    {
+                        "kind": "system",
+                        "text": "用户打断当前 Codex 轮次",
+                        "source": "user",
+                    }
+                )
         if cancelled:
             diag = stderr[-_STDERR_DIAG_LIMIT:] if stderr else "(empty stderr)"
             stderr += (
@@ -1115,7 +1384,7 @@ class CodexRunner:
             rc = 124
         elif loop_aborted:
             rc = 125
-        elif observer_aborted:
+        elif observer_aborted or user_aborted:
             rc = 126
         else:
             rc = proc.returncode if proc.returncode is not None else 0
@@ -1163,6 +1432,8 @@ class CodexRunner:
             observer_aborted=observer_aborted,
             observer_reason=observer_reason,
             observer_message=observer_message,
+            user_aborted=user_aborted,
+            user_message=user_message,
             tokens_input=tokens_input,
             tokens_output=tokens_output,
             tokens_cached=tokens_cached,

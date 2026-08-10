@@ -380,6 +380,8 @@ class PocMixin:
                     return True
                 if getattr(r, "observer_aborted", False):
                     return False
+                if getattr(r, "user_aborted", False):
+                    return False
                 meta = load_poc_result_meta(work)
                 if poc_is_completed(work, report, nuclei, exp, meta):
                     # 产物已齐但尚未写候选，且累计墙钟/曾失败已达门槛 → 强制 conclude 补写 Memory

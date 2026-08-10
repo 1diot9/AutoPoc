@@ -756,6 +756,15 @@ export const api = {
     request<JobLogChunk>(`/api/vulns/${id}/log?offset=${offset}`),
   getVulnEvents: (id: number, offset = 0) =>
     request<EventsChunk>(`/api/vulns/${id}/events?offset=${offset}`),
+  /** 向 Codex 注入消息：运行中打断 resume；空闲则接续最近 session 询问/纠偏 */
+  injectVulnMessage: (id: number, text: string) =>
+    request<{ ok: boolean; mode: 'inject' | 'resume'; phase?: string | null; message?: string | null }>(
+      `/api/vulns/${id}/inject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+    ),
   rerunVuln: (id: number, phase: string, resume?: boolean | null, instruction?: string | null) =>
     request<Vulnerability>(`/api/vulns/${id}/rerun`, {
       method: 'POST',

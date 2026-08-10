@@ -574,6 +574,19 @@ class RerunRequest(BaseModel):
     instruction: str | None = None
 
 
+class VulnLogAppendRequest(BaseModel):
+    """人工向 Codex 注入消息（仅用户原文；运行中打断 resume，或结束后轻量接续）。"""
+
+    text: str = Field(min_length=1, max_length=8000)
+
+
+class VulnInjectOut(BaseModel):
+    ok: bool = True
+    mode: Literal["inject", "resume"]
+    phase: str | None = None
+    message: str | None = None
+
+
 class VulnDownloadRequest(BaseModel):
     """批量打包下载指定漏洞的产物。"""
 

@@ -385,7 +385,8 @@ def simplify_codex_event(raw: dict[str, Any]) -> dict[str, Any] | None:
         phase = "start" if t == "item.started" else "done"
         if it == "agent_message":
             text = item.get("text", "") or ""
-            if phase == "start" and not text.strip():
+            # started / completed 都可能带空 text（尤其 resume/chat 轮次），不落盘避免前端空白行
+            if not text.strip():
                 return None
             return {"kind": "agent", "text": text, "seq": seq}
         # reasoning 默认不落盘（体积大且前端默认过滤）
