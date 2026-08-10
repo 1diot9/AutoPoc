@@ -136,6 +136,99 @@ function rowTokensDetail(row: Record<string, unknown>): BenchmarkTokensDetail | 
   return null
 }
 
+type BenchmarkRunGroup = {
+  key: string
+  batch_id: string | null
+  runs: BenchmarkRunSummary[]
+}
+
+/** 同一次队列启动（共享 batch_id）合并为一组；旧记录无 batch_id 则各自独立。 */
+function groupBenchmarkRuns(runs: BenchmarkRunSummary[]): BenchmarkRunGroup[] {
+  const batches = new Map<string, BenchmarkRunSummary[]>()
+  const singles: BenchmarkRunSummary[] = []
+  for (const r of runs) {
+    const bid = (r.batch_id || '').trim()
+    if (bid) {
+      const list = batches.get(bid) || []
+      list.push(r)
+      batches.set(bid, list)
+    } else {
+      singles.push(r)
+    }
+  }
+
+  const groups: BenchmarkRunGroup[] = []
+  for (const [batch_id, items] of batches) {
+    items.sort((a, b) => (a.queue_index ?? 0) - (b.queue_index ?? 0))
+    groups.push({ key: batch_id, batch_id, runs: items })
+  }
+  for (const r of singles) {
+    groups.push({ key: r.run_id, batch_id: null, runs: [r] })
+  }
+  groups.sort((a, b) => {
+    const ta = a.runs[0]?.started_at || a.runs[0]?.run_id || ''
+    const tb = b.runs[0]?.started_at || b.runs[0]?.run_id || ''
+    return tb.localeCompare(ta)
+  })
+  return groups
+}
+
+function groupTitle(group: BenchmarkRunGroup) {
+  const head = group.runs[0]
+  if (!head) return '未知跑分'
+  if (group.runs.length > 1) {
+    const suiteIds = new Set(
+      group.runs.map((r) => r.suite_id || r.suite_name || '').filter(Boolean),
+    )
+    if (suiteIds.size > 1) {
+      return `队列对比 · ${group.runs.length} 项`
+    }
+    const name = head.label || head.suite_name || head.suite_id || head.run_id
+    return `${name} · ${group.runs.length} 组开关对比`
+  }
+  return head.label || head.suite_name || head.suite_id || head.run_id
+}
+
+function groupStatusLine(group: BenchmarkRunGroup) {
+  const statuses = group.runs.map((r) => r.status || 'unknown')
+  if (statuses.some((s) => s === 'running')) return 'running'
+  if (statuses.some((s) => s === 'paused')) return 'paused'
+  if (statuses.every((s) => s === 'completed' || s === 'success')) return 'completed'
+  if (statuses.some((s) => s === 'error' || s === 'failed' || s === 'cancelled')) {
+    return statuses.find((s) => s === 'error' || s === 'failed' || s === 'cancelled') || 'mixed'
+  }
+  return statuses[0] || 'unknown'
+}
+
+function groupMetaLine(group: BenchmarkRunGroup) {
+  const status = groupStatusLine(group)
+  if (group.runs.length === 1) {
+    const r = group.runs[0]
+    return r.totals
+      ? `${status} · ${r.totals.success_count}/${r.totals.vuln_count} · ${r.totals.tokens_total} tok · ${r.totals.duration_total_s}s · ${switchesLabel(r.switches)}`
+      : `${status} · ${formatDateTime(r.started_at)} · ${switchesLabel(r.switches)}`
+  }
+  const done = group.runs.filter((r) => r.totals).length
+  const started = group.runs[0]?.started_at
+  return `${status} · ${done}/${group.runs.length} 项完成 · ${formatDateTime(started)}`
+}
+
+function variantOptionLabel(r: BenchmarkRunSummary, index: number, total: number) {
+  const sw = switchesLabel(r.switches)
+  const idx = (r.queue_index ?? index) + 1
+  const parts = [`#${idx}/${total}`, sw]
+  if (r.totals) {
+    parts.push(
+      `${r.totals.success_count}/${r.totals.vuln_count}`,
+      `${r.totals.duration_total_s}s`,
+      `${r.totals.tokens_total} tok`,
+    )
+  } else if (r.status) {
+    parts.push(r.status)
+  }
+  return parts.join(' · ')
+}
+
 export default function BenchmarkPage() {
   const [tab, setTab] = useState<'suites' | 'queue' | 'runs'>('suites')
   const [vulns, setVulns] = useState<VulnerabilityListItem[]>([])
@@ -143,8 +236,10 @@ export default function BenchmarkPage() {
   const [queue, setQueue] = useState<BenchmarkQueueItem[]>([])
   const [runs, setRuns] = useState<BenchmarkRunSummary[]>([])
   const [selectedRun, setSelectedRun] = useState<BenchmarkRunSummary | null>(null)
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | null>(null)
   const [chartsOpen, setChartsOpen] = useState(false)
   const [chartsFocusCloneId, setChartsFocusCloneId] = useState<number | null>(null)
+  const [startAutoAfter, setStartAutoAfter] = useState(false)
   const [status, setStatus] = useState<BenchmarkStatus | null>(null)
   const [events, setEvents] = useState<LogEvent[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -226,6 +321,13 @@ export default function BenchmarkPage() {
 
     return [...map.values()].sort((a, b) => a.clone_id - b.clone_id)
   }, [status?.active?.vulns, logRunDetail, selectedRun])
+
+  const runGroups = useMemo(() => groupBenchmarkRuns(runs), [runs])
+
+  const selectedGroup = useMemo(() => {
+    if (!selectedGroupKey) return null
+    return runGroups.find((g) => g.key === selectedGroupKey) || null
+  }, [runGroups, selectedGroupKey])
 
   const refresh = useCallback(async () => {
     const [v, s, q, st, r] = await Promise.all([
@@ -497,7 +599,7 @@ export default function BenchmarkPage() {
     setError(null)
     try {
       setEvents([])
-      setStatus(await api.runBenchmarkQueue(0))
+      setStatus(await api.runBenchmarkQueue(0, startAutoAfter))
       setTab('runs')
     } catch (e) {
       setError(String(e))
@@ -511,7 +613,13 @@ export default function BenchmarkPage() {
     setError(null)
     try {
       setEvents([])
-      setStatus(await api.startBenchmark({ suite_id: suiteId, switches }))
+      setStatus(
+        await api.startBenchmark({
+          suite_id: suiteId,
+          switches,
+          start_auto_after: startAutoAfter,
+        }),
+      )
       setTab('runs')
     } catch (e) {
       setError(String(e))
@@ -553,11 +661,30 @@ export default function BenchmarkPage() {
     }
   }
 
-  const openRun = async (runId: string) => {
+  const openRun = async (runId: string, groupKey?: string) => {
     try {
-      setSelectedRun(await api.getBenchmarkRun(runId))
+      const detail = await api.getBenchmarkRun(runId)
+      setSelectedRun(detail)
+      if (groupKey) {
+        setSelectedGroupKey(groupKey)
+      } else if (detail.batch_id) {
+        setSelectedGroupKey(detail.batch_id)
+      } else {
+        setSelectedGroupKey(detail.run_id)
+      }
     } catch (e) {
       setError(String(e))
+    }
+  }
+
+  const openGroup = async (group: BenchmarkRunGroup) => {
+    setSelectedGroupKey(group.key)
+    const prefer =
+      group.runs.find((r) => r.run_id === selectedRun?.run_id) ||
+      group.runs.find((r) => r.status === 'running') ||
+      group.runs[0]
+    if (prefer) {
+      await openRun(prefer.run_id, group.key)
     }
   }
 
@@ -579,7 +706,20 @@ export default function BenchmarkPage() {
             人工选题组成预设；独立开关组合排队依次跑分。每次克隆到隔离工作区，不改原产物与全局设置。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3 justify-end">
+          <label
+            className={cn(
+              'flex items-center gap-2 text-sm',
+              running ? 'text-muted-foreground/70' : 'text-muted-foreground',
+            )}
+          >
+            <Checkbox
+              checked={startAutoAfter}
+              disabled={running || busy}
+              onCheckedChange={(v) => setStartAutoAfter(v === true)}
+            />
+            跑分完开启自动模式
+          </label>
           <span
             className={cn(
               'text-sm px-2 py-1 rounded-md',
@@ -626,6 +766,7 @@ export default function BenchmarkPage() {
             <CardDescription>
               {String(active.label || active.suite_name || active.run_id || '')} · 队列{' '}
               {Number(active.queue_index ?? 0) + 1}/{Number(active.queue_total ?? 1)}
+              {active.start_auto_after ? ' · 结束后开自动模式' : ''}
               {paused
                 ? ' · 已暂停（已杀 Codex，继续后接续 session）'
                 : stopping
@@ -987,14 +1128,24 @@ export default function BenchmarkPage() {
           </Card>
 
           <Card>
-            <CardHeader className="flex-row items-center justify-between space-y-0">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
               <div>
                 <CardTitle className="text-base">跑分队列</CardTitle>
                 <CardDescription>串行执行：一项整套跑完再下一项</CardDescription>
               </div>
-              <Button disabled={busy || running || queue.length === 0} onClick={onRunQueue}>
-                按队列跑分
-              </Button>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Checkbox
+                    checked={startAutoAfter}
+                    disabled={running || busy}
+                    onCheckedChange={(v) => setStartAutoAfter(v === true)}
+                  />
+                  跑完开自动模式
+                </label>
+                <Button disabled={busy || running || queue.length === 0} onClick={onRunQueue}>
+                  按队列跑分
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-2">
               {queue.length === 0 ? (
@@ -1037,30 +1188,31 @@ export default function BenchmarkPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">历史跑分</CardTitle>
+              <CardDescription>
+                同一次队列多开关组合会合并为一条，右侧用下拉切换对比
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 max-h-96 overflow-auto">
-              {runs.length === 0 ? (
+              {runGroups.length === 0 ? (
                 <p className="text-sm text-muted-foreground">暂无记录</p>
               ) : (
-                runs.map((r) => (
+                runGroups.map((g) => (
                   <button
-                    key={r.run_id}
+                    key={g.key}
                     type="button"
                     className={cn(
                       'w-full text-left border border-border rounded-md px-3 py-2 text-sm hover:bg-muted/40',
-                      selectedRun?.run_id === r.run_id && 'border-primary',
+                      selectedGroupKey === g.key && 'border-primary',
                     )}
-                    onClick={() => openRun(r.run_id)}
+                    onClick={() => openGroup(g)}
                   >
-                    <div className="font-medium truncate">
-                      {r.label || r.suite_name || r.run_id}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {r.status} ·{' '}
-                      {r.totals
-                        ? `${r.totals.success_count}/${r.totals.vuln_count} · ${r.totals.tokens_total} tok · ${r.totals.duration_total_s}s`
-                        : formatDateTime(r.started_at)}
-                    </div>
+                    <div className="font-medium truncate">{groupTitle(g)}</div>
+                    <div className="text-xs text-muted-foreground">{groupMetaLine(g)}</div>
+                    {g.runs.length > 1 ? (
+                      <div className="text-xs text-muted-foreground/80 mt-0.5 truncate">
+                        {g.runs.map((r) => switchesLabel(r.switches)).join(' / ')}
+                      </div>
+                    ) : null}
                   </button>
                 ))
               )}
@@ -1069,13 +1221,47 @@ export default function BenchmarkPage() {
 
           <Card>
             <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2 space-y-0">
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 min-w-0 flex-1">
                 <CardTitle className="text-base">明细</CardTitle>
                 <CardDescription>
                   {selectedRun
                     ? `${selectedRun.run_id} · ${selectedRun.status || ''}`
                     : '选择左侧记录'}
                 </CardDescription>
+                {selectedGroup && selectedGroup.runs.length > 1 ? (
+                  <Select
+                    value={selectedRun?.run_id || ''}
+                    onValueChange={(v) => {
+                      if (v == null) return
+                      void openRun(v, selectedGroup.key)
+                    }}
+                  >
+                    <SelectTrigger className="w-full max-w-lg mt-1">
+                      <SelectValue placeholder="选择开关组合">
+                        {selectedRun
+                          ? variantOptionLabel(
+                              selectedRun,
+                              selectedGroup.runs.findIndex(
+                                (r) => r.run_id === selectedRun.run_id,
+                              ),
+                              selectedGroup.runs.length,
+                            )
+                          : '选择开关组合'}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent
+                      alignItemWithTrigger={false}
+                      align="start"
+                      className="w-(--anchor-width)"
+                    >
+                      {selectedGroup.runs.map((r, i) => (
+                        <SelectItem key={r.run_id} value={r.run_id}>
+                          {variantOptionLabel(r, i, selectedGroup.runs.length)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : null}
               </div>
               <Button
                 size="sm"

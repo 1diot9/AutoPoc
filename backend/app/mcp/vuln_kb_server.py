@@ -3,8 +3,8 @@
 用法（在 backend/ 下，或设置 PYTHONPATH）：
 
   # 本机 Cursor / Codex（推荐用仓库 scripts 包装）
-  #   Linux/macOS: ./scripts/vuln-kb-mcp.sh
-  #   Windows:     scripts\\vuln-kb-mcp.cmd  或  .\\scripts\\vuln-kb-mcp.ps1
+  #   Linux/macOS: ./scripts/kb/vuln-kb-mcp.sh
+  #   Windows:     scripts\\kb\\vuln-kb-mcp.cmd  或  .\\scripts\\kb\\vuln-kb-mcp.ps1
   python -m app.mcp.vuln_kb_server
 
   # 团队 HTTP（默认 127.0.0.1:8765，路径 /mcp）

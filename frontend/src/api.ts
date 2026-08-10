@@ -397,6 +397,11 @@ export type BenchmarkRunSummary = {
   suite_name?: string
   label?: string
   switches?: BenchmarkSwitches
+  /** 同一次队列/单次启动共用；用于结果页合并对比 */
+  batch_id?: string | null
+  queue_index?: number
+  queue_total?: number
+  mode?: string
   status?: string
   started_at?: string
   finished_at?: string
@@ -679,15 +684,16 @@ export const api = {
     suite_id: string
     switches: BenchmarkSwitches
     label?: string | null
+    start_auto_after?: boolean
   }) =>
     request<BenchmarkStatus>('/api/benchmark/start', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  runBenchmarkQueue: (from_index = 0) =>
+  runBenchmarkQueue: (from_index = 0, start_auto_after = false) =>
     request<BenchmarkStatus>('/api/benchmark/queue/run', {
       method: 'POST',
-      body: JSON.stringify({ from_index }),
+      body: JSON.stringify({ from_index, start_auto_after }),
     }),
   stopBenchmark: () => request<BenchmarkStatus>('/api/benchmark/stop', { method: 'POST' }),
   pauseBenchmark: () => request<BenchmarkStatus>('/api/benchmark/pause', { method: 'POST' }),

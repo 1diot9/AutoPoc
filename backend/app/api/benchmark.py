@@ -176,6 +176,7 @@ def start_once(body: BenchmarkStartIn, db: Session = Depends(get_db)):
         suite_id=body.suite_id,
         switches=body.switches.model_dump(),
         label=body.label,
+        start_auto_after=bool(body.start_auto_after),
     ):
         raise HTTPException(409, "无法启动跑分")
     return BenchmarkStatusOut(**benchmark_runner.status())
@@ -189,7 +190,10 @@ def run_queue(body: BenchmarkQueueRunIn = BenchmarkQueueRunIn()):
         raise HTTPException(400, "队列为空")
     if body.from_index < 0 or body.from_index >= len(items):
         raise HTTPException(400, "from_index 超出队列范围")
-    if not benchmark_runner.start_queue(from_index=body.from_index):
+    if not benchmark_runner.start_queue(
+        from_index=body.from_index,
+        start_auto_after=bool(body.start_auto_after),
+    ):
         raise HTTPException(409, "无法启动队列跑分")
     return BenchmarkStatusOut(**benchmark_runner.status())
 

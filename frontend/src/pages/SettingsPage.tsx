@@ -1969,7 +1969,7 @@ function KnowledgeBaseCard() {
           首次空库启动时，若仓库根存在{' '}
           <code className="text-xs">autopoc-kb-completed.zip</code>{' '}
           会自动导入一次。社区贡献请用{' '}
-          <code className="text-xs">scripts/merge-kb</code>{' '}
+          <code className="text-xs">scripts/kb/merge-kb</code>{' '}
           合并进该种子 zip 后提 PR。
         </CardDescription>
       </CardHeader>

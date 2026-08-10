@@ -1,11 +1,11 @@
 @echo off
 REM Agent 漏洞库 MCP：stdio（默认）或 HTTP（Windows）
 REM 示例：
-REM   scripts\vuln-kb-mcp.cmd
-REM   scripts\vuln-kb-mcp.cmd --transport http --port 8765
-REM   set AUTOPOC_KB_TOKEN=secret&& scripts\vuln-kb-mcp.cmd --transport http --host 0.0.0.0
+REM   scripts\kb\vuln-kb-mcp.cmd
+REM   scripts\kb\vuln-kb-mcp.cmd --transport http --port 8765
+REM   set AUTOPOC_KB_TOKEN=secret&& scripts\kb\vuln-kb-mcp.cmd --transport http --host 0.0.0.0
 setlocal EnableExtensions
-set "ROOT=%~dp0.."
+set "ROOT=%~dp0..\.."
 pushd "%ROOT%\backend" || exit /b 1
 
 if not exist ".venv\Scripts\python.exe" (

@@ -9,7 +9,9 @@
   export AUTOPOC_KB_DIR=/path/to/kb
   python3 -m autopoc_kb get-vuln --id CVE-2024-21683
 
-run-poc / run-nuclei 默认在本进程内等待完成。输出默认 JSON（stdout）。
+重要：run-poc / run-nuclei 只后台启动任务并立刻返回 job_id，
+不会自动打印最终结果；须再调用 get-poc-result / get-nuclei-result 轮询。
+可选 --wait 在本进程内阻塞到结束。输出默认 JSON（stdout）。
 """
 
 from __future__ import annotations
@@ -211,7 +213,7 @@ def cmd_run_poc(ns: argparse.Namespace) -> int:
             script=ns.script,
             timeout=ns.timeout,
         )
-        if ns.async_start:
+        if not ns.wait:
             _emit(started)
             return 0
         job_id = str(started.get("job_id") or "")
@@ -248,7 +250,7 @@ def cmd_run_nuclei(ns: argparse.Namespace) -> int:
             extra_flags=ns.extra_flags,
             timeout=ns.timeout,
         )
-        if ns.async_start:
+        if not ns.wait:
             _emit(started)
             return 0
         job_id = str(started.get("job_id") or "")
@@ -274,7 +276,10 @@ def cmd_get_nuclei_result(ns: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="autopoc-kb",
-        description="漏洞库 CLI：检索 → Nuclei / PoC（默认 kb: ./kb；仅授权目标）",
+        description=(
+            "漏洞库 CLI：检索 → Nuclei / PoC（默认 kb: ./kb；仅授权目标）。"
+            "run-poc / run-nuclei 只返回 job_id，须手动 get-*-result 取结果。"
+        ),
         epilog=(
             "示例:\n"
             "  autopoc-kb list-components\n"
@@ -282,6 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
             "  autopoc-kb search-vulns -c confluence\n"
             "  autopoc-kb get-vuln --id CVE-2024-21683\n"
             "  autopoc-kb run-poc --id CVE-xxx -- --url http://127.0.0.1:8080\n"
+            "  autopoc-kb get-poc-result --job-id <job_id>   # 须手动轮询\n"
+            "  autopoc-kb run-nuclei --ids CVE-xxx --target http://127.0.0.1:8090\n"
+            "  autopoc-kb get-nuclei-result --job-id <job_id>  # 须手动轮询\n"
             "  autopoc-kb run-poc -h"
         ),
         formatter_class=_HelpFormatter,
@@ -339,22 +347,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--id", required=True, help=id_help)
     sp.set_defaults(func=cmd_get_poc_meta)
 
-    sp = _add("run-poc", help="执行 PoC")
+    sp = _add(
+        "run-poc",
+        help="后台启动 PoC（立刻返回 job_id；须再 get-poc-result 取结果）",
+        description=(
+            "后台启动 PoC，立刻打印含 job_id 的 JSON，不会自动等待结束。"
+            "必须再用 get-poc-result --job-id … 轮询最终结果。"
+            "若要本进程阻塞到结束，加 --wait。"
+        ),
+    )
     sp.add_argument("--id", required=True, help=id_help)
     sp.add_argument("--script", default=None, help="相对 poc/ 的 .py")
     sp.add_argument("--timeout", type=int, default=None, help="超时秒数")
     sp.add_argument("--args-json", default=None, help='JSON 参数，如 {"--url":"http://x"}')
     sp.add_argument(
-        "--async",
-        dest="async_start",
+        "--wait",
         action="store_true",
-        help=argparse.SUPPRESS,
+        help="可选：本进程内轮询到结束再打印结果（默认不自动取结果，须手动 get-poc-result）",
     )
     sp.add_argument(
         "--poll-interval",
         type=float,
         default=DEFAULT_POLL_INTERVAL,
-        help=argparse.SUPPRESS,
+        help="仅 --wait 时生效：轮询间隔秒数（默认 1）",
     )
     sp.add_argument(
         "poc_argv",
@@ -363,11 +378,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.set_defaults(func=cmd_run_poc)
 
-    sp = _add("get-poc-result", help=argparse.SUPPRESS)
-    sp.add_argument("--job-id", required=True, help="job_id")
+    sp = _add(
+        "get-poc-result",
+        help="【必调】轮询 PoC 结果（run-poc 返回 job_id 后）",
+        description=(
+            "按 job_id 查询 PoC 执行结果。run-poc 默认只启动任务，"
+            "不会自动回调；须反复调用本命令直到 status 为 done/failed。"
+        ),
+    )
+    sp.add_argument("--job-id", required=True, help="run-poc 返回的 job_id")
     sp.set_defaults(func=cmd_get_poc_result)
 
-    sp = _add("run-nuclei", help="执行 Nuclei")
+    sp = _add(
+        "run-nuclei",
+        help="后台启动 Nuclei（立刻返回 job_id；须再 get-nuclei-result 取结果）",
+        description=(
+            "后台启动 Nuclei，立刻打印含 job_id 的 JSON，不会自动等待结束。"
+            "必须再用 get-nuclei-result --job-id … 轮询最终结果。"
+            "若要本进程阻塞到结束，加 --wait。"
+        ),
+    )
     sp.add_argument(
         "--ids",
         type=_parse_id_keys,
@@ -378,21 +408,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--extra-flags", default=None, help="附加 nuclei 参数")
     sp.add_argument("--timeout", type=int, default=None, help="超时秒数")
     sp.add_argument(
-        "--async",
-        dest="async_start",
+        "--wait",
         action="store_true",
-        help=argparse.SUPPRESS,
+        help="可选：本进程内轮询到结束再打印结果（默认不自动取结果，须手动 get-nuclei-result）",
     )
     sp.add_argument(
         "--poll-interval",
         type=float,
         default=DEFAULT_POLL_INTERVAL,
-        help=argparse.SUPPRESS,
+        help="仅 --wait 时生效：轮询间隔秒数（默认 1）",
     )
     sp.set_defaults(func=cmd_run_nuclei)
 
-    sp = _add("get-nuclei-result", help=argparse.SUPPRESS)
-    sp.add_argument("--job-id", required=True, help="job_id")
+    sp = _add(
+        "get-nuclei-result",
+        help="【必调】轮询 Nuclei 结果（run-nuclei 返回 job_id 后）",
+        description=(
+            "按 job_id 查询 Nuclei 扫描结果。run-nuclei 默认只启动任务，"
+            "不会自动回调；须反复调用本命令直到 status 为 done/failed。"
+        ),
+    )
+    sp.add_argument("--job-id", required=True, help="run-nuclei 返回的 job_id")
     sp.set_defaults(func=cmd_get_nuclei_result)
 
     return p

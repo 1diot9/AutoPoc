@@ -15,8 +15,8 @@
 4. 新格式日志（in=/out=）直接按时间窗求和。
 
 用法:
-  python scripts/backfill_observer_tokens.py           # dry-run
-  python scripts/backfill_observer_tokens.py --apply   # 写入 DB
+  python scripts/metrics/backfill_observer_tokens.py           # dry-run
+  python scripts/metrics/backfill_observer_tokens.py --apply   # 写入 DB
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 

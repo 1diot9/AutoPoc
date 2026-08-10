@@ -33,9 +33,9 @@ AutoPoc/
 │   ├── enten-format.md      # Enten exp（.go + .yml）
 │   └── examples/enten/
 ├── tools/                   # Codex 复现用宿主侧辅助工具（可提交）
-│   ├── autopoc-kb/          # 可移植 kb CLI（标准库，仅扫 kb/，对齐 MCP）
 │   ├── java/                # JNDI/LDAP 等 Java 复现工具（如 JNDIInject jar）
 │   └── discover/            # discover 补漏：GHSA 爬虫脚本（供 NL 第二轮 Codex 调用）
+├── autopoc-kb-cli/          # 可移植 kb CLI（标准库，仅扫 kb/，对齐 MCP）
 ├── kb/                      # 可提交知识库种子（completed 产物；gitignore 不忽略）
 │   └── {slug}/              # meta.json + report/poc/nuclei/exp（闭源含 docs/）
 ├── data/                    # 运行时数据（勿提交敏感产物）
@@ -43,7 +43,7 @@ AutoPoc/
 │   ├── jobs/{job_id}/...
 │   ├── auto/                # 全局自动模式摘要与事件
 │   └── benchmark/           # 跑分：suites / queue / runs（隔离工作区与 Memory）
-├── scripts/                 # start/stop/dev / vuln-kb-mcp / autopoc-kb（转调 tools/）
+├── scripts/                 # 按用途分类：run / kb / metrics / test（见 scripts/README.md）
 └── labs/                    # 本地靶场实验（gitignore）
 ```
 
@@ -80,16 +80,16 @@ AutoPoc/
 
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 
-**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/eval_baseline.py`；汇总 `python scripts/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
+**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/metrics/eval_baseline.py`；汇总 `python scripts/metrics/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
 
 ### Benchmark 跑分
 
-- **入口**：前端 `/benchmark`（`BenchmarkPage.tsx`）；API `/api/benchmark/*`。与全局自动模式**互斥**。
+- **入口**：前端 `/benchmark`（`BenchmarkPage.tsx`）；API `/api/benchmark/*`。与全局自动模式**互斥**。启动时可勾选「跑分完开启自动模式」：队列/单次正常跑完后自动 `start_auto_pipeline`（默认严重度 critical/high/medium；用户点停止则不启动）。
 - **预设**：人工从漏洞库选题保存为 suite（自定义名称与漏洞集合；同组件按选题顺序串行，不同组件可并行）。
 - **队列**：每项 = 预设 + 独立开关（`docker_memory` / `poc_memory` / `reviewer` / `observer`）；**不 PATCH** 全局 `AppSettings`，经 `benchmark_context` ContextVar 覆盖生效。队列项**串行**跑完再下一项。
 - **隔离**：每次跑分创建 `ComponentJob(mode=benchmark)` 并克隆漏洞元数据到空工作目录；原漏洞目录/状态/产物只读。容器名前缀 `autopoc-bm{run8}-`；产物与 Memory 落在 `data/benchmark/runs/{run_id}/`（`workspace/vulns/{clone_id}/`、`memory/`），经 `data/jobs/{job_id}.benchmark_run` 指针解析，不写正常 `data/jobs/{id}/` 实体目录。克隆漏洞从漏洞列表 / 自动模式 / kb 导出 / 任务列表中排除。
-- **跑分前清镜像**：套件开跑前删除预设源漏洞对应镜像（`DockerEnv.image` / `env.json` 记录，以及 tag 含 CVE slug 的本地镜像），并清掉同 slug 的 `autopoc*` 残留容器，强制冷启动；mysql/postgres/redis 等无 slug 的官方底座跳过。
-- **记录**：`data/benchmark/runs/{run_id}/`（manifest / summary / results / live.events / workspace / memory）；指标事件 `benchmark_vuln_done` / `benchmark_end`（耗时、token、失败原因：`docker_failed` / `poc_failed` / `review_reject` / `review_forced_pass` / `commentary_loop` / `max_retries` / `cancelled`）。同组件串行以便私有 Memory 累积；不同组件可并行。每条漏洞结果含 `tokens_detail`（角色 worker/reviewer/observer 与阶段 docker/poc/review/observer 的 input/output/cached）；`totals` 汇总 `tokens_detail` + `failure_counts` + `failures_by_vuln`。
+- **跑分前清镜像**：**每个队列项**开跑前删除该预设源漏洞对应镜像（`DockerEnv.image` / 源与历史 benchmark `env.json` 记录，以及 tag 含 CVE slug 的本地镜像），并清掉同 slug 的 `autopoc*` 残留容器，强制各项平等冷启动（非整队列只清一次）；mysql/postgres/redis 等无 slug 的官方底座跳过。
+- **记录**：`data/benchmark/runs/{run_id}/`（manifest / summary / results / live.events / workspace / memory）；同一次队列启动共享 `batch_id`（含 `queue_index` / `queue_total`），结果页按批次合并，下拉切换不同开关组合对比；指标事件 `benchmark_vuln_done` / `benchmark_end`（耗时、token、失败原因：`docker_failed` / `poc_failed` / `review_reject` / `review_forced_pass` / `commentary_loop` / `max_retries` / `cancelled`）。同组件串行以便私有 Memory 累积；不同组件可并行。每条漏洞结果含 `tokens_detail`（角色 worker/reviewer/observer 与阶段 docker/poc/review/observer 的 input/output/cached）；`totals` 汇总 `tokens_detail` + `failure_counts` + `failures_by_vuln`。
 - **暂停 / 停止**：暂停会**立即取消**当前 Codex，落盘暂停快照（各漏洞已累计耗时 / token / session，写入 `summary.pauses` 与指标事件 `benchmark_pause`）；继续后中断阶段**接续同一 Codex session**（`benchmark_resume`）。停止同样取消 Codex 并结束本轮。`./stop.sh` 杀进程等同硬中断，未写完的 summary 可能停留在 `running`。
 
 ### 语言生态与动态调试
@@ -105,8 +105,8 @@ AutoPoc/
 - PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；交付物仍是通用 Python PoC。
 - **Java 宿主工具**（`tools/java/`）：JNDI / LDAP 回连等复现优先用仓库内工具（如 `JNDIInject-*.jar`），勿临时下载同类工具；提示词见 `poc.md` / `poc_resume_*.md`，流水线会注入该目录绝对路径。
 - **Discover GHSA 脚本**（`tools/discover/ghsa_crawl.py`）：NL Pass2 由 Codex 调用；近 3 年 GitHub Advisories（maven/npm/pip），相对 `vulnerabilities.json` / `known_vulnerabilities.json` 去重，输出 `ghsa_new.json`。
-- **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；不知组件标签时先 `list_components`（可 `q` 模糊）→ `search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；运行中仅 status=running，全部完成后才返回 results；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
-- **漏洞库 CLI**（`autopoc-kb`）：与 MCP 同能力；**独立包** [`tools/autopoc-kb/`](tools/autopoc-kb/) 仅扫可移植 `kb/`（`--kb-dir` 默认 `./kb`，或 `AUTOPOC_KB_DIR`；零 backend / `app.db` 依赖）。子命令 `list-components` / `search-vulns` / `get-vuln` / `get-artifact` / `get-poc-meta` / `run-poc` / `run-nuclei`。入口：`./tools/autopoc-kb/autopoc-kb.sh`、`./scripts/autopoc-kb.sh`（转调）。仅对已授权目标使用。
+- **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；不知组件标签时先 `list_components`（可 `q` 模糊）→ `search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；运行中仅 status=running，全部完成后才返回 results；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/kb/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\kb\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
+- **漏洞库 CLI**（`autopoc-kb`）：与 MCP 同能力；**独立包** [`autopoc-kb-cli/`](autopoc-kb-cli/) 仅扫可移植 `kb/`（`--kb-dir` 默认 `./kb`，或 `AUTOPOC_KB_DIR`；零 backend / `app.db` 依赖）。子命令 `list-components` / `search-vulns` / `get-vuln` / `get-artifact` / `get-poc-meta` / `run-poc` / `get-poc-result` / `run-nuclei` / `get-nuclei-result`。**`run-poc` / `run-nuclei` 只返回 `job_id`，须手动 `get-*-result` 轮询**（可选 `--wait`）。入口：`./autopoc-kb-cli/autopoc-kb.sh`。仅对已授权目标使用。
 
 ### 漏洞目录布局
 
@@ -256,7 +256,7 @@ frontend/src/
 
 ## 知识库贡献（`kb/`）
 
-- **贡献流程**：本机导出 zip → `./scripts/merge-kb.sh <export.zip>` 合并进仓库根 `autopoc-kb-completed.zip`（stdout 打印新增漏洞清单；按 `identifier` 补缺，默认不覆盖）→ 审阅脱敏后 PR 该种子 zip。细则见 `kb/README.md`。
+- **贡献流程**：本机导出 zip → `./scripts/kb/merge-kb.sh <export.zip>` 合并进仓库根 `autopoc-kb-completed.zip`（stdout 打印新增漏洞清单；按 `identifier` 补缺，默认不覆盖）→ 审阅脱敏后 PR 该种子 zip。细则见 `kb/README.md`。
 - 条目布局：`kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei；可选 exp；闭源另含 `docs/`）。
 - 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。
 - 本机入库：`POST /api/kb/import`（zip）、`POST /api/kb/sync-repo`（扫描仓库 `kb/`）；启动时补缺同步。按 `identifier` 去重，默认不覆盖已有 completed。

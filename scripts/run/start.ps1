@@ -1,11 +1,11 @@
 # AutoPoc 一键启动（Windows）
 # 示例：
-#   .\scripts\start.ps1
-#   .\scripts\start.ps1 --host 0.0.0.0
-#   .\scripts\start.ps1 --reload
-#   scripts\start.cmd --host 0.0.0.0
+#   .\scripts\run\start.ps1
+#   .\scripts\run\start.ps1 --host 0.0.0.0
+#   .\scripts\run\start.ps1 --reload
+#   scripts\run\start.cmd --host 0.0.0.0
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $RunDir = Join-Path $Root '.run'
 $BackendPidFile = Join-Path $RunDir 'backend.pid'
 $FrontendPidFile = Join-Path $RunDir 'frontend.pid'
@@ -72,17 +72,17 @@ function Test-PortInUse([int]$Port) {
 New-Item -ItemType Directory -Force -Path $RunDir | Out-Null
 
 if (Test-PidRunning $BackendPidFile) {
-    Write-Host "后端已在运行 (PID $(Get-Content $BackendPidFile))，请先执行 scripts\stop.cmd"
+    Write-Host "后端已在运行 (PID $(Get-Content $BackendPidFile))，请先执行 scripts\run\stop.cmd"
     exit 1
 }
 if (Test-PidRunning $FrontendPidFile) {
-    Write-Host "前端已在运行 (PID $(Get-Content $FrontendPidFile))，请先执行 scripts\stop.cmd"
+    Write-Host "前端已在运行 (PID $(Get-Content $FrontendPidFile))，请先执行 scripts\run\stop.cmd"
     exit 1
 }
 
 foreach ($port in 8000, 5173) {
     if (Test-PortInUse $port) {
-        Write-Host "端口 $port 已被占用，请先释放或执行 scripts\stop.cmd"
+        Write-Host "端口 $port 已被占用，请先释放或执行 scripts\run\stop.cmd"
         exit 1
     }
 }
@@ -167,5 +167,5 @@ if ($HostAddr -eq '0.0.0.0') {
     Write-Host "  提示: 已对所有网卡开放，可用本机局域网 IP 从其他设备访问"
 }
 Write-Host "  日志: $RunDir\*.log"
-Write-Host "  停止: scripts\stop.cmd"
+Write-Host "  停止: scripts\run\stop.cmd"
 Write-Host ""

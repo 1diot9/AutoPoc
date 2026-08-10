@@ -53,6 +53,7 @@ class BenchmarkRunner:
         # 暂停或停止时置位，用于打断当前 Codex；继续时清除（停止保持置位）
         self._abort = threading.Event()
         self._active: dict[str, Any] | None = None
+        self._start_auto_after = False
 
     def is_running(self) -> bool:
         with self._lock:
@@ -365,20 +366,39 @@ class BenchmarkRunner:
                     str(run_id), "收到停止请求", level="WARNING"
                 )
 
-    def start_queue(self, *, from_index: int = 0) -> bool:
+    def start_queue(
+        self, *, from_index: int = 0, start_auto_after: bool = False
+    ) -> bool:
         items = store.load_queue()
         if from_index < 0 or from_index >= len(items):
             return False
-        return self._start(mode="queue", queue_items=items[from_index:], queue_offset=from_index)
+        return self._start(
+            mode="queue",
+            queue_items=items[from_index:],
+            queue_offset=from_index,
+            start_auto_after=start_auto_after,
+        )
 
-    def start_once(self, *, suite_id: str, switches: dict[str, bool], label: str | None = None) -> bool:
+    def start_once(
+        self,
+        *,
+        suite_id: str,
+        switches: dict[str, bool],
+        label: str | None = None,
+        start_auto_after: bool = False,
+    ) -> bool:
         item = {
             "id": store.new_id("q-"),
             "suite_id": suite_id,
             "label": label,
             "switches": store.normalize_switches(switches),
         }
-        return self._start(mode="once", queue_items=[item], queue_offset=0)
+        return self._start(
+            mode="once",
+            queue_items=[item],
+            queue_offset=0,
+            start_auto_after=start_auto_after,
+        )
 
     def _start(
         self,
@@ -386,6 +406,7 @@ class BenchmarkRunner:
         mode: str,
         queue_items: list[dict[str, Any]],
         queue_offset: int,
+        start_auto_after: bool = False,
     ) -> bool:
         if pipeline_manager.is_auto_running():
             return False
@@ -397,6 +418,7 @@ class BenchmarkRunner:
             self._stop.clear()
             self._pause.clear()
             self._abort.clear()
+            self._start_auto_after = bool(start_auto_after)
             t = threading.Thread(
                 target=self._run_queue,
                 args=(mode, queue_items, queue_offset),
@@ -407,12 +429,49 @@ class BenchmarkRunner:
             t.start()
         return True
 
+    def _kick_auto_after_benchmark(self) -> None:
+        """跑分线程退出后启动自动模式（默认严重度 critical/high/medium）。"""
+        from ...schemas import DEFAULT_AUTO_SEVERITIES
+
+        try:
+            live_log.append_auto(
+                "Benchmark 跑分结束，自动启动全局自动模式",
+                source="system",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ok = pipeline_manager.start_auto_pipeline(
+                severities=list(DEFAULT_AUTO_SEVERITIES),
+                produce_enten=False,
+                custom_names=[],
+            )
+            if not ok:
+                live_log.append_auto(
+                    "Benchmark 结束后未能启动自动模式（可能已在运行）",
+                    source="system",
+                    level="WARNING",
+                )
+        except Exception as exc:  # noqa: BLE001
+            try:
+                live_log.append_auto(
+                    f"Benchmark 结束后启动自动模式失败：{exc}",
+                    source="system",
+                    level="ERROR",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
     def _run_queue(
         self,
         mode: str,
         queue_items: list[dict[str, Any]],
         queue_offset: int,
     ) -> None:
+        want_auto = False
+        # 同一次启动（队列或多开关对比）共用 batch_id，结果页合并展示
+        batch_id = store.new_id("batch-")
+        queue_total = queue_offset + len(queue_items)
         try:
             for i, item in enumerate(queue_items):
                 if not self._wait_if_paused():
@@ -423,11 +482,13 @@ class BenchmarkRunner:
                 switches = store.normalize_switches(item.get("switches"))
                 label = item.get("label") or suite.get("name") or item.get("suite_id")
                 run_id = store.new_id("run-")
+                queue_index = queue_offset + i
                 active = {
                     "mode": mode,
                     "run_id": run_id,
-                    "queue_index": queue_offset + i,
-                    "queue_total": queue_offset + len(queue_items),
+                    "batch_id": batch_id,
+                    "queue_index": queue_index,
+                    "queue_total": queue_total,
                     "queue_item_id": item.get("id"),
                     "suite_id": suite.get("id"),
                     "suite_type": suite.get("type"),
@@ -437,12 +498,41 @@ class BenchmarkRunner:
                     "status": "running",
                     "stopping": False,
                     "paused": self._pause.is_set(),
+                    "start_auto_after": bool(self._start_auto_after),
                     "started_at": store._utc_iso(),
                 }
                 self._active = active
                 store.save_active(active)
+                q_idx = queue_index + 1
                 try:
-                    self._run_suite(run_id, suite, switches, label=str(label or ""))
+                    # 每个队列项开跑前单独清镜像，保证各项平等冷启动（非整队列只清一次）
+                    vuln_ids = [int(x) for x in (suite.get("vuln_ids") or [])]
+                    with SessionLocal() as db:
+                        purge_info = self._purge_preset_lab_images(db, vuln_ids)
+                    live_log.append_benchmark(
+                        run_id,
+                        f"队列项 {q_idx}/{queue_total}「{label}」开跑前镜像清理"
+                        f"（保证平等冷启动）："
+                        f"deleted={purge_info.get('images_deleted_count', 0)} "
+                        f"skipped_base={len(purge_info.get('images_skipped') or [])} "
+                        f"containers={sum(1 for c in (purge_info.get('containers_removed') or []) if c.get('status') == 'removed')}"
+                        + (
+                            f" error={purge_info.get('error')}"
+                            if purge_info.get("error")
+                            else ""
+                        ),
+                        level="WARNING" if purge_info.get("error") else "INFO",
+                    )
+                    self._run_suite(
+                        run_id,
+                        suite,
+                        switches,
+                        label=str(label or ""),
+                        batch_id=batch_id,
+                        queue_index=queue_index,
+                        queue_total=queue_total,
+                        mode=mode,
+                    )
                 except Exception as exc:  # noqa: BLE001
                     live_log.append_benchmark(
                         run_id, f"跑分异常：{exc}", level="ERROR"
@@ -454,12 +544,24 @@ class BenchmarkRunner:
                         summary["status"] = "error"
                         summary["error"] = str(exc)
                         summary["finished_at"] = store._utc_iso()
+                        summary.setdefault("batch_id", batch_id)
+                        summary.setdefault("queue_index", queue_index)
+                        summary.setdefault("queue_total", queue_total)
+                        summary.setdefault("mode", mode)
                         store.write_run_summary(run_id, summary)
                 if self._stop.is_set():
                     break
         finally:
+            want_auto = bool(self._start_auto_after) and not self._stop.is_set()
+            self._start_auto_after = False
             store.save_active(None)
             self._active = None
+            with self._lock:
+                # 让 is_running() 立刻为 False，便于互斥启动自动模式
+                if self._thread is threading.current_thread():
+                    self._thread = None
+            if want_auto:
+                self._kick_auto_after_benchmark()
 
     def _run_suite(
         self,
@@ -468,6 +570,10 @@ class BenchmarkRunner:
         switches: dict[str, bool],
         *,
         label: str,
+        batch_id: str | None = None,
+        queue_index: int = 0,
+        queue_total: int = 1,
+        mode: str = "once",
     ) -> None:
         suite_type = str(suite.get("type") or "custom")
         vuln_ids = [int(x) for x in (suite.get("vuln_ids") or [])]
@@ -496,21 +602,7 @@ class BenchmarkRunner:
             if not ok:
                 raise RuntimeError("套件校验失败：" + "；".join(msgs))
 
-            # 跑分前清掉预设漏洞对应镜像/残留容器，强制冷启动
-            purge_info = self._purge_preset_lab_images(db, vuln_ids)
-            live_log.append_benchmark(
-                run_id,
-                "跑分前镜像清理："
-                f"deleted={purge_info.get('images_deleted_count', 0)} "
-                f"skipped_base={len(purge_info.get('images_skipped') or [])} "
-                f"containers={sum(1 for c in (purge_info.get('containers_removed') or []) if c.get('status') == 'removed')}"
-                + (
-                    f" error={purge_info.get('error')}"
-                    if purge_info.get("error")
-                    else ""
-                ),
-                level="WARNING" if purge_info.get("error") else "INFO",
-            )
+            # 镜像清理已在 _run_queue 每个队列项开跑前执行（保证平等冷启动）
 
             job = ComponentJob(
                 component=f"benchmark:{run_id}",
@@ -571,6 +663,10 @@ class BenchmarkRunner:
             "suite_name": suite.get("name"),
             "label": label,
             "switches": switches,
+            "batch_id": batch_id,
+            "queue_index": queue_index,
+            "queue_total": queue_total,
+            "mode": mode,
             "job_id": job_id,
             "workspace": str(workspace_root),
             "naming_prefix": overlay.naming_prefix,
@@ -585,6 +681,10 @@ class BenchmarkRunner:
             "suite_name": suite.get("name"),
             "label": label,
             "switches": switches,
+            "batch_id": batch_id,
+            "queue_index": queue_index,
+            "queue_total": queue_total,
+            "mode": mode,
             "job_id": job_id,
             "status": "running",
             "started_at": manifest["started_at"],
@@ -706,7 +806,11 @@ class BenchmarkRunner:
     def _purge_preset_lab_images(
         self, db: Any, source_vuln_ids: list[int]
     ) -> dict[str, Any]:
-        """根据预设源漏洞收集 image / slug，调用 docker 清理。"""
+        """根据预设源漏洞收集 image / slug，调用 docker 清理。
+
+        同时扫历史 benchmark workspace 的 env.json（同 identifier），避免上一队列项
+        构建的镜像只写在克隆目录、导致后续队列项误热启动。
+        """
         slugs: set[str] = set()
         image_refs: set[str] = set()
         identifiers: list[str] = []
@@ -734,17 +838,13 @@ class BenchmarkRunner:
             if env and env.image:
                 image_refs.add(str(env.image).strip())
 
-            env_path = paths.docker_dir(src.job_id, src.id) / "env.json"
-            meta = load_json_file(env_path) or {}
-            if isinstance(meta, dict):
-                img = meta.get("image")
-                if img:
-                    image_refs.add(str(img).strip())
-                # compose 里偶发的自定义构建 tag
-                for key in ("image", "app_image", "build_tag"):
-                    val = meta.get(key)
-                    if isinstance(val, str) and val.strip():
-                        image_refs.add(val.strip())
+            self._collect_env_image_refs(
+                paths.docker_dir(src.job_id, src.id) / "env.json", image_refs
+            )
+
+        ident_set = {i.strip().lower() for i in identifiers if i and i.strip()}
+        if ident_set:
+            self._collect_prior_benchmark_image_refs(ident_set, image_refs)
 
         try:
             return docker_service.purge_lab_images_for_benchmark(
@@ -762,6 +862,40 @@ class BenchmarkRunner:
                 "images_skipped": [],
                 "images_deleted_count": 0,
             }
+
+    @staticmethod
+    def _collect_env_image_refs(env_path: Any, image_refs: set[str]) -> None:
+        meta = load_json_file(env_path) or {}
+        if not isinstance(meta, dict):
+            return
+        for key in ("image", "app_image", "build_tag"):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                image_refs.add(val.strip())
+
+    def _collect_prior_benchmark_image_refs(
+        self, ident_set: set[str], image_refs: set[str]
+    ) -> None:
+        """从历史跑分 workspace 收集同 identifier 的镜像引用。"""
+        runs_root = paths.benchmark_runs_dir()
+        if not runs_root.is_dir():
+            return
+        for run_dir in runs_root.iterdir():
+            if not run_dir.is_dir():
+                continue
+            vulns_root = run_dir / "workspace" / "vulns"
+            if not vulns_root.is_dir():
+                continue
+            for vuln_dir in vulns_root.iterdir():
+                if not vuln_dir.is_dir():
+                    continue
+                meta = load_json_file(vuln_dir / "vuln.json") or {}
+                ident = ""
+                if isinstance(meta, dict):
+                    ident = str(meta.get("identifier") or "").strip().lower()
+                if not ident or ident not in ident_set:
+                    continue
+                self._collect_env_image_refs(vuln_dir / "docker" / "env.json", image_refs)
 
     def _run_phase_pausable(
         self,

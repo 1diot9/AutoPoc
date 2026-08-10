@@ -1,9 +1,9 @@
 # AutoPoc 停止前后端（Windows）
 # 示例：
-#   .\scripts\stop.ps1
-#   scripts\stop.cmd
+#   .\scripts\run\stop.ps1
+#   scripts\run\stop.cmd
 $ErrorActionPreference = 'Continue'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $RunDir = Join-Path $Root '.run'
 $BackendPidFile = Join-Path $RunDir 'backend.pid'
 $FrontendPidFile = Join-Path $RunDir 'frontend.pid'

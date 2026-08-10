@@ -4,7 +4,7 @@
 
 **不做指纹识别**；不负责编写 Nuclei 模板。全文经 MCP 拉取（可分页），**不暴露本机绝对路径**。`run_nuclei` / `run_poc` 仅对**已授权目标**使用。
 
-同能力的终端入口见 [`tools/autopoc-kb/`](../tools/autopoc-kb/)（kb-only）或 `./scripts/autopoc-kb.sh --kb-dir …`（子命令为 kebab-case，如 `search-vulns`；`run-poc` / `run-nuclei` 默认等待完成）。
+同能力的终端入口见 [`autopoc-kb-cli/`](../autopoc-kb-cli/)（kb-only；子命令为 kebab-case，如 `search-vulns`）。**`run-poc` / `run-nuclei` 立刻返回 `job_id`，须再 `get-poc-result` / `get-nuclei-result` 手动轮询**（与 MCP 相同；可选 `--wait` 本进程阻塞）。
 
 ---
 
@@ -14,24 +14,24 @@
 
 ```bash
 # Linux / macOS
-./scripts/vuln-kb-mcp.sh
+./scripts/kb/vuln-kb-mcp.sh
 
 # Windows
-scripts\vuln-kb-mcp.cmd
+scripts\kb\vuln-kb-mcp.cmd
 ```
 
 Codex `~/.codex/config.toml`：
 
 ```toml
 [mcp_servers.autopoc-vuln-kb]
-command = "/absolute/path/to/AutoPoc/scripts/vuln-kb-mcp.sh"
+command = "/absolute/path/to/AutoPoc/scripts/kb/vuln-kb-mcp.sh"
 args = []
 ```
 
 ### 团队 HTTP
 
 ```bash
-AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
+AUTOPOC_KB_TOKEN=your-secret ./scripts/kb/vuln-kb-mcp.sh \
   --transport http --host 0.0.0.0 --port 8765
 ```
 

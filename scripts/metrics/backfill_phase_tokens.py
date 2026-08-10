@@ -5,9 +5,9 @@
 缓存命中（cached）旧事件没有该字段，无法回填。
 
 用法:
-  python scripts/backfill_phase_tokens.py              # dry-run
-  python scripts/backfill_phase_tokens.py --apply      # 写入 DB
-  python scripts/backfill_phase_tokens.py --apply --status completed
+  python scripts/metrics/backfill_phase_tokens.py              # dry-run
+  python scripts/metrics/backfill_phase_tokens.py --apply      # 写入 DB
+  python scripts/metrics/backfill_phase_tokens.py --apply --status completed
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 

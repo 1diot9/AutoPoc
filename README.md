@@ -28,16 +28,16 @@
 
 ```bash
 # macOS / Linux
-./scripts/start.sh                 # 启动前后端（仅本机 127.0.0.1）
-./scripts/start.sh --host 0.0.0.0  # 对所有网卡开放（局域网可访问）
-./scripts/stop.sh                  # 停止前后端
+./scripts/run/start.sh                 # 启动前后端（仅本机 127.0.0.1）
+./scripts/run/start.sh --host 0.0.0.0  # 对所有网卡开放（局域网可访问）
+./scripts/run/stop.sh                  # 停止前后端
 ```
 
 ```bat
 REM Windows（推荐 cmd，避免 PowerShell 执行策略问题）
-scripts\start.cmd
-scripts\start.cmd --host 0.0.0.0
-scripts\stop.cmd
+scripts\run\start.cmd
+scripts\run\start.cmd --host 0.0.0.0
+scripts\run\stop.cmd
 ```
 
 日志目录：`.run/backend.log`、`.run/frontend.log`
@@ -46,14 +46,14 @@ scripts\stop.cmd
 
 ```bash
 # macOS / Linux
-./scripts/dev-backend.sh                 # 可选 --host 0.0.0.0
-./scripts/dev-frontend.sh                # 可选 --host 0.0.0.0
+./scripts/run/dev-backend.sh                 # 可选 --host 0.0.0.0
+./scripts/run/dev-frontend.sh                # 可选 --host 0.0.0.0
 ```
 
 ```bat
 REM Windows
-scripts\dev-backend.cmd
-scripts\dev-frontend.cmd --host 0.0.0.0
+scripts\run\dev-backend.cmd
+scripts\run\dev-frontend.cmd --host 0.0.0.0
 ```
 
 - API: http://127.0.0.1:8000 （健康检查 `/api/health`）
@@ -136,7 +136,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 | **PoC 代理池** | 网页一键 / 批量跑 PoC 时轮换 HTTP(S) 代理；支持批量粘贴 |
 | **漏洞库 MCP** | 启动/停止 HTTP 版 `autopoc-vuln-kb`（见下文） |
 | **日志清理** | 按保留天数清理过期 live 日志等；可后台定时 |
-| **知识库** | 导入社区/本机导出的 `kb/` zip；同步仓库根目录 `kb/`；贡献用 `scripts/merge-kb` 合并进种子 zip 后提 PR |
+| **知识库** | 导入社区/本机导出的 `kb/` zip；同步仓库根目录 `kb/`；贡献用 `scripts/kb/merge-kb` 合并进种子 zip 后提 PR |
 | **跨机器迁移** | 导出/导入 `data/`（`app.db` + `jobs/` + `auto/`）tar.gz；定时备份到本地目录并保留最近 N 份 |
 
 ---
@@ -149,7 +149,7 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 2. 在 fork 根目录用脚本合并进种子包（打印新增漏洞清单，默认按 identifier 补缺不覆盖）：
 
    ```bash
-   ./scripts/merge-kb.sh path/to/your-export.zip
+   ./scripts/kb/merge-kb.sh path/to/your-export.zip
    ```
 
 3. 审阅清单、闭源脱敏后，提交更新后的 `autopoc-kb-completed.zip` 开 PR
@@ -195,13 +195,13 @@ scripts\dev-frontend.cmd --host 0.0.0.0
 
 ```bash
 # Linux / macOS
-./scripts/vuln-kb-mcp.sh
+./scripts/kb/vuln-kb-mcp.sh
 # 或：cd backend && .venv/bin/python -m app.mcp.vuln_kb_server
 ```
 
 ```bat
 REM Windows
-scripts\vuln-kb-mcp.cmd
+scripts\kb\vuln-kb-mcp.cmd
 REM 或：cd backend && .venv\Scripts\python.exe -m app.mcp.vuln_kb_server
 ```
 
@@ -209,7 +209,7 @@ Codex `~/.codex/config.toml` 示例：
 
 ```toml
 [mcp_servers.autopoc-vuln-kb]
-command = "/absolute/path/to/AutoPoc/scripts/vuln-kb-mcp.sh"
+command = "/absolute/path/to/AutoPoc/scripts/kb/vuln-kb-mcp.sh"
 args = []
 ```
 
@@ -218,7 +218,7 @@ args = []
 前端 **设置 → 漏洞库 MCP**，或：
 
 ```bash
-AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
+AUTOPOC_KB_TOKEN=your-secret ./scripts/kb/vuln-kb-mcp.sh \
   --transport http --host 0.0.0.0 --port 8765
 ```
 
@@ -238,7 +238,7 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 定位：定组件后查库 → `run_nuclei` 启动后台扫描 → `get_nuclei_result` 轮询 →（可选）`get_poc_meta` / `run_poc` / `get_poc_result` 验证 → 读文档/PoC 再自行适配。指纹识别与编写 Nuclei 不在本 MCP。仅对已授权目标使用；nuclei 整批默认 300s；`run_poc` 单次超时默认取服务配置（最长 600s）。
 
-不接 MCP 时可用下方 **漏洞库 CLI**（子命令为 kebab-case；`run-poc` / `run-nuclei` 默认在本进程内等到结束，而非 MCP 的 `job_id` 轮询）。
+不接 MCP 时可用下方 **漏洞库 CLI**（子命令为 kebab-case；`run-poc` / `run-nuclei` 立刻返回 `job_id`，须再 `get-poc-result` / `get-nuclei-result` 手动轮询，与 MCP 相同）。
 
 ---
 
@@ -246,17 +246,17 @@ AUTOPOC_KB_TOKEN=your-secret ./scripts/vuln-kb-mcp.sh \
 
 与 MCP **同一套检索 / 读产物 / Nuclei / PoC 能力**，适合终端、shell 脚本或不支持 MCP 的 Agent。子命令与 MCP 工具一一对应（见下表）。
 
-**仅扫可移植 `kb/` 目录**（不读 `app.db` / 不依赖 backend）。入口：[`tools/autopoc-kb/`](tools/autopoc-kb/)，仓库内 `./scripts/autopoc-kb.sh` 转调该包。仅需系统 **Python 3**（标准库）；执行 `run-nuclei` 时本机还需 `nuclei`。`--kb-dir` 默认 `./kb`，也可用环境变量 `AUTOPOC_KB_DIR`。`--id` / `--ids` 可用数字稳定 id、CVE identifier 或目录 slug。
+**仅扫可移植 `kb/` 目录**（不读 `app.db` / 不依赖 backend）。入口：[`autopoc-kb-cli/`](autopoc-kb-cli/)。仅需系统 **Python 3**（标准库）；执行 `run-nuclei` 时本机还需 `nuclei`。`--kb-dir` 默认 `./kb`，也可用环境变量 `AUTOPOC_KB_DIR`。`--id` / `--ids` 可用数字稳定 id、CVE identifier 或目录 slug。
 
 本机已入库数据若要用终端查：先导出知识库 zip / 使用仓库 `kb/`（默认即读 `./kb`）；在线查库请用 MCP / 前端。
 
 ### 便携部署
 
-拷贝 **`tools/autopoc-kb/`** 与 **`kb/`**（或漏洞列表导出的 zip 解压结果）到任意机器即可：
+拷贝 **`autopoc-kb-cli/`** 与 **`kb/`**（或漏洞列表导出的 zip 解压结果）到任意机器即可：
 
 ```text
 your-machine/
-├── autopoc-kb/          # 即 tools/autopoc-kb 整目录
+├── autopoc-kb/          # 即 autopoc-kb-cli 整目录
 │   ├── autopoc_kb/
 │   └── autopoc-kb.sh
 └── kb/
@@ -266,32 +266,37 @@ your-machine/
 ### 示例
 
 ```bash
-# Linux / macOS（仓库内；默认读 ./kb）
-./scripts/autopoc-kb.sh -h
-./scripts/autopoc-kb.sh list-components
-./scripts/autopoc-kb.sh list-components -q spring
-./scripts/autopoc-kb.sh search-vulns --component confluence --severity critical,high
-./scripts/autopoc-kb.sh get-vuln --id CVE-2024-21683
-./scripts/autopoc-kb.sh get-artifact --id cve-2024-21683 --path report.md
-./scripts/autopoc-kb.sh get-poc-meta --id CVE-2024-21683
-./scripts/autopoc-kb.sh run-nuclei --ids CVE-2024-21683 --target http://127.0.0.1:8090
-./scripts/autopoc-kb.sh run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090 --check
+# Linux / macOS（默认读 ./kb）
+./autopoc-kb-cli/autopoc-kb.sh -h
+./autopoc-kb-cli/autopoc-kb.sh list-components
+./autopoc-kb-cli/autopoc-kb.sh list-components -q spring
+./autopoc-kb-cli/autopoc-kb.sh search-vulns --component confluence --severity critical,high
+./autopoc-kb-cli/autopoc-kb.sh get-vuln --id CVE-2024-21683
+./autopoc-kb-cli/autopoc-kb.sh get-artifact --id cve-2024-21683 --path report.md
+./autopoc-kb-cli/autopoc-kb.sh get-poc-meta --id CVE-2024-21683
+# run-* 立刻返回 job_id；须再 get-*-result 手动取结果
+./autopoc-kb-cli/autopoc-kb.sh run-nuclei --ids CVE-2024-21683 --target http://127.0.0.1:8090
+./autopoc-kb-cli/autopoc-kb.sh get-nuclei-result --job-id <job_id>
+./autopoc-kb-cli/autopoc-kb.sh run-poc --id CVE-2024-21683 -- --target http://127.0.0.1:8090 --check
+./autopoc-kb-cli/autopoc-kb.sh get-poc-result --job-id <job_id>
 
 # 其他路径 / 直接调用独立包
-./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb search-vulns -c confluence
+./autopoc-kb-cli/autopoc-kb.sh --kb-dir /path/to/kb search-vulns -c confluence
 
-# 或模块方式（需 PYTHONPATH 指向 tools/autopoc-kb）
+# 或模块方式（需 PYTHONPATH 指向 autopoc-kb-cli）
 export AUTOPOC_KB_DIR=/path/to/kb
-export PYTHONPATH=/path/to/AutoPoc/tools/autopoc-kb
+export PYTHONPATH=/path/to/AutoPoc/autopoc-kb-cli
 python3 -m autopoc_kb search-vulns -c confluence
 ```
 
 ```bat
 REM Windows
-scripts\autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns --component confluence
+autopoc-kb-cli\autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns --component confluence
 ```
 
-PoC 参数写在 `--` 之后（与 MCP 的 flag 对象相同语义），或用 `run-poc --args-json '{"--url":"http://x"}'`。`run-poc` / `run-nuclei` **默认阻塞到任务结束并打印结果**。**仅对已授权目标**使用。
+PoC 参数写在 `--` 之后（与 MCP 的 flag 对象相同语义），或用 `run-poc --args-json '{"--url":"http://x"}'`。
+
+**重要**：`run-poc` / `run-nuclei` **只启动任务并返回 `job_id`，不会自动打印最终结果**；须再调用 `get-poc-result` / `get-nuclei-result` 轮询，直到 `status` 为 `done` / `failed`。可选 `--wait` 在本进程内阻塞到结束。**仅对已授权目标**使用。
 
 ### 子命令对照
 
@@ -302,12 +307,14 @@ PoC 参数写在 `--` 之后（与 MCP 的 flag 对象相同语义），或用 `
 | `get-vuln` | `get_vuln` | 元数据 + report/poc 相对路径清单 |
 | `get-artifact` | `get_artifact` | 读产物文本；`--raw` 只输出 content |
 | `get-poc-meta` | `get_poc_meta` | 可运行 `.py` 与 CLI flag 元数据 |
-| `run-poc` | `run_poc` | 默认等到结束（CLI 内轮询） |
-| `run-nuclei` | `run_nuclei` | 默认等到结束；`--ids` 最多 10 条 |
+| `run-poc` | `run_poc` | 立刻返回 `job_id`（**须再** `get-poc-result`） |
+| `get-poc-result` | `get_poc_result` | **手动轮询** PoC 结果 |
+| `run-nuclei` | `run_nuclei` | 立刻返回 `job_id`（**须再** `get-nuclei-result`）；`--ids` 最多 10 条 |
+| `get-nuclei-result` | `get_nuclei_result` | **手动轮询** Nuclei 结果 |
 
-stdout 默认 **JSON**（含 `"source": "kb-dir"`）；业务错误亦为 JSON，退出码非 0。PoC 非 0 退出码时 `run-poc` 进程退出码为 1。
+stdout 默认 **JSON**（含 `"source": "kb-dir"`）；业务错误亦为 JSON，退出码非 0。PoC 非 0 退出码时（含 `--wait` 等到结束）进程退出码为 1。
 
-更多细节：[`tools/autopoc-kb/README.md`](tools/autopoc-kb/README.md)、[`kb/README.md`](kb/README.md)、[`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)（MCP 契约）。
+更多细节：[`autopoc-kb-cli/README.md`](autopoc-kb-cli/README.md)、[`kb/README.md`](kb/README.md)、[`docs/vuln-kb-mcp.md`](docs/vuln-kb-mcp.md)（MCP 契约）。
 
 ---
 
@@ -368,3 +375,61 @@ AutoPoc/
 | `/api/health` | 健康检查 |
 
 OpenAPI：启动后端后访问 http://127.0.0.1:8000/docs 。
+
+# 已完成漏洞 · 按组件统计
+
+组件数：**51** · 漏洞数：**551**
+
+| 组件                        | 已完成数量 |
+| --------------------------- | ---------: |
+| langflow                    |         77 |
+| n8n                         |         43 |
+| django                      |         39 |
+| vm2                         |         38 |
+| jeecg-boot                  |         32 |
+| dify                        |         25 |
+| litellm                     |         23 |
+| confluence                  |         21 |
+| xxl-job                     |         21 |
+| spring-framework            |         20 |
+| jetty                       |         18 |
+| ruoyi                       |         18 |
+| hadoop                      |         17 |
+| spring-security             |         17 |
+| geoserver                   |         16 |
+| tomcat                      |         16 |
+| jumpserver                  |         13 |
+| jenkins                     |          9 |
+| spring-cloud                |          9 |
+| activemq                    |          8 |
+| kafka                       |          8 |
+| spring-data                 |          7 |
+| ruoyi-vue-pro               |          5 |
+| spring-cloud-gateway        |          5 |
+| nacos                       |          4 |
+| comfyui                     |          3 |
+| flink                       |          3 |
+| langgraph-checkpoint        |          3 |
+| langgraph-checkpoint-sqlite |          3 |
+| ruoyi-vue-plus              |          3 |
+| undertow                    |          3 |
+| ruoyi-ai                    |          2 |
+| spring-boot                 |          2 |
+| spring-integration          |          2 |
+| spring-webflow              |          2 |
+| comfyui-ace-nodes           |          1 |
+| comfyui-bmad-nodes          |          1 |
+| comfyui-impact-pack         |          1 |
+| fastjson                    |          1 |
+| flink-cdc                   |          1 |
+| ics-park                    |          1 |
+| langgraph                   |          1 |
+| nacos-spring-project        |          1 |
+| ruoyi-vue                   |          1 |
+| spring-ai                   |          1 |
+| spring-amqp                 |          1 |
+| spring-batch                |          1 |
+| spring-graphql              |          1 |
+| spring-statemachine         |          1 |
+| spring-ws                   |          1 |
+| zowe                        |          1 |

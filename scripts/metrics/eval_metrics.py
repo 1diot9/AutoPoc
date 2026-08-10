@@ -2,8 +2,8 @@
 """汇总 Reviewer / 吞吐 / token 实验指标（读取 data/metrics/events.jsonl + DB）。
 
 用法:
-  python scripts/eval_metrics.py
-  python scripts/eval_metrics.py --json
+  python scripts/metrics/eval_metrics.py
+  python scripts/metrics/eval_metrics.py --json
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 

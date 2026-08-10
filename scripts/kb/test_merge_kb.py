@@ -2,8 +2,7 @@
 """merge_kb.py 轻量测试（标准库 unittest，不依赖 backend）。
 
 用法:
-  python scripts/test_merge_kb.py
-  python -m unittest scripts.test_merge_kb
+  python scripts/kb/test_merge_kb.py
 """
 
 from __future__ import annotations

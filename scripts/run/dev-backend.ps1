@@ -1,10 +1,10 @@
 # AutoPoc 后端前台调试（Windows）
 # 示例：
-#   .\scripts\dev-backend.ps1
-#   .\scripts\dev-backend.ps1 --host 0.0.0.0
-#   scripts\dev-backend.cmd --host 0.0.0.0
+#   .\scripts\run\dev-backend.ps1
+#   .\scripts\run\dev-backend.ps1 --host 0.0.0.0
+#   scripts\run\dev-backend.cmd --host 0.0.0.0
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $HostAddr = '127.0.0.1'
 
 function Show-Usage {

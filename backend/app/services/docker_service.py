@@ -481,7 +481,7 @@ class DockerService:
         identifiers: list[str] | None = None,
         primary_container_ids: list[str | None] | None = None,
     ) -> dict[str, Any]:
-        """跑分前：停删相关 autopoc 容器，再删漏洞对应镜像，强制冷启动。
+        """跑分队列项开跑前：停删相关 autopoc 容器，再删漏洞对应镜像，强制冷启动。
 
         - 删除 env/DB 记录的主镜像（跳过无 slug 的官方底座）
         - 删除 tag 含漏洞 slug 的本地镜像

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Agent 漏洞库 MCP：stdio（默认）或 HTTP（Linux / macOS）
-# Windows 请用 scripts/vuln-kb-mcp.cmd 或 scripts/vuln-kb-mcp.ps1
+# Windows 请用 scripts/kb/vuln-kb-mcp.cmd 或 scripts/kb/vuln-kb-mcp.ps1
 # 示例：
-#   ./scripts/vuln-kb-mcp.sh
-#   ./scripts/vuln-kb-mcp.sh --transport http --port 8765
-#   AUTOPOC_KB_TOKEN=secret ./scripts/vuln-kb-mcp.sh --transport http --host 0.0.0.0
+#   ./scripts/kb/vuln-kb-mcp.sh
+#   ./scripts/kb/vuln-kb-mcp.sh --transport http --port 8765
+#   AUTOPOC_KB_TOKEN=secret ./scripts/kb/vuln-kb-mcp.sh --transport http --host 0.0.0.0
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/backend"
 if [[ ! -d .venv ]]; then
   python3 -m venv .venv

@@ -26,25 +26,25 @@ kb/
 
 - `report.md` + 可运行 PoC + `nuclei/*.yaml`
 - `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
-- Enten `exp/` 为可选补产出，不强制
 - 闭源建议附带 `docs/`（缺文档仍可合并，但会告警）
 
 **不纳入**：Docker 靶场、`live` 日志、本机绝对路径。
 
 ## CLI 直接使用（无需导入 app.db）
 
-把本目录（或导出 / 种子 zip 解压结果）与 [`tools/autopoc-kb/`](../tools/autopoc-kb/) 一起拷到任意有 Python 3 的机器：
+把本目录（或导出 / 种子 zip 解压结果）与 [`autopoc-kb-cli/`](../autopoc-kb-cli/) 一起拷到任意有 Python 3 的机器：
 
 ```bash
 # 默认读 ./kb；仓库根目录下可直接：
-./scripts/autopoc-kb.sh list-components
-./scripts/autopoc-kb.sh list-components -q spring
-./scripts/autopoc-kb.sh search-vulns --component confluence
-# 其他路径：./tools/autopoc-kb/autopoc-kb.sh --kb-dir /path/to/kb …
+./autopoc-kb-cli/autopoc-kb.sh list-components
+./autopoc-kb-cli/autopoc-kb.sh list-components -q spring
+./autopoc-kb-cli/autopoc-kb.sh search-vulns --component confluence
+# 其他路径：./autopoc-kb-cli/autopoc-kb.sh --kb-dir /path/to/kb …
 # 或：export AUTOPOC_KB_DIR=/path/to/kb
 ```
 
 `--id` 可用 CVE identifier 或目录 slug。CLI **只读 kb 目录**，不依赖 AutoPoc backend / `app.db`。
+**`run-poc` / `run-nuclei` 立刻返回 `job_id`，须再 `get-poc-result` / `get-nuclei-result` 手动轮询**（见 [`autopoc-kb-cli/README.md`](../autopoc-kb-cli/README.md)）。
 
 ## 贡献流程
 
@@ -52,9 +52,9 @@ kb/
 2. **合并**：在仓库 fork 根目录执行（以现有种子包为 base，按 `identifier` 补缺，默认不覆盖）：
 
    ```bash
-   ./scripts/merge-kb.sh path/to/your-export.zip
-   # 预览：./scripts/merge-kb.sh path/to/your-export.zip --dry-run
-   # 机器可读：./scripts/merge-kb.sh path/to/your-export.zip --json
+   ./scripts/kb/merge-kb.sh path/to/your-export.zip
+   # 预览：./scripts/kb/merge-kb.sh path/to/your-export.zip --dry-run
+   # 机器可读：./scripts/kb/merge-kb.sh path/to/your-export.zip --json
    ```
 
    脚本会打印 **新增漏洞清单**（及跳过 / 失败统计），并更新仓库根 `autopoc-kb-completed.zip`。

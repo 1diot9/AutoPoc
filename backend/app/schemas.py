@@ -701,10 +701,12 @@ class BenchmarkStartIn(BaseModel):
     suite_id: str
     switches: BenchmarkSwitches = BenchmarkSwitches()
     label: str | None = None
+    start_auto_after: bool = False
 
 
 class BenchmarkQueueRunIn(BaseModel):
     from_index: int = 0
+    start_auto_after: bool = False
 
 
 class BenchmarkStatusOut(BaseModel):

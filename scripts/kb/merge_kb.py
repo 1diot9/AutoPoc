@@ -2,9 +2,9 @@
 """将贡献者知识库 zip 按 identifier 补缺合并进种子包 autopoc-kb-completed.zip。
 
 用法:
-  ./scripts/merge-kb.sh path/to/my-export.zip
-  python scripts/merge_kb.py path/to/my-export.zip --dry-run
-  python scripts/merge_kb.py path/to/my-export.zip --json
+  ./scripts/kb/merge-kb.sh path/to/my-export.zip
+  python scripts/kb/merge_kb.py path/to/my-export.zip --dry-run
+  python scripts/kb/merge_kb.py path/to/my-export.zip --json
 
 不依赖 backend / app.db；仅用标准库。
 """
@@ -75,7 +75,7 @@ class MergeResult:
 
 
 def repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(__file__).resolve().parents[2]
 
 
 def default_base_zip() -> Path:

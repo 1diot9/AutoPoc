@@ -199,28 +199,71 @@ def save_active(data: dict[str, Any] | None) -> None:
 
 
 def list_runs(*, limit: int = 50) -> list[dict[str, Any]]:
-    runs: list[dict[str, Any]] = []
+    """列出跑分摘要；同 batch 的成员尽量齐全，避免结果页对比被分页截断。"""
     root = paths.benchmark_runs_dir()
     if not root.is_dir():
         return []
+
+    by_dir: list[tuple[str, dict[str, Any]]] = []
     for d in sorted(root.iterdir(), key=lambda p: p.name, reverse=True):
         if not d.is_dir():
             continue
         summary = _read_json(d / "summary.json", None)
         if isinstance(summary, dict):
-            runs.append(summary)
+            by_dir.append((d.name, summary))
         else:
             manifest = _read_json(d / "manifest.json", None)
             if isinstance(manifest, dict):
-                runs.append(
-                    {
-                        "run_id": d.name,
-                        "status": "unknown",
-                        **{k: manifest.get(k) for k in ("suite_id", "suite_type", "switches")},
-                    }
+                by_dir.append(
+                    (
+                        d.name,
+                        {
+                            "run_id": d.name,
+                            "status": "unknown",
+                            **{
+                                k: manifest.get(k)
+                                for k in (
+                                    "suite_id",
+                                    "suite_type",
+                                    "switches",
+                                    "batch_id",
+                                    "queue_index",
+                                    "queue_total",
+                                    "mode",
+                                    "label",
+                                    "suite_name",
+                                )
+                            },
+                        },
+                    )
                 )
-        if len(runs) >= limit:
-            break
+
+    if not by_dir:
+        return []
+
+    primary = by_dir[: max(1, limit)]
+    batch_ids = {
+        str(s.get("batch_id") or "").strip()
+        for _, s in primary
+        if str(s.get("batch_id") or "").strip()
+    }
+    if not batch_ids:
+        return [s for _, s in primary]
+
+    included = {name for name, _ in primary}
+    extras: list[dict[str, Any]] = []
+    for name, summary in by_dir[limit:]:
+        bid = str(summary.get("batch_id") or "").strip()
+        if bid and bid in batch_ids and name not in included:
+            extras.append(summary)
+            included.add(name)
+
+    runs = [s for _, s in primary] + extras
+    # 保持整体按 started_at / run_id 新→旧；同 batch 在前端再按 queue_index 排
+    runs.sort(
+        key=lambda s: str(s.get("started_at") or s.get("run_id") or ""),
+        reverse=True,
+    )
     return runs
 
 
@@ -235,11 +278,82 @@ def get_run(run_id: str) -> dict[str, Any] | None:
             item = _read_json(p, None)
             if isinstance(item, dict):
                 results.append(item)
+    results = rehydrate_results_tokens_detail(results)
     summary = {**summary, "results": results}
+    # 旧 summary 可能只有扁平 tokens_*；用结果重算（含 roles/phases IO）
+    if results:
+        totals = summary.get("totals")
+        need_detail = not (
+            isinstance(totals, dict)
+            and isinstance(totals.get("tokens_detail"), dict)
+            and isinstance((totals.get("tokens_detail") or {}).get("roles"), dict)
+        )
+        if need_detail or not isinstance(totals, dict):
+            summary["totals"] = aggregate_run_totals(results)
     manifest = _read_json(paths.benchmark_run_manifest_path(run_id), None)
     if isinstance(manifest, dict):
         summary["manifest"] = manifest
     return enrich_run_vuln_statuses(summary)
+
+
+def rehydrate_results_tokens_detail(
+    results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """旧结果只有扁平 tokens_*；从 PhaseRun 补全 input/output/cached。
+
+    Codex / phase_runs 一直区分 IO；benchmark results 落盘在 tokens_detail
+    引入前只写了阶段合计。读 API 时按 clone_id 从库回填，不改磁盘文件。
+    """
+    missing: list[tuple[int, int]] = []  # (index, clone_id)
+    for i, row in enumerate(results):
+        if not isinstance(row, dict):
+            continue
+        detail = row.get("tokens_detail")
+        if isinstance(detail, dict) and isinstance(detail.get("roles"), dict):
+            continue
+        try:
+            cid = int(row.get("clone_id"))
+        except (TypeError, ValueError):
+            continue
+        missing.append((i, cid))
+    if not missing:
+        return results
+
+    out = [dict(r) if isinstance(r, dict) else r for r in results]
+    try:
+        from ..models import SessionLocal
+        from .metrics import phase_tokens_detail
+
+        with SessionLocal() as db:
+            for i, cid in missing:
+                detail = phase_tokens_detail(db, cid)
+                total_io = detail.get("total") if isinstance(detail, dict) else None
+                if not (
+                    isinstance(total_io, dict) and int(total_io.get("total") or 0) > 0
+                ):
+                    # PhaseRun 已清：保留磁盘扁平字段，交给 aggregate 兼容合成
+                    continue
+                row = out[i]
+                assert isinstance(row, dict)
+                row["tokens_detail"] = detail
+                phases = detail.get("phases") if isinstance(detail, dict) else {}
+                if isinstance(phases, dict):
+                    row["tokens_docker"] = int(
+                        (phases.get("docker") or {}).get("total") or 0
+                    )
+                    row["tokens_poc"] = int(
+                        (phases.get("poc") or {}).get("total") or 0
+                    )
+                    row["tokens_review"] = int(
+                        (phases.get("review") or {}).get("total") or 0
+                    )
+                    row["tokens_observer"] = int(
+                        (phases.get("observer") or {}).get("total") or 0
+                    )
+                row["tokens_total"] = int(total_io.get("total") or 0)
+    except Exception:  # noqa: BLE001
+        return results
+    return out
 
 
 def enrich_run_vuln_statuses(data: dict[str, Any]) -> dict[str, Any]:

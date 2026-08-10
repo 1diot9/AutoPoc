@@ -2,9 +2,9 @@
 """抽检已 completed 漏洞产物（启发式基线，非靶场金标准）。
 
 用法:
-  python scripts/eval_baseline.py
-  python scripts/eval_baseline.py --limit 10
-  python scripts/eval_baseline.py --ids 12,34,56
+  python scripts/metrics/eval_baseline.py
+  python scripts/metrics/eval_baseline.py --limit 10
+  python scripts/metrics/eval_baseline.py --ids 12,34,56
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 

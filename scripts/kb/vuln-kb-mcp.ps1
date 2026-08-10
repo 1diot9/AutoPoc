@@ -1,10 +1,10 @@
 # Agent 漏洞库 MCP：stdio（默认）或 HTTP（Windows PowerShell）
 # 示例：
-#   .\scripts\vuln-kb-mcp.ps1
-#   .\scripts\vuln-kb-mcp.ps1 --transport http --port 8765
-#   $env:AUTOPOC_KB_TOKEN='secret'; .\scripts\vuln-kb-mcp.ps1 --transport http --host 0.0.0.0
+#   .\scripts\kb\vuln-kb-mcp.ps1
+#   .\scripts\kb\vuln-kb-mcp.ps1 --transport http --port 8765
+#   $env:AUTOPOC_KB_TOKEN='secret'; .\scripts\kb\vuln-kb-mcp.ps1 --transport http --host 0.0.0.0
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location (Join-Path $Root 'backend')
 
 $Python = Join-Path (Get-Location) '.venv\Scripts\python.exe'
