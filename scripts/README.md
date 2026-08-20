@@ -9,6 +9,8 @@
 | [`metrics/`](metrics/) | 指标与统计：抽检、汇总、token 回填、按组件计数 |
 | [`test/`](test/) | 轻量自检：API / DB smoke |
 
+一次性数据修补：[`backfill_lab_dockerfiles.py`](backfill_lab_dockerfiles.py) 给只有 `env.json` 的靶场补 `FROM repo:tag` Dockerfile。
+
 ## run/ — 启停与开发
 
 | 脚本 | 说明 |

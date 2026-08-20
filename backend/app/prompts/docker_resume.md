@@ -1,6 +1,6 @@
-# Resume Docker lab build for one Java, Node.js, or Python vulnerability
+# Resume Docker lab build for one vulnerability
 
-You are continuing an interrupted AutoPoc Docker session for the vulnerability in `vuln.json`.
+You are continuing an interrupted AutoPoc Docker session for the vulnerability in `vuln.json`. Any language is in scope (including labs without a remote debug MCP).
 
 ## Context
 - A previous turn already researched images, started a build, and/or partially stood up a container.
@@ -10,14 +10,13 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand. They are component-generic: adapt versions/names/ports from this `vuln.json` — do not copy CVE-specific container names or volume IDs.
 
 ## Goals (unchanged)
-1. Prefer an existing public image over rebuilding from scratch.
-2. If building, keep Dockerfile minimal under `./build/`.
-3. Expose the service port and enable remote debug when practical:
-   - Java → JDWP (`jdwp_*`); Node.js → `--inspect` (`inspect_*`); Python → debugpy (`debugpy_*`, container often 5678).
-4. Set `runtime` to `"java"`, `"nodejs"`, or `"python"` in `env.json`.
+1. Prefer an existing public image over rebuilding a custom stack.
+2. **Always leave a Dockerfile on disk** (`./Dockerfile` or `./build/Dockerfile`). Public-image labs: write `FROM repo:tag` if missing.
+3. Expose the service port. Enable remote debug **only** for Java (JDWP `jdwp_*`), Node.js (`--inspect` `inspect_*`), Python (debugpy `debugpy_*`), PHP (Xdebug reverse connect `xdebug_client_port`). Other languages: business port only — do not invent debug ports.
+4. Set `runtime` to a short lowercase slug: `"java"` / `"nodejs"` / `"python"` / `"php"` when those apply; otherwise `"go"` / `"ruby"` / `"rust"` / `"dotnet"` / `"c"` / `"cpp"` / etc. Never force a non-debug-MCP lab into the four debug tokens.
 5. Start / repair the container with Docker CLI on this host.
 6. Finish **lab readiness** for this vuln (see below), not merely “port open”.
-7. Write / update `env.json` describing the final lab.
+7. Write / update `env.json` describing the final lab. If there is still no Dockerfile, write `./Dockerfile` as `FROM <env.json image>`.
 
 ## Version selection (mandatory)
 
@@ -61,7 +60,7 @@ If an older container uses a non-standard name but is still usable, you may keep
 ```json
 {
   "accepted": true,
-  "runtime": "java|nodejs|python",
+  "runtime": "java|nodejs|python|php|go|ruby|rust|dotnet|…",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-cve-YYYY-NNNN",
@@ -73,6 +72,7 @@ If an older container uses a non-standard name but is still usable, you may keep
   "inspect_container_port": 9229,
   "debugpy_host_port": 15678,
   "debugpy_container_port": 5678,
+  "xdebug_client_port": 19003,
   "target_url": "http://127.0.0.1:18080",
   "lab_state": "setup|ready",
   "credentials": {
@@ -98,4 +98,4 @@ If an older container uses a non-standard name but is still usable, you may keep
 - Memory/CPU limits: follow `limits.json` if present.
 - If Docker start fails or required `lab_state` is unreachable, still write `env.json` with `"accepted": false` and error in `notes`.
 - If you later receive a **conclude-phase** instruction, it overrides any keep-working rule immediately.
-- Print confirmation after writing `env.json`.
+- Print confirmation after writing `env.json` (and Dockerfile if it was still missing).

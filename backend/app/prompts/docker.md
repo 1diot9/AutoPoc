@@ -1,22 +1,28 @@
-# Build a minimal Docker lab for one Java, Node.js, or Python vulnerability
+# Build a minimal Docker lab for one vulnerability
 
-You are helping AutoPoc stand up the smallest Docker environment that can reproduce the vulnerability described in `vuln.json` (Java/JVM, Node.js, **or** Python ecosystem).
+You are helping AutoPoc stand up the smallest Docker environment that can reproduce the vulnerability described in `vuln.json`. Any language is in scope (Java/JVM, Node.js, Python, PHP, Go, Ruby, Rust, .NET, C/C++, and similar) as long as the product can run as a containerized network service.
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
 If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined). Treat them as **component-generic** tips: adapt versions, tags, container names, and ports from **this** `vuln.json` / naming — never copy CVE-specific names or volume IDs from memory.
 
 ## Goals
-1. Prefer an existing public image (vulhub, official old tags, community labs) over building from scratch.
-2. If building, keep Dockerfile minimal and place build context under `./build/`. Put other **temporary / scratch** files under `../tmp/` (not `/tmp`).
-3. Expose the vulnerable service port and enable **remote debug** when practical:
+1. Prefer an existing public image (vulhub, official old tags, community labs) over building a custom stack.
+2. **Always write a Dockerfile to disk** before finishing — including public-image labs.
+   - Public image: `./Dockerfile` with a single line `FROM repo:tag` (same tag as `env.json` → `image`). `docker run` the image is fine; still write this file.
+   - Custom build: keep context under `./build/` (`./build/Dockerfile`). Scratch files go to `../tmp/` (not `/tmp`).
+3. Expose the vulnerable service port. Enable **remote debug only** for runtimes that have a debug MCP:
    - **Java / JVM**: JDWP — `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` → fill `jdwp_*` ports.
    - **Node.js**: Inspector — start with `--inspect=0.0.0.0:9229` or `--inspect-brk=0.0.0.0:9229` (e.g. `node --inspect=0.0.0.0:9229 server.js`, or `NODE_OPTIONS=--inspect=0.0.0.0:9229`) → fill `inspect_*` ports. Bind so the host can reach it (map container `9229` to a host port on `127.0.0.1`).
    - **Python**: debugpy — start with `python -m debugpy --listen 0.0.0.0:5678 app.py` (or `import debugpy; debugpy.listen(("0.0.0.0", 5678))` in entrypoint; optional `--wait-for-client` / `wait_for_client()` when attach-before-run helps) → fill `debugpy_*` ports. Map container `5678` to a host port on `127.0.0.1` (prefer host `15678` style; do **not** confuse with a business port that happens to be 5678).
-4. Set `runtime` in `env.json` to `"java"`, `"nodejs"`, or `"python"` so the PoC phase picks the matching debug MCP (`Java-debug-mcp` / `Node-debug-mcp` / `Python-debug-mcp`).
+   - **PHP**: Xdebug 3 **reverse connect** (not a published container debug port). Enable `xdebug.mode=debug`, `xdebug.start_with_request=yes`, `xdebug.client_host=host.docker.internal` (Linux: add compose `extra_hosts: ["host.docker.internal:host-gateway"]` if needed), `xdebug.client_port=<host listen port>`. The debugger (`Php-debug-mcp` `debug_attach`) listens on the **host**; pick a free host port (prefer `19003` style if 9003 is busy) and set `xdebug_client_port` to that same number. Do **not** `docker publish` 9003 from the container.
+   - **Other languages** (Go, Ruby, Rust, .NET, C/C++, …): do **not** invent JDWP / `--inspect` / debugpy / Xdebug. Expose the business port only. The later PoC phase will **not** inject a debug MCP — reproduction uses HTTP/TCP, `docker exec`, logs, and public PoCs.
+4. Set `runtime` in `env.json` to a short lowercase slug:
+   - Debug-MCP runtimes (**exact** tokens so PoC injects the matching MCP): `"java"`, `"nodejs"`, `"python"`, `"php"`
+   - Others: `"go"`, `"ruby"`, `"rust"`, `"dotnet"`, `"c"`, `"cpp"`, etc. Never force a non-JVM/Node/Python/PHP lab into those four tokens.
 5. Start the container with Docker CLI available on this host.
 6. Bring the lab to the **correct readiness state** for this vuln (see Lab readiness), then health-check beyond “port is open”.
-7. Write `env.json` describing what you created.
+7. Write `env.json` describing what you created. Confirm a Dockerfile exists (`./Dockerfile` or `./build/Dockerfile`).
 
 ## Version selection (mandatory)
 
@@ -68,7 +74,7 @@ Rules:
 ```json
 {
   "accepted": true,
-  "runtime": "java|nodejs|python",
+  "runtime": "java|nodejs|python|php|go|ruby|rust|dotnet|…",
   "image": "repo:tag",
   "container_id": "...",
   "container_name": "autopoc-cve-YYYY-NNNN",
@@ -80,13 +86,15 @@ Rules:
   "inspect_container_port": 9229,
   "debugpy_host_port": 15678,
   "debugpy_container_port": 5678,
+  "xdebug_client_port": 19003,
+  "xdebug_client_host": "host.docker.internal",
   "target_url": "http://127.0.0.1:18080",
   "lab_state": "setup|ready",
   "credentials": {
     "username": "admin",
     "password": "..."
   },
-  "notes": "version rationale; lab_state rationale; how to use; debug MCP; caveats",
+  "notes": "version rationale; lab_state rationale; how to use; debug MCP if any (omit for non-debug runtimes); caveats",
   "status": "running"
 }
 ```
@@ -95,7 +103,7 @@ Notes:
 - `lab_state` is **required**. Match the attack-surface table above.
 - `credentials`: include when the lab has usable logins for PoC; omit or null if none (e.g. pure setup-state unauth).
 - Set `"accepted": true` only when the container is running **and** `lab_state` matches what this vuln needs (including ready-app init). Otherwise `"accepted": false` with blockers in `notes`.
-- Debug ports: Java → `jdwp_*`; Node → `inspect_*`; Python → `debugpy_*`; omit the others. Bind debug ports to `127.0.0.1`. Business ports must stay separate from debug ports.
+- Debug ports: only for debug-MCP runtimes — Java → `jdwp_*`; Node → `inspect_*`; Python → `debugpy_*`; PHP → `xdebug_client_port` (+ `xdebug_client_host` for the container); omit the others. Bind Java/Node/Python debug **publish** ports to `127.0.0.1`. PHP Xdebug does **not** use a container-published debug port. Business ports must stay separate from debug ports. For Go/Ruby/Rust/.NET/C/C++/etc., omit all debug-port fields.
 
 ## Rules
 - If a **User direction** section is present below, follow that direction preferentially while still completing the Goals.
@@ -106,5 +114,5 @@ Notes:
 - Do not attack anything outside this lab.
 - Memory/CPU limits: follow `limits.json` if present.
 - If Docker start fails, or the lab cannot reach the required `lab_state`, still write `env.json` with `"accepted": false` and error in `notes`.
-- Keep working until `env.json` is written. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new pulls/builds and finalize from confirmed facts only.
-- Print confirmation after writing `env.json`.
+- Keep working until `env.json` **and** a Dockerfile are written. If you later receive a **conclude-phase** instruction, it overrides this keep-working rule immediately — stop new pulls/builds and finalize from confirmed facts only.
+- Print confirmation after writing `env.json` **and** the Dockerfile.

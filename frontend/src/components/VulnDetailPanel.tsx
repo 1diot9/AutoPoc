@@ -109,7 +109,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [logNote, setLogNote] = useState('')
   const [logNoteBusy, setLogNoteBusy] = useState(false)
   const [streamKey, setStreamKey] = useState(0)
-  const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | 'debugpy' | null>(null)
+  const [editingField, setEditingField] = useState<'host' | 'jdwp' | 'inspect' | 'debugpy' | 'xdebug' | null>(null)
   const [portInput, setPortInput] = useState('')
   const [aliasDraft, setAliasDraft] = useState('')
   const [aliasBusy, setAliasBusy] = useState(false)
@@ -361,6 +361,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
         editingField === 'jdwp' ? { jdwp_host_port: port }
         : editingField === 'inspect' ? { inspect_host_port: port }
         : editingField === 'debugpy' ? { debugpy_host_port: port }
+        : editingField === 'xdebug' ? { xdebug_client_port: port }
         : { host_port: port }
       await api.patchDocker(vulnId, payload)
       setEditingField(null)
@@ -479,7 +480,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 disabled={busy || !vuln.artifact}
                 title={
                   vuln.artifact
-                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei；有 Enten 时一并打包；闭源含 docs）'
+                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei / docker 靶场；有 Enten 时一并打包；闭源含 docs）'
                     : '暂无产物'
                 }
                 onClick={async () => {
@@ -616,10 +617,11 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
         </CardHeader>
         <CardContent>
           {tokenUsage.hasAny ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-sm">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm">
               <TokenStat label="Docker" {...tokenUsage.docker} />
               <TokenStat label="Worker" {...tokenUsage.poc} />
               <TokenStat label="Reviewer" {...tokenUsage.review} />
+              <TokenStat label="Tools Builder" {...tokenUsage.toolsBuilder} />
               <TokenStat
                 label="Observer"
                 {...tokenUsage.observer}
@@ -629,7 +631,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
-              暂无阶段 token 记录（新跑完的 docker / Worker / Reviewer 会落库）
+              暂无阶段 token 记录（新跑完的 docker / Worker / Reviewer / Tools Builder 会落库）
             </p>
           )}
         </CardContent>
@@ -705,6 +707,19 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 onPortInputChange={setPortInput}
                 showEdit={!!env}
               />
+              <PortField
+                label="Xdebug"
+                display={env?.xdebug_client_port ? `127.0.0.1:${env.xdebug_client_port}` : null}
+                port={env?.xdebug_client_port ?? null}
+                editing={editingField === 'xdebug'}
+                portInput={portInput}
+                busy={busy}
+                onEdit={() => { setPortInput(String(env?.xdebug_client_port ?? '')); setEditingField('xdebug') }}
+                onSave={savePort}
+                onCancel={() => setEditingField(null)}
+                onPortInputChange={setPortInput}
+                showEdit={!!env}
+              />
               {env?.image && <span className="text-muted-foreground">{env.image}</span>}
             </div>
           )}
@@ -714,7 +729,12 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || !env?.container_id}
+                  disabled={busy || !env}
+                  title={
+                    env
+                      ? '按 docker/ 产物启动或重建靶场'
+                      : '尚无靶场记录，请先构建 docker 或导入含 docker/ 的知识库条目'
+                  }
                   onClick={() => toggleDocker('start')}
                 >
                   启动
@@ -1005,20 +1025,26 @@ function sumVulnTokens(runs: PhaseRun[]) {
   let docker = emptyParts()
   let poc = emptyParts()
   let review = emptyParts()
+  let toolsBuilder = emptyParts()
   let observer = emptyParts()
   for (const r of runs) {
     const parts = runTokensParts(r)
     if (r.phase === 'docker') docker = addParts(docker, parts)
     else if (r.phase === 'poc') poc = addParts(poc, parts)
     else if (r.phase === 'review') review = addParts(review, parts)
+    else if (r.phase === 'tools_builder') toolsBuilder = addParts(toolsBuilder, parts)
     observer = addParts(observer, runObserverParts(r))
   }
-  // Observer 仅为独立 LLM，与 Worker/Docker/Reviewer 无重叠
-  const total = addParts(addParts(addParts(docker, poc), review), observer)
+  // Observer 仅为独立 LLM，与 Worker/Docker/Reviewer/Tools Builder 无重叠
+  const total = addParts(
+    addParts(addParts(addParts(docker, poc), review), toolsBuilder),
+    observer,
+  )
   return {
     docker,
     poc,
     review,
+    toolsBuilder,
     observer,
     total,
     hasAny: total.total > 0,

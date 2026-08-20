@@ -15,6 +15,7 @@ export type DockerEnv = {
   inspect_container_port: number | null
   debugpy_host_port: number | null
   debugpy_container_port: number | null
+  xdebug_client_port: number | null
   runtime: string | null
   target_url: string | null
   memory_limit: string | null
@@ -221,6 +222,7 @@ export type TokenDailyPoint = {
   avg_docker: number | null
   avg_poc: number | null
   avg_review: number | null
+  avg_tools_builder?: number | null
   avg_observer: number | null
   avg_total: number | null
   avg_input?: number | null
@@ -231,6 +233,7 @@ export type TokenDailyPoint = {
   n_docker: number
   n_poc: number
   n_review: number
+  n_tools_builder?: number
   n_observer: number
   n_total: number
 }
@@ -904,7 +907,7 @@ export const api = {
   stopDocker: (vulnId: number) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}/stop`, { method: 'POST' }),
   getDocker: (vulnId: number) => request<DockerEnv>(`/api/docker/vulns/${vulnId}`),
-  patchDocker: (vulnId: number, data: { host_port?: number | null; jdwp_host_port?: number | null; inspect_host_port?: number | null; debugpy_host_port?: number | null }) =>
+  patchDocker: (vulnId: number, data: { host_port?: number | null; jdwp_host_port?: number | null; inspect_host_port?: number | null; debugpy_host_port?: number | null; xdebug_client_port?: number | null }) =>
     request<DockerEnv>(`/api/docker/vulns/${vulnId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   listContainers: (runningOnly = false) =>
     request<DockerContainer[]>(

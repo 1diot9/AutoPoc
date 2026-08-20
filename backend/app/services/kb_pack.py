@@ -8,6 +8,7 @@
     poc/ …
     nuclei/ …
     exp/ …
+    docker/ … # 开源靶场：Dockerfile / compose / env.json 等
     docs/ …   # 仅闭源
 """
 
@@ -28,12 +29,13 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from ..config import ROOT_DIR
-from ..models import Artifact, ComponentJob, Vulnerability
+from ..models import Artifact, ComponentJob, DockerEnv, Vulnerability
 from . import paths
 from .aliases import dumps_aliases, parse_aliases
 from .enten_exp import detect_app_slug, list_exp_files, pack_relpath
 from .pipeline.util import (
     find_poc_result_json,
+    lab_container_naming,
     load_json_file,
     poc_is_completed,
 )
@@ -91,6 +93,16 @@ _POC_SKIP_NAMES = frozenset(
     }
 )
 _POC_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules", "_memory"})
+_DOCKER_SKIP_DIRS = frozenset({"logs", "__pycache__", ".git", "node_modules", "_memory"})
+_DOCKER_SKIP_NAMES = frozenset(
+    {
+        "failure_reason.md",
+        "live.log",
+        "live.events.jsonl",
+        "memory_update.md",
+        "memory_candidate.json",
+    }
+)
 
 _SAFE_SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -179,6 +191,120 @@ def _read_runtime(row: Vulnerability) -> str | None:
     if isinstance(runtime, str) and runtime.strip():
         return runtime.strip().lower()
     return None
+
+
+def _runtime_slug(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    token = raw.strip().lower()
+    return token[:32] if token else None
+
+
+def _int_or_none(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _float_or_none(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sanitize_lab_env(meta: dict[str, Any]) -> dict[str, Any]:
+    """导出用 env.json：去掉本机容器 ID，状态标为 absent，便于异机重建。"""
+    out = dict(meta)
+    out.pop("container_id", None)
+    out["status"] = "absent"
+    return out
+
+
+def _iter_lab_files(docker_root: Path) -> list[Path]:
+    if not docker_root.is_dir():
+        return []
+    files: list[Path] = []
+    for p in docker_root.rglob("*"):
+        if not p.is_file() or p.is_symlink():
+            continue
+        try:
+            rel = p.relative_to(docker_root)
+        except ValueError:
+            continue
+        if any(part in _DOCKER_SKIP_DIRS for part in rel.parts):
+            continue
+        if p.name.startswith(".") or p.name in _DOCKER_SKIP_NAMES:
+            continue
+        files.append(p)
+    return sorted(files)
+
+
+def _copy_lab_files(src: Path, dst: Path) -> int:
+    """拷贝 docker/ 靶场文件；跳过日志、Memory 链接与失败原因。"""
+    if not src.is_dir():
+        return 0
+    count = 0
+    dst.mkdir(parents=True, exist_ok=True)
+    for p in _iter_lab_files(src):
+        rel = p.relative_to(src)
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, target)
+        count += 1
+    env_path = dst / "env.json"
+    if env_path.is_file():
+        meta = load_json_file(env_path)
+        if isinstance(meta, dict):
+            env_path.write_text(
+                json.dumps(_sanitize_lab_env(meta), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+    return count
+
+
+def _upsert_docker_env_from_lab(db: Session, vuln: Vulnerability, docker_root: Path) -> None:
+    """按导入的 docker/ 写入 DockerEnv，使详情页可直接启动靶场。"""
+    env_meta = load_json_file(docker_root / "env.json") or {}
+    limits = load_json_file(docker_root / "limits.json") or {}
+    has_files = any(_iter_lab_files(docker_root))
+    if not env_meta and not has_files:
+        return
+
+    docker_env = vuln.docker_env
+    if docker_env is None:
+        docker_env = DockerEnv(vulnerability_id=vuln.id)
+        db.add(docker_env)
+
+    naming = lab_container_naming(vuln.identifier, vuln.id)
+    docker_env.image = str(env_meta.get("image") or "").strip() or None
+    docker_env.container_id = None
+    docker_env.container_name = (
+        str(env_meta.get("container_name") or "").strip() or naming.get("app") or None
+    )
+    docker_env.host_port = _int_or_none(env_meta.get("host_port"))
+    docker_env.container_port = _int_or_none(env_meta.get("container_port"))
+    docker_env.jdwp_host_port = _int_or_none(env_meta.get("jdwp_host_port"))
+    docker_env.jdwp_container_port = _int_or_none(env_meta.get("jdwp_container_port"))
+    docker_env.inspect_host_port = _int_or_none(env_meta.get("inspect_host_port"))
+    docker_env.inspect_container_port = _int_or_none(env_meta.get("inspect_container_port"))
+    docker_env.debugpy_host_port = _int_or_none(env_meta.get("debugpy_host_port"))
+    docker_env.debugpy_container_port = _int_or_none(env_meta.get("debugpy_container_port"))
+    docker_env.runtime = _runtime_slug(env_meta.get("runtime"))
+    docker_env.target_url = str(env_meta.get("target_url") or "").strip() or None
+    docker_env.memory_limit = (
+        str(env_meta.get("memory") or limits.get("memory") or "").strip() or None
+    )
+    docker_env.cpu_limit = _float_or_none(env_meta.get("cpus") if "cpus" in env_meta else limits.get("cpus"))
+    notes = env_meta.get("notes")
+    docker_env.compose_or_run_notes = str(notes) if notes is not None else None
+    docker_env.status = "absent"
+    db.flush()
 
 
 def build_meta(row: Vulnerability) -> dict[str, Any]:
@@ -272,16 +398,15 @@ def collect_kb_entry_files(
     art = row.artifact
     if not art:
         warnings.append(f"{slug}: 无 artifact 记录")
-        return files, warnings, virtual
 
-    if art.report_path:
+    if art and art.report_path:
         report = Path(art.report_path)
         if report.is_file():
             add_file(_arcname(base, "report.md"), report)
         else:
             warnings.append(f"{slug}: 缺少 report.md")
 
-    if art.poc_path:
+    if art and art.poc_path:
         poc_root = Path(art.poc_path)
         if poc_root.exists():
             for p in _list_poc_scripts(poc_root):
@@ -291,14 +416,14 @@ def collect_kb_entry_files(
                 if readme.is_file():
                     add_file(_arcname(base, "poc", name), readme)
 
-    if art.nuclei_path:
+    if art and art.nuclei_path:
         nuclei_root = Path(art.nuclei_path)
         if nuclei_root.exists():
             for p in sorted(nuclei_root.glob("*.y*ml")):
                 if p.is_file() and not p.name.startswith("."):
                     add_file(_arcname(base, "nuclei", p.name), p)
 
-    if art.exp_path:
+    if art and art.exp_path:
         exp_root = Path(art.exp_path)
         if exp_root.exists():
             app = detect_app_slug(exp_root, component=row.component, fallback=slug)
@@ -312,7 +437,8 @@ def collect_kb_entry_files(
                     add_file(_arcname(base, "exp", *parts), p)
 
     job = row.job
-    if job and job.mode == "closed_source":
+    closed = bool(job and job.mode == "closed_source")
+    if closed:
         docs = paths.docs_dir(job.id)
         doc_count = 0
         if docs.is_dir():
@@ -324,6 +450,27 @@ def collect_kb_entry_files(
                 doc_count += 1
         if doc_count == 0:
             warnings.append(f"{slug}: 闭源条目缺少 docs/")
+    else:
+        docker_root = paths.docker_dir(row.job_id, row.id)
+        lab_count = 0
+        for p in _iter_lab_files(docker_root):
+            rel = p.relative_to(docker_root)
+            if rel.parts == ("env.json",):
+                meta = load_json_file(p)
+                if isinstance(meta, dict):
+                    add_virtual(
+                        _arcname(base, "docker", "env.json"),
+                        json.dumps(_sanitize_lab_env(meta), ensure_ascii=False, indent=2).encode(
+                            "utf-8"
+                        )
+                        + b"\n",
+                    )
+                    lab_count += 1
+                    continue
+            add_file(_arcname(base, "docker", *rel.parts), p)
+            lab_count += 1
+        if lab_count == 0:
+            warnings.append(f"{slug}: 缺少 docker 靶场产物（Dockerfile / compose / env.json）")
 
     return files, warnings, virtual
 
@@ -523,6 +670,15 @@ def import_kb_entry(
     _copy_tree_files(entry_dir / "poc", work)
     _copy_tree_files(entry_dir / "nuclei", nuclei)
     _copy_tree_files(entry_dir / "exp", exp)
+
+    dst_docker = paths.docker_dir(job.id, vuln.id)
+    if refresh_files and dst_docker.exists():
+        shutil.rmtree(dst_docker, ignore_errors=True)
+        dst_docker.mkdir(parents=True, exist_ok=True)
+    src_docker = entry_dir / "docker"
+    if src_docker.is_dir():
+        _copy_lab_files(src_docker, dst_docker)
+        _upsert_docker_env_from_lab(db, vuln, dst_docker)
 
     src_result = entry_dir / "result.json"
     if src_result.is_file():

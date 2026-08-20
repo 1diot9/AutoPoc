@@ -2074,7 +2074,7 @@ function KnowledgeBaseCard() {
         <CardDescription>
           与整库迁移不同：仅合并可提交的{' '}
           <code className="text-xs">{'kb/{slug}/'}</code>{' '}
-          条目（report / PoC / Nuclei；可选 Exp；闭源含 docs）。导出请在漏洞列表使用「导出知识库」。
+          条目（report / PoC / Nuclei；可选 Exp 与 docker 靶场；闭源含 docs）。导出请在漏洞列表使用「导出知识库」。
           首次空库启动时，若仓库根存在{' '}
           <code className="text-xs">autopoc-kb-completed.zip</code>{' '}
           会自动导入一次。社区贡献请用{' '}

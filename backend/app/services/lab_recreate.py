@@ -69,6 +69,33 @@ def find_lab_dockerfile(work: Path) -> Path | None:
     return found[0] if found else None
 
 
+def ensure_lab_dockerfile(work: Path, image: str | None = None) -> Path | None:
+    """保证 docker/ 有 Dockerfile。已有则原样返回；否则按镜像写一行 ``FROM repo:tag``。"""
+    existing = find_lab_dockerfile(work)
+    if existing is not None:
+        return existing
+    img = (image or "").strip()
+    if not img:
+        env_path = work / "env.json"
+        if env_path.is_file():
+            try:
+                meta = json.loads(env_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                meta = None
+            if isinstance(meta, dict):
+                raw = meta.get("image")
+                if isinstance(raw, str):
+                    img = raw.strip()
+    if not img or "\n" in img or "\r" in img or len(img) > 512:
+        return None
+    path = work / "Dockerfile"
+    try:
+        path.write_text(f"FROM {img}\n", encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
 def _load_limits(work: Path) -> tuple[str | None, float | None]:
     from .pipeline.util import load_json_file
 

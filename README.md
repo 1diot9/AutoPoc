@@ -1,6 +1,6 @@
 # AutoPoc
 
-本机单用户工具：发现 Java / Node.js / Python 相关漏洞 →（可选）Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。
+本机单用户工具：发现可 Docker 复现的组件漏洞 →（可选）Docker 靶场 → 复现并产出报告 / PoC / Nuclei / Enten exp。Java / Node.js / Python / PHP 走远程调试 MCP；Go / Ruby / Rust / .NET 等其它语言走基础复现（模型自行搭场与验证）。
 
 支持两类任务：
 
@@ -17,7 +17,7 @@
 - Node 20+
 - Docker Desktop / Docker Engine（开源靶场阶段需要）
 - 本机已安装并登录可用的 `codex` CLI
-- Codex 已配置调试 MCP：`Java-debug-mcp`、`Node-debug-mcp`、`Python-debug-mcp`（开源 PoC 动态分析用）
+- Codex 调试 MCP（`Java-debug-mcp` / `Node-debug-mcp` / `Python-debug-mcp` / `Php-debug-mcp`）写在 `~/.codex/config.toml` 或 `~/.cursor/mcp.json`；AutoPoc **按语言按需注入**，不会把宿主里所有 MCP 全量带进每次 `codex exec`
 - 可选：`nuclei`（PoC 阶段自测模板；前端「漏洞利用」页批量扫描也需要）
 
 ---
@@ -66,7 +66,7 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 
 | 路由 | 说明 |
 |------|------|
-| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现、**导出知识库**（`kb/{slug}/` zip） |
+| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现、**导出知识库**（`kb/{slug}/` zip，含 docker 靶场） |
 | `/auto` 自动模式 | 对未 `completed` 的开源漏洞排队跑 `docker` → `poc` |
 | `/exploit` 漏洞利用 | 按组件筛选，对已有产物批量跑 Nuclei / Python PoC（仅授权目标） |
 | `/containers` 容器监控 | 查看 / 停止 `autopoc-*` 靶场容器 |
@@ -80,12 +80,12 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞（NL 为两轮：Codex 自搜 → GHSA 脚本补漏） | `data/jobs/{id}/discover/vulnerabilities.json` |
-| `docker` | 为单漏洞搭最小靶场（Java JDWP / Node `--inspect` / Python debugpy） | `vulns/{id}/docker/`、`env.json` |
-| `poc` | 复现并写产物（开源优先用对应 debug MCP） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
+| `docker` | 为单漏洞搭最小靶场（Java JDWP / Node `--inspect` / Python debugpy / PHP Xdebug；其它语言仅业务端口） | `vulns/{id}/docker/`、`env.json`、Dockerfile |
+| `poc` | 复现并写产物（开源：有 debug MCP 则优先用；否则 HTTP/`docker exec`/公开 PoC） | `report.md`、`poc/`、`nuclei/*.yaml`、`exp/` |
 
 ### 开源 vs 闭源
 
-- **开源**（`natural_language`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
+- **开源**（`natural_language`）：创建只做 **discover**；`docker` / `poc` 由 `/auto` 或漏洞详情手动触发。两轮 Codex——先自行检索建档，再自动启动第二轮调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，默认 maven/npm/pip/composer/go/nuget/rubygems/rust，相对已有列表去重）核验合并。可选环境变量 `GITHUB_TOKEN`（或 `GH_TOKEN`）提高 GHSA API 限额。
 - **闭源**（`closed_source`）：文档落在 `data/jobs/{id}/docs/`；正式 `identifier` 为 `CS-{job_id}-{seq}`（可编辑 `aliases`）；建档后任务内自动 `poc`，**不搭 docker、不用 shell/动态调试**；全局 `/auto` **不纳入**闭源条目。
 
 ### 语言生态与调试
@@ -95,15 +95,23 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 | Java / JVM | JVM 库、Java 中间件 | JDWP `5005` | `Java-debug-mcp` |
 | Node.js | npm 包、Node 中间件/框架 | `--inspect` `9229` | `Node-debug-mcp` |
 | Python | PyPI、Django/Flask/FastAPI 等 | debugpy `5678` | `Python-debug-mcp` |
+| PHP | Composer/Packagist、ThinkPHP/Laravel 等 | Xdebug 反向连接 `9003` | `Php-debug-mcp` |
+| 其它 | 可 Docker 化的库 / 中间件 / 网络服务（Go、Ruby、Rust、.NET、C/C++ 等） | 不启用 | 无；基础复现 |
 
-`env.json` 应写明 `runtime`: `java` | `nodejs` | `python`。  
+`env.json` 应写明 `runtime`：有调试 MCP 时用 `java` | `nodejs` | `python` | `php`；其它语言用短 slug（如 `go`）。  
+PHP 靶场是 **Xdebug 3 反向连接**：容器连到宿主机 `xdebug_client_port`（常见 9003），`Php-debug-mcp` 的 `debug_attach` 在该端口监听；不要把 9003 当成容器对外映射的业务调试口。
+
 容器命名：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`；`slug` 优先小写 CVE。
+
+每次启动 Codex 时，流水线用 `-c mcp_servers.*.enabled` **只注入当前 poc 需要的调试 MCP**（按 `runtime`：java/nodejs/python/php；未知 runtime 以及 discover / docker / review / 补产出不注入，也不注入 `autopoc-vuln-kb`）。定义来自 `~/.codex/config.toml`，缺省时回退 `~/.cursor/mcp.json`。
 
 https://github.com/1diot9/Java-debug-mcp
 
 https://github.com/1diot9/Node-debug-mcp
 
 https://github.com/1diot9/Python-debug-mcp
+
+https://github.com/1diot9/Php-debug-mcp
 
 ### 产物约定
 
@@ -151,7 +159,7 @@ https://github.com/1diot9/Python-debug-mcp
 
 社区共享种子为仓库根 **`autopoc-kb-completed.zip`**（与运行时 `data/` 分离）：
 
-1. 本机将漏洞做到 `completed` 后，漏洞列表 **导出知识库**（或选中 / 详情单条）
+1. 本机将漏洞做到 `completed` 后，漏洞列表 **导出知识库**（或选中 / 详情单条）；开源条目含 `docker/` 靶场，导入后可直接启动
 2. 在 fork 根目录用脚本合并进种子包（打印新增漏洞清单，默认按 identifier 补缺不覆盖）：
 
    ```bash
@@ -173,6 +181,9 @@ https://github.com/1diot9/Python-debug-mcp
 | `AUTOPOC_CODEX_BASE_URL` | 空 | 自定义 OpenAI 兼容端点（空则用 `~/.codex/config.toml`） |
 | `AUTOPOC_CODEX_WIRE_API` | `responses` | `responses` \| `chat`（`chat` 时 Codex 经本地透明代理转 Responses） |
 | `AUTOPOC_WIRE_GATEWAY_PORT` | `18765` | Chat→Responses 透明代理监听端口（仅 `127.0.0.1`） |
+| `AUTOPOC_WIRE_GATEWAY_MAX_RETRIES` | `5` | 上游限流/不可用时透明重试次数（不含首次） |
+| `AUTOPOC_WIRE_GATEWAY_RETRY_BASE_SECONDS` | `2` | 重试指数退避起始秒 |
+| `AUTOPOC_WIRE_GATEWAY_RETRY_MAX_SECONDS` | `60` | 单次重试等待上限秒 |
 | `AUTOPOC_CODEX_ENV_KEY` | `OPENAI_API_KEY` | API Key 环境变量名 |
 | `AUTOPOC_CODEX_REASONING_EFFORT` | 空 | `minimal` \| `low` \| `medium` \| `high` |
 | `AUTOPOC_CODEX_TIMEOUT_DISCOVER` | `1800` | discover 超时（秒） |

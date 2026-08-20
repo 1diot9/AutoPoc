@@ -1,6 +1,6 @@
 # AutoPoc — AI Agent 指引
 
-本机单用户工具：发现 Java / Node.js / Python 漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei（可选补跑 Enten exp 与自定义单文件产物）。
+本机单用户工具：发现可 Docker 复现的组件漏洞 → Docker 靶场 → 复现并产出报告 / PoC / Nuclei（可选补跑 Enten exp 与自定义单文件产物）。Java / Node.js / Python / PHP 走远程调试 MCP；其它语言依赖模型自身能力做基础搭场与复现。
 
 ---
 
@@ -37,7 +37,7 @@ AutoPoc/
 │   └── discover/            # discover 补漏：GHSA 爬虫脚本（供 NL 第二轮 Codex 调用）
 ├── autopoc-kb-cli/          # 可移植 kb CLI（标准库，仅扫 kb/，对齐 MCP）
 ├── kb/                      # 可提交知识库种子（completed 产物；gitignore 不忽略）
-│   └── {slug}/              # meta.json + report/poc/nuclei/exp（闭源含 docs/）
+│   └── {slug}/              # meta.json + report/poc/nuclei/exp/docker（闭源含 docs/）
 ├── data/                    # 运行时数据（勿提交敏感产物）
 │   ├── app.db
 │   ├── jobs/{job_id}/...
@@ -56,7 +56,7 @@ AutoPoc/
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
-| `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json` |
+| `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json`、Dockerfile（公开镜像也写 `FROM repo:tag`） |
 | `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`（Enten `exp/` 与自定义产物为可选补跑） |
 
 **开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。闭源不变。
@@ -82,7 +82,7 @@ AutoPoc/
 
 **PoC Memory v2**：`data/memory/poc/v2/{component}/entries/*.json` 下按组件存不可变、可筛选的诊断条目；poc 开跑仅将与当前组件、运行时、漏洞类型、验证版本匹配的最多 3 条复制到本轮私有 `_memory/` 视图并注入相对路径，Agent 必须先核验适用条件。仅在本漏洞曾失败/接续后成功时生成工作目录 `memory_candidate.json`；只有 **Reviewer 正常通过** 后 pipeline 才验证并原子发布。条目只含适用范围、无害验证信号、易错点和不适用条件；不得存 CVE 专属 payload/链、命令、端点或靶场假设。未知组件不共享 Memory。
 
-**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Observer 的墙钟与 token）；抽检 `python scripts/metrics/eval_baseline.py`；汇总 `python scripts/metrics/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
+**实验指标**：`data/metrics/events.jsonl`（含 docker / Worker / Reviewer / Tools Builder / Observer 的墙钟与 token）；抽检 `python scripts/metrics/eval_baseline.py`；汇总 `python scripts/metrics/eval_metrics.py`（含 `avg_tokens_*`，其中 `avg_tokens_observer` = 仅 Observer 独立 LLM；打断后 resume 计入 Worker）；设置中的 `metrics_cohort` 写入 auto summary。
 
 ### Benchmark 跑分
 
@@ -101,12 +101,16 @@ AutoPoc/
 | Java / JVM | JVM 库、Java 中间件 | JDWP（`jdwp_*`，常见 5005） | `Java-debug-mcp` |
 | Node.js | npm 包、Node 中间件/框架 | `--inspect`（`inspect_*`，常见 9229） | `Node-debug-mcp` |
 | Python | PyPI 包、Django/Flask/FastAPI 等 | debugpy（`debugpy_*`，常见 5678） | `Python-debug-mcp` |
+| PHP | Composer/Packagist、ThinkPHP/Laravel 等 | Xdebug 3 反向连接（`xdebug_client_port`，常见 9003） | `Php-debug-mcp` |
+| 其它（Go / Ruby / Rust / .NET / C/C++ 等） | 可 Docker 化的库、中间件、网络服务 | 不启用远程调试口 | 无 debug MCP；PoC 用 HTTP/TCP、`docker exec`、日志 |
 
-- `env.json` 应写明 `runtime`: `java` | `nodejs` | `python`，并按运行时填充对应调试端口。
+- `env.json` 应写明 `runtime`：有调试 MCP 时必须为 `java` | `nodejs` | `python` | `php`；其它语言用短 slug（`go` / `ruby` / `rust` / `dotnet` / `c` / `cpp` 等），并按运行时填充对应调试端口（仅前四者）。
+- **PHP / Xdebug**：调试器（`Php-debug-mcp` `debug_attach`）在**宿主机**监听；容器内 `xdebug.client_host=host.docker.internal`（Linux 可加 `host-gateway`）、`xdebug.client_port` 与 `env.json` → `xdebug_client_port` 一致。不要把该端口当成容器 publish 的 JDWP 式映射。
+- **Codex MCP 注入**：每次 `codex exec` 用 `-c mcp_servers.*.enabled` 按阶段/运行时白名单注入，**不**把 `~/.codex/config.toml` 里其它 MCP 全量带进本次会话。定义优先读 Codex 配置，缺则 `~/.cursor/mcp.json`。仅开源 poc 按 `runtime` 注入对应 debug MCP（java/nodejs/python/php；Java 另含已配置的 `jndi-exp` / `fastjson-toolkit-http`）。discover / docker / review / Tools Builder / 补产出 / 闭源 poc / 未知 runtime **不注入 MCP**（含不注入 `autopoc-vuln-kb`）。
 - **容器命名**（强制）：主服务 `autopoc-{slug}`，附属 `autopoc-{slug}-{service}`（如 `-mysql` / `-postgres`）；`slug` 优先为小写 CVE（`cve-2024-42681`），否则为 identifier 规范化结果。docker 阶段会把约定写入 `vuln.json` → `naming`。
-- PoC 阶段应优先用匹配的 debug MCP 做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；交付物仍是通用 Python PoC。
+- PoC 阶段：有匹配 debug MCP 时优先做动态分析（断点、调用栈、作用域、表达式求值）；Python 容器靶场优先 `debug_attach_tcp`；PHP 靶场用 `Php-debug-mcp` `debug_attach`（Xdebug 反向连接）。无 debug MCP 时不要空等调试器，用公开 PoC + 靶场 HTTP/TCP + 容器内观察完成复现。交付物仍是通用 Python PoC。
 - **Java 宿主工具**（`tools/java/`）：JNDI / LDAP 回连等复现优先用仓库内工具（如 `JNDIInject-*.jar`），勿临时下载同类工具；提示词见 `poc.md` / `poc_resume_*.md`，流水线会注入该目录绝对路径。
-- **Discover GHSA 脚本**（`tools/discover/ghsa_crawl.py`）：NL Pass2 由 Codex 调用；近 3 年 GitHub Advisories（maven/npm/pip），相对 `vulnerabilities.json` / `known_vulnerabilities.json` 去重，输出 `ghsa_new.json`。
+- **Discover GHSA 脚本**（`tools/discover/ghsa_crawl.py`）：NL Pass2 由 Codex 调用；近 3 年 GitHub Advisories（默认 maven/npm/pip/composer/go/nuget/rubygems/rust），相对 `vulnerabilities.json` / `known_vulnerabilities.json` 去重，输出 `ghsa_new.json`。
 - **漏洞库 MCP**（`autopoc-vuln-kb`）：定组件/类型后查 completed 知识库（**不做指纹**）；不知组件标签时先 `list_components`（可 `q` 模糊）→ `search_vulns`（固定 completed，严重度默认 critical）→ `run_nuclei`（后台扫描，立刻返回 job_id）→ `get_nuclei_result`（轮询；运行中仅 status=running，全部完成后才返回 results；模板由项目 PoC 阶段编写，MCP 不负责补覆盖）→ `get_poc_meta`（可运行脚本与 CLI flag）→ `run_poc`（后台执行，立刻返回 job_id；按 flag 键传参，仅授权目标）→ `get_poc_result`（轮询 stdout/stderr/exit_code）→ `get_vuln` / `get_artifact`（读报告与 PoC，自行适配）。stdio 本机 / HTTP 团队共用；**不要**用本机绝对路径 `Read`。启动：前端「设置 → 漏洞库 MCP」，或 `./scripts/kb/vuln-kb-mcp.sh`（Linux/macOS）/ `scripts\kb\vuln-kb-mcp.cmd`（Windows）；HTTP：`--transport http`，见 README。
 - **漏洞库 CLI**（`autopoc-kb`）：与 MCP 同能力；**独立包** [`autopoc-kb-cli/`](autopoc-kb-cli/) 仅扫可移植 `kb/`（`--kb-dir` 默认 `./kb`，或 `AUTOPOC_KB_DIR`；零 backend / `app.db` 依赖）。子命令 `list-components` / `search-vulns` / `get-vuln` / `get-artifact` / `get-poc-meta` / `run-poc` / `get-poc-result` / `run-nuclei` / `get-nuclei-result`。**`run-poc` / `run-nuclei` 只返回 `job_id`，须手动 `get-*-result` 轮询**（可选 `--wait`）。入口：`./autopoc-kb-cli/autopoc-kb.sh`。仅对已授权目标使用。
 
@@ -117,7 +121,7 @@ data/jobs/{job_id}/
   docs/            # 闭源任务上传文档
   discover/
   vulns/{vuln_id}/
-    docker/          # env.json；failure_reason.md（conclude 落盘，接续引用，completed 删除）
+    docker/          # env.json；Dockerfile（公开镜像也须落盘）；failure_reason.md（conclude 落盘，接续引用，completed 删除）
     poc/             # result.json；failure_reason.md（同上）
     nuclei/
     exp/             # Enten：{组件名}/xxx.go + xxx.yml
@@ -262,8 +266,8 @@ frontend/src/
 
 ## 知识库贡献（`kb/`）
 
-- **贡献流程**：本机导出 zip → `./scripts/kb/merge-kb.sh <export.zip>` 合并进仓库根 `autopoc-kb-completed.zip`（stdout 打印新增漏洞清单；按 `identifier` 补缺，默认不覆盖）→ 审阅脱敏后 PR 该种子 zip。细则见 `kb/README.md`。
-- 条目布局：`kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei；可选 exp；闭源另含 `docs/`）。
+- **贡献流程**：本机导出 zip → `./scripts/kb/merge-kb.sh <export.zip>` 合并进仓库根 `autopoc-kb-completed.zip`（stdout 打印新增漏洞清单；按 `identifier` 补缺，默认不覆盖）→ 审阅脱敏后 PR 该种子 zip。细则见 `docs/kb.md`。
+- 条目布局：`kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei；开源含 `docker/` 靶场；可选 exp；闭源另含 `docs/`）。
 - 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。
 - 本机入库：`POST /api/kb/import`（zip）、`POST /api/kb/sync-repo`（扫描仓库 `kb/`）；启动时补缺同步。按 `identifier` 去重，默认不覆盖已有 completed。
 - **首次空库**：若 `vulnerabilities` 表为空且仓库根存在 `autopoc-kb-completed.zip`（与「导出知识库」同名），启动时自动导入一次；已有漏洞数据则跳过。
