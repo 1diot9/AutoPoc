@@ -109,6 +109,7 @@ class DockerEnv(Base):
     inspect_container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     debugpy_host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     debugpy_container_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    xdebug_client_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     runtime: Mapped[str | None] = mapped_column(String(32), nullable=True)
     target_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     memory_limit: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -357,6 +358,8 @@ def _migrate_docker_envs() -> None:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN debugpy_host_port INTEGER"))
         if "debugpy_container_port" not in names:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN debugpy_container_port INTEGER"))
+        if "xdebug_client_port" not in names:
+            conn.execute(text("ALTER TABLE docker_envs ADD COLUMN xdebug_client_port INTEGER"))
         if "runtime" not in names:
             conn.execute(text("ALTER TABLE docker_envs ADD COLUMN runtime VARCHAR(32)"))
         conn.commit()

@@ -23,6 +23,7 @@
 - JDWP：127.0.0.1:5005
 - （Node 靶场则写 Inspect：127.0.0.1:9229，并注明可用 Node-debug-mcp）
 - （Python 靶场则写 debugpy：127.0.0.1:5678，并注明可用 Python-debug-mcp / `debug_attach_tcp`）
+- （PHP 靶场则写 Xdebug 反向连接：宿主机 127.0.0.1:9003，并注明可用 Php-debug-mcp / `debug_attach`；容器 `xdebug.client_host=host.docker.internal`）
 
 ## 复现步骤
 1. 启动容器

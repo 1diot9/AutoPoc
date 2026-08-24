@@ -34,6 +34,7 @@ class DockerEnvOut(BaseModel):
     inspect_container_port: int | None = None
     debugpy_host_port: int | None = None
     debugpy_container_port: int | None = None
+    xdebug_client_port: int | None = None
     runtime: str | None = None
     target_url: str | None
     memory_limit: str | None
@@ -132,6 +133,7 @@ class VulnerabilityListOut(BaseModel):
     status: str
     updated_at: datetime
     target_url: str | None = None
+    runtime: str | None = None
     job_mode: str | None = None
     review_forced_pass: bool = False
 
@@ -523,6 +525,7 @@ class TokenDailyPointOut(BaseModel):
     avg_docker: float | None = None
     avg_poc: float | None = None
     avg_review: float | None = None
+    avg_tools_builder: float | None = None
     avg_observer: float | None = None
     avg_total: float | None = None
     avg_input: float | None = None
@@ -532,6 +535,7 @@ class TokenDailyPointOut(BaseModel):
     n_docker: int = 0
     n_poc: int = 0
     n_review: int = 0
+    n_tools_builder: int = 0
     n_observer: int = 0
     n_total: int = 0
 

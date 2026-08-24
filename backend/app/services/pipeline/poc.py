@@ -11,6 +11,7 @@ from ...config import ROOT_DIR, settings
 from ...models import AppSettings, Artifact, PhaseRun, SessionLocal, Vulnerability
 from .. import paths, poc_memory
 from ..aliases import parse_aliases
+from ..codex_mcp import mcp_allowlist_for
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
@@ -33,6 +34,7 @@ from .util import (
     poc_incomplete_reason,
     poc_is_completed,
     poc_resume_prompt_file,
+    snapshot_docker_env,
 )
 
 
@@ -146,25 +148,7 @@ class PocMixin:
             db.commit()
             run_id = run.id
 
-            env_meta = {}
-            if vuln.docker_env:
-                env_meta = {
-                    "image": vuln.docker_env.image,
-                    "container_id": vuln.docker_env.container_id,
-                    "container_name": vuln.docker_env.container_name,
-                    "host_port": vuln.docker_env.host_port,
-                    "container_port": vuln.docker_env.container_port,
-                    "jdwp_host_port": vuln.docker_env.jdwp_host_port,
-                    "jdwp_container_port": vuln.docker_env.jdwp_container_port,
-                    "inspect_host_port": vuln.docker_env.inspect_host_port,
-                    "inspect_container_port": vuln.docker_env.inspect_container_port,
-                    "debugpy_host_port": vuln.docker_env.debugpy_host_port,
-                    "debugpy_container_port": vuln.docker_env.debugpy_container_port,
-                    "runtime": vuln.docker_env.runtime,
-                    "target_url": vuln.docker_env.target_url,
-                    "status": vuln.docker_env.status,
-                    "notes": vuln.docker_env.compose_or_run_notes,
-                }
+            env_meta = snapshot_docker_env(vuln.docker_env)
             if is_closed:
                 env_meta.setdefault("accepted", True)
                 env_meta.setdefault("status", "external")
@@ -489,6 +473,14 @@ class PocMixin:
                 cancel_event=cancel_event,
                 observer=observer_cfg,
                 llm=resolve_role_llm_from_db("worker"),
+                mcp_allowlist=mcp_allowlist_for(
+                    phase="poc",
+                    runtime=None
+                    if is_closed
+                    else (
+                        env_meta.get("runtime") if isinstance(env_meta, dict) else None
+                    ),
+                ),
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):

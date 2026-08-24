@@ -167,6 +167,7 @@ def list_vulns(
             status=r.status,
             updated_at=r.updated_at,
             target_url=r.docker_env.target_url if r.docker_env else None,
+            runtime=r.docker_env.runtime if r.docker_env else None,
             job_mode=r.job.mode if r.job else None,
         )
         for r in rows

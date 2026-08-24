@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from ...config import settings
 from ...models import AppSettings, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
+from ..codex_mcp import mcp_allowlist_for
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
@@ -144,6 +145,7 @@ class ReviewMixin:
                 on_session=persist_session,
                 cancel_event=cancel_event,
                 llm=resolve_role_llm_from_db("reviewer"),
+                mcp_allowlist=mcp_allowlist_for(phase="review"),
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):

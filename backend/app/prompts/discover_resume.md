@@ -10,9 +10,9 @@ You are continuing an interrupted AutoPoc discover session (**pass 1** — Codex
 - **Do not** run `tools/discover/ghsa_crawl.py` here — GHSA supplement is a separate pipeline pass after this resume finishes.
 
 ## Goals (unchanged)
-1. Finish discovering Java, Node.js, or Python vulnerabilities matching `input.json`, focusing on **new** CVEs not in `known_cves`.
+1. Finish discovering vulnerabilities matching `input.json` that AutoPoc can later reproduce in Docker, focusing on **new** CVEs not in `known_cves`. Language is not limited to Java / Node.js / Python / PHP.
 2. Write / update `vulnerabilities.json` with the schema below (prefer newly found entries; pipeline dedupes by CVE).
-3. Prefer high-signal entries; only Java (JVM), Node.js (npm), or Python (PyPI / Django/Flask/FastAPI etc.) ecosystem.
+3. Prefer high-signal, remotely exploitable entries (libraries, middleware, web apps, network services). Skip kernel / firmware / mobile-only / Windows-GUI-only issues.
 
 ## vulnerabilities.json schema
 ```json

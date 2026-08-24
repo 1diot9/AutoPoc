@@ -162,6 +162,7 @@ def reset_vuln_to_initial(db: Session, vuln_id: int) -> VulnResetResult:
             env.inspect_container_port = None
             env.debugpy_host_port = None
             env.debugpy_container_port = None
+            env.xdebug_client_port = None
             env.runtime = None
             env.target_url = target
             env.memory_limit = None

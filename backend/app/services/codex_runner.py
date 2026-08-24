@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ..config import settings
 from .commentary_watchdog import CommentaryLoopWatchdog
@@ -104,6 +104,13 @@ def _looks_like_rate_limit(text: str) -> bool:
     if "rate limit" in t and ("exceed" in t or "429" in t or "error" in t):
         return True
     if "429" in t and ("too many" in t or "rate" in t):
+        return True
+    # 阿里云 MaaS 等：ServiceUnavailable + capacity / throttle
+    if "throttl" in t:
+        return True
+    if "system capacity" in t:
+        return True
+    if "serviceunavailable" in t or "service unavailable" in t:
         return True
     return False
 
@@ -442,6 +449,7 @@ def _build_cmd(
     *,
     output_file: Path | None = None,
     llm: ResolvedLlm | None = None,
+    mcp_allowlist: Sequence[str] | None = None,
 ) -> list[str]:
     """构造 codex CLI 命令（对齐 codex-cli skill）。
 
@@ -449,8 +457,9 @@ def _build_cmd(
     - resume：``codex exec resume <session> [opts] -- <prompt>``
       - resume **不支持** ``--cd``，工作目录由 Popen cwd 保证
       - prompt 必须用 ``--`` 分隔，避免 prompt 内 ``--xxx`` 被当选项
-      - 两阶段 ``-c`` 配置块逐字一致
+      - 两阶段 ``-c`` 配置块逐字一致（含 MCP 白名单）
     """
+    from .codex_mcp import mcp_config_overrides
     from .llm_settings import prepare_llm_for_codex
 
     llm = prepare_llm_for_codex(llm)
@@ -475,6 +484,8 @@ def _build_cmd(
         cmd += ["--model", model]
 
     for override in _provider_config_overrides(llm):
+        cmd += ["-c", override]
+    for override in mcp_config_overrides(mcp_allowlist):
         cmd += ["-c", override]
 
     if output_file is not None:
@@ -681,11 +692,14 @@ class CodexRunner:
         observer: ObserverConfig | None = None,
         llm: ResolvedLlm | None = None,
         chat_only: bool = False,
+        mcp_allowlist: Sequence[str] | None = None,
     ) -> CodexResult:
         """跑一轮 Codex。
 
         chat_only=True：底部输入框空闲接续对话，整段 run 仅为用户消息，
         结束后不自动续跑阶段 Goals（调用方也不应据此改漏洞状态）。
+        mcp_allowlist：本次注入的 MCP 名；None 视为空（禁用用户配置中的其它 MCP）。
+        exec / resume / conclude 必须使用同一白名单，``-c`` 才能逐字一致。
         """
         on_event: Callable[[dict[str, Any]], None] | None = None
         if vuln_id is not None and job_id is not None:
@@ -793,6 +807,7 @@ class CodexRunner:
                     observer_interrupts_remaining=max_interrupts - intervenes,
                     llm=llm,
                     active=handle,
+                    mcp_allowlist=mcp_allowlist,
                 )
                 _accumulate_tokens(result)
                 if result.stdout:
@@ -1041,6 +1056,7 @@ class CodexRunner:
                         cancel_event=cancel_event,
                         llm=llm,
                         active=handle,
+                        mcp_allowlist=mcp_allowlist,
                     )
                     _accumulate_tokens(conclude)
                     if conclude.cancelled or (
@@ -1179,6 +1195,7 @@ class CodexRunner:
         observer_interrupts_remaining: int = 0,
         llm: ResolvedLlm | None = None,
         active: _ActiveRun | None = None,
+        mcp_allowlist: Sequence[str] | None = None,
     ) -> CodexResult:
         cwd.mkdir(parents=True, exist_ok=True)
         out_file = cwd / f".codex_last_message_{stream_label.replace(':', '_')}.txt"
@@ -1188,7 +1205,23 @@ class CodexRunner:
             except OSError:
                 pass
 
-        cmd = _build_cmd(prompt, cwd, session_id, output_file=out_file, llm=llm)
+        cmd = _build_cmd(
+            prompt,
+            cwd,
+            session_id,
+            output_file=out_file,
+            llm=llm,
+            mcp_allowlist=mcp_allowlist,
+        )
+        if on_event and not session_id:
+            from .codex_mcp import describe_mcp_allowlist
+
+            on_event(
+                {
+                    "kind": "system",
+                    "text": describe_mcp_allowlist(mcp_allowlist),
+                }
+            )
         env = os.environ.copy()
         if llm is not None and (llm.api_key or "").strip():
             env_key = (llm.env_key or "OPENAI_API_KEY").strip() or "OPENAI_API_KEY"

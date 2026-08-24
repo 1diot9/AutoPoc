@@ -34,7 +34,7 @@ def phase_attempt_counts(db: Session, vuln_id: int) -> dict[str, int]:
         .filter(PhaseRun.vulnerability_id == vuln_id)
         .all()
     )
-    counts = {"docker": 0, "poc": 0, "review": 0}
+    counts = {"docker": 0, "poc": 0, "review": 0, "tools_builder": 0}
     for phase, _status in rows:
         key = str(phase or "")
         if key in counts:
@@ -48,7 +48,12 @@ def phase_durations_seconds(db: Session, vuln_id: int) -> dict[str, float]:
         .filter(PhaseRun.vulnerability_id == vuln_id)
         .all()
     )
-    totals: dict[str, float] = {"docker": 0.0, "poc": 0.0, "review": 0.0}
+    totals: dict[str, float] = {
+        "docker": 0.0,
+        "poc": 0.0,
+        "review": 0.0,
+        "tools_builder": 0.0,
+    }
     for run in rows:
         key = str(run.phase or "")
         if key not in totals:
@@ -72,6 +77,7 @@ def phase_tokens(db: Session, vuln_id: int) -> dict[str, int]:
         "docker": int((phases.get("docker") or {}).get("total") or 0),
         "poc": int((phases.get("poc") or {}).get("total") or 0),
         "review": int((phases.get("review") or {}).get("total") or 0),
+        "tools_builder": int((phases.get("tools_builder") or {}).get("total") or 0),
         "observer": int((phases.get("observer") or {}).get("total") or 0),
     }
 
@@ -103,14 +109,15 @@ def _merge_token_io(dst: dict[str, int], src: dict[str, Any] | None) -> None:
 def phase_tokens_detail(db: Session, vuln_id: int) -> dict[str, Any]:
     """按阶段与 LLM 角色汇总 input / output / cached（多次 attempt 求和）。
 
-    - phases: docker / poc / review / observer
-    - roles: worker(=docker+poc Worker Codex) / reviewer / observer
-    - total: 全角色合计（observer 与 worker/reviewer 不重叠）
+    - phases: docker / poc / review / tools_builder / observer
+    - roles: worker(=docker+poc) / reviewer / tools_builder / observer
+    - total: 全角色合计（observer 与其它角色不重叠）
     """
     phases = {
         "docker": _empty_token_io(),
         "poc": _empty_token_io(),
         "review": _empty_token_io(),
+        "tools_builder": _empty_token_io(),
         "observer": _empty_token_io(),
     }
     rows = (
@@ -120,7 +127,7 @@ def phase_tokens_detail(db: Session, vuln_id: int) -> dict[str, Any]:
     )
     for run in rows:
         key = str(run.phase or "")
-        if key in ("docker", "poc", "review"):
+        if key in ("docker", "poc", "review", "tools_builder"):
             tin = int(run.tokens_input or 0)
             tout = int(run.tokens_output or 0)
             tcached = int(run.tokens_cached or 0)
@@ -144,6 +151,7 @@ def phase_tokens_detail(db: Session, vuln_id: int) -> dict[str, Any]:
     roles = {
         "worker": _empty_token_io(),
         "reviewer": dict(phases["review"]),
+        "tools_builder": dict(phases["tools_builder"]),
         "observer": dict(phases["observer"]),
     }
     _merge_token_io(roles["worker"], phases["docker"])
@@ -182,14 +190,17 @@ def record_vuln_outcome(
         "duration_docker_s": round(durations["docker"], 2),
         "duration_poc_s": round(durations["poc"], 2),
         "duration_review_s": round(durations["review"], 2),
+        "duration_tools_builder_s": round(durations["tools_builder"], 2),
         "tokens_docker": tokens["docker"],
         "tokens_poc": tokens["poc"],
         "tokens_review": tokens["review"],
+        "tokens_tools_builder": tokens["tools_builder"],
         "tokens_observer": tokens["observer"],
         "tokens_total": (
             tokens["docker"]
             + tokens["poc"]
             + tokens["review"]
+            + tokens["tools_builder"]
             + tokens["observer"]
         ),
     }
@@ -267,6 +278,13 @@ def summarize_events(*, limit: int = 5000) -> dict[str, Any]:
         "avg_tokens_review": _avg(
             [float(e["tokens_review"]) for e in completed if e.get("tokens_review") is not None]
         ),
+        "avg_tokens_tools_builder": _avg(
+            [
+                float(e["tokens_tools_builder"])
+                for e in completed
+                if e.get("tokens_tools_builder") is not None
+            ]
+        ),
         "avg_tokens_observer": _avg(
             [
                 float(e["tokens_observer"])
@@ -340,6 +358,7 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             "docker": [],
             "poc": [],
             "review": [],
+            "tools_builder": [],
             "observer": [],
             "total": [],
             "input": [],
@@ -356,7 +375,7 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             .filter(
                 PhaseRun.finished_at.isnot(None),
                 PhaseRun.finished_at >= start,
-                PhaseRun.phase.in_(("docker", "poc", "review")),
+                PhaseRun.phase.in_(("docker", "poc", "review", "tools_builder")),
             )
             .all()
         )
@@ -375,7 +394,12 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             total = run.tokens_total
             if total is None:
                 total = tin + tout if (tin or tout) else None
-            if total is not None and phase in ("docker", "poc", "review"):
+            if total is not None and phase in (
+                "docker",
+                "poc",
+                "review",
+                "tools_builder",
+            ):
                 buckets[day][phase].append(float(total))
                 buckets[day]["total"].append(float(total))
                 if tin or tout or total:
@@ -416,6 +440,7 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
                 "avg_docker": _avg(b["docker"]),
                 "avg_poc": _avg(b["poc"]),
                 "avg_review": _avg(b["review"]),
+                "avg_tools_builder": _avg(b["tools_builder"]),
                 "avg_observer": _avg(b["observer"]),
                 "avg_total": _avg(b["total"]),
                 "avg_input": _avg(b["input"]),
@@ -425,6 +450,7 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
                 "n_docker": len(b["docker"]),
                 "n_poc": len(b["poc"]),
                 "n_review": len(b["review"]),
+                "n_tools_builder": len(b["tools_builder"]),
                 "n_observer": len(b["observer"]),
                 "n_total": len(b["total"]),
             }

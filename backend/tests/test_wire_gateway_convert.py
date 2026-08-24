@@ -10,6 +10,7 @@ from app.services.wire_gateway.convert import (
     build_responses_request,
     chat_chunk_to_response_events,
     chat_response_to_responses,
+    chat_usage_to_responses_usage,
     input_to_messages,
     messages_to_input,
     responses_to_chat_message,
@@ -146,9 +147,33 @@ class TestChatResponseToResponses(unittest.TestCase):
         self.assertEqual(resp["output"][0]["type"], "message")
         self.assertEqual(resp["output"][0]["content"][0]["text"], "OK")
         self.assertEqual(resp["usage"]["input_tokens"], 3)
+        self.assertEqual(resp["usage"]["input_tokens_details"]["cached_tokens"], 0)
 
         chat_back = responses_to_chat_message(resp)
         self.assertEqual(chat_back["choices"][0]["message"]["content"], "OK")
+
+    def test_cached_tokens_from_prompt_tokens_details(self) -> None:
+        chat = {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "OK"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "total_tokens": 1500,
+                "prompt_tokens_details": {"cached_tokens": 800},
+            },
+        }
+        resp = chat_response_to_responses(chat, model="glm-5.2", resp_id="resp_c")
+        self.assertEqual(resp["usage"]["input_tokens"], 1200)
+        self.assertEqual(resp["usage"]["output_tokens"], 300)
+        self.assertEqual(resp["usage"]["input_tokens_details"]["cached_tokens"], 800)
+
+        chat_back = responses_to_chat_message(resp)
+        self.assertEqual(chat_back["usage"]["prompt_tokens_details"]["cached_tokens"], 800)
 
     def test_tool_calls_are_top_level_output_items(self) -> None:
         chat = {
@@ -215,6 +240,30 @@ class TestStreamTranslator(unittest.TestCase):
         text = completed["output"][0]["content"][0]["text"]
         self.assertEqual(text, "Hello")
 
+    def test_cached_tokens_on_final_usage_chunk(self) -> None:
+        chunks = [
+            {
+                "choices": [
+                    {"delta": {"content": "Hi"}, "finish_reason": "stop"}
+                ]
+            },
+            {
+                "usage": {
+                    "prompt_tokens": 1200,
+                    "completion_tokens": 2,
+                    "total_tokens": 1202,
+                    "prompt_tokens_details": {"cached_tokens": 800},
+                }
+            },
+        ]
+        events = chat_chunk_to_response_events(chunks, model="m", resp_id="resp_c")
+        completed = events[-1]["response"]
+        self.assertEqual(completed["usage"]["input_tokens"], 1200)
+        self.assertEqual(completed["usage"]["output_tokens"], 2)
+        self.assertEqual(
+            completed["usage"]["input_tokens_details"]["cached_tokens"], 800
+        )
+
     def test_tool_call_stream_top_level(self) -> None:
         chunks = [
             {
@@ -265,6 +314,44 @@ class TestStreamTranslator(unittest.TestCase):
         )
         self.assertEqual(fc["name"], "ping")
         self.assertEqual(fc["arguments"], "{}")
+
+
+class TestChatUsageToResponsesUsage(unittest.TestCase):
+    def test_openai_and_glm_details(self) -> None:
+        usage = chat_usage_to_responses_usage(
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+                "total_tokens": 110,
+                "prompt_tokens_details": {"cached_tokens": 80},
+            }
+        )
+        self.assertEqual(usage["input_tokens"], 100)
+        self.assertEqual(usage["input_tokens_details"]["cached_tokens"], 80)
+
+    def test_deepseek_prompt_cache_hit_tokens(self) -> None:
+        usage = chat_usage_to_responses_usage(
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+                "prompt_cache_hit_tokens": 60,
+            }
+        )
+        self.assertEqual(usage["input_tokens_details"]["cached_tokens"], 60)
+
+    def test_cache_write_tokens_passthrough(self) -> None:
+        usage = chat_usage_to_responses_usage(
+            {
+                "prompt_tokens": 100,
+                "completion_tokens": 1,
+                "prompt_tokens_details": {
+                    "cached_tokens": 40,
+                    "cache_write_tokens": 20,
+                },
+            }
+        )
+        self.assertEqual(usage["input_tokens_details"]["cached_tokens"], 40)
+        self.assertEqual(usage["input_tokens_details"]["cache_write_tokens"], 20)
 
 
 class TestMessagesToInput(unittest.TestCase):
@@ -330,7 +417,9 @@ class TestPrepareLlmForCodex(unittest.TestCase):
         self.assertEqual(out.model, "glm-5.2")
         self.assertEqual(out.api_key, "sk-test")
         self.assertIn("wire_gateway", out.source)
-        self.assertTrue(wire_gateway_manager.stats().get("running"))
+        # 路由已注册即可；端口可能被本机已有进程占用
+        route_id = out.base_url.rstrip("/").split("/")[-2]
+        self.assertIsNotNone(wire_gateway_manager.get_route(route_id))
 
 
 if __name__ == "__main__":

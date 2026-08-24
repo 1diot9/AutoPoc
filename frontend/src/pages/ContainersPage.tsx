@@ -36,6 +36,7 @@ const PHASE_SERIES = [
   { key: 'avg_docker', name: 'Docker', color: '#38bdf8' },
   { key: 'avg_poc', name: 'Worker', color: '#a78bfa' },
   { key: 'avg_review', name: 'Reviewer', color: '#34d399' },
+  { key: 'avg_tools_builder', name: 'Tools Builder', color: '#fb7185' },
   { key: 'avg_observer', name: 'Observer', color: '#fbbf24' },
   { key: 'avg_total', name: '总体', color: '#f87171' },
 ] as const
@@ -54,6 +55,7 @@ type ChartRow = {
   avg_docker: number | null
   avg_poc: number | null
   avg_review: number | null
+  avg_tools_builder: number | null
   avg_observer: number | null
   avg_total: number | null
   avg_input: number | null
@@ -69,6 +71,7 @@ function toChartRows(series: TokenDailyPoint[]): ChartRow[] {
     avg_docker: p.avg_docker,
     avg_poc: p.avg_poc,
     avg_review: p.avg_review,
+    avg_tools_builder: p.avg_tools_builder ?? null,
     avg_observer: p.avg_observer,
     avg_total: p.avg_total,
     avg_input: p.avg_input ?? null,
@@ -144,6 +147,7 @@ export default function ContainersPage() {
           r.avg_docker != null ||
           r.avg_poc != null ||
           r.avg_review != null ||
+          r.avg_tools_builder != null ||
           r.avg_observer != null ||
           r.avg_total != null ||
           r.avg_input != null ||
@@ -328,7 +332,7 @@ export default function ContainersPage() {
           <CardDescription>
             {tokenMode === 'io'
               ? '按阶段结束日（UTC）统计日均输入 / 输出 / 合计；右轴为缓存命中率（缓存 ⊆ 输入）'
-              : '按阶段结束日（UTC）统计 docker / Worker / Reviewer / Observer 与总体日均 token'}
+              : '按阶段结束日（UTC）统计 docker / Worker / Reviewer / Tools Builder / Observer 与总体日均 token'}
           </CardDescription>
           <CardAction>
             <div className="flex items-center gap-2 flex-wrap">

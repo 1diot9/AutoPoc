@@ -7,6 +7,9 @@ import re
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+")
 _COMPONENT_GENERIC = frozenset(
     {
+        "php",
+        "composer",
+        "packagist",
         "java",
         "jvm",
         "node",

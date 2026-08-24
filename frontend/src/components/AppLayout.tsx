@@ -29,7 +29,7 @@ export default function AppLayout() {
               Auto<span className="text-primary">Poc</span>
             </span>
             <span className="text-xs text-muted-foreground hidden sm:inline">
-              Java / Node.js / Python 漏洞建档 · Docker 靶场 · POC / Nuclei
+              多语言漏洞建档 · Docker 靶场 · POC / Nuclei
             </span>
           </NavLink>
           <div className="flex items-center gap-2">

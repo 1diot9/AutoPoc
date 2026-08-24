@@ -384,6 +384,12 @@ def _usage_from_response(data: dict[str, Any]) -> tuple[int, int, int]:
         details = usage.get("prompt_tokens_details")
         if isinstance(details, dict) and details.get("cached_tokens") is not None:
             cached = details.get("cached_tokens")
+    if cached is None:
+        cached = usage.get("prompt_cache_hit_tokens")
+    if cached is None:
+        cached = usage.get("cache_read_input_tokens")
+    if cached is None:
+        cached = usage.get("cached_tokens")
     try:
         return int(tin or 0), int(tout or 0), int(cached or 0)
     except (TypeError, ValueError):

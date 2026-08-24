@@ -20,10 +20,10 @@ If a **PoC memory catalog** section is present, read only its listed `_memory/*.
    - `../nuclei/*.yaml`：**先搜公开规则**（[nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) / 本地 `nuclei -tl`），适配落入目录；无可用公开规则再自建。命名：`{组件名}-{cve-id}.yaml`（全小写连字符）；无 CVE 用 `{组件名}-{描述}.yaml`
 2. After artifacts exist, smoke-test against the lab (`target_url` / host ports in `env.json`) if not yet proven.
 3. **Update `result.json` before finishing** — set honest `reproduction_result` and `nuclei_result` from **current** evidence.
-4. Remote debugging MCPs remain available if helpful (match `runtime` / debug ports in `env.json`):
-   - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)
+4. Remote debugging MCPs remain available **only** when `runtime` is java / nodejs / python / php (match debug ports in `env.json`):
+   - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)；PHP → `Php-debug-mcp` (`debug_attach` on `xdebug_client_port`，Xdebug 反向连接)
+   - Other runtimes: skip the debugger; finish artifacts via lab HTTP/TCP + `docker exec` / logs.
 5. Java JNDI / LDAP-callback work: prefer AutoPoc `tools/java/` (absolute path in **Context files**), e.g. `JNDIInject-1.3-SNAPSHOT.jar` — do not download alternate JNDI servers if this jar works. PoC deliverable stays generic Python.
-6. If `autopoc-vuln-kb` is available and you still need reference, use `search_vulns` / `run_nuclei` + `get_nuclei_result` (this lab only) / `get_artifact` (paginate); adapt — do not copy verbatim.
 
 ## PoC — generic verification script (mandatory)
 - PoC is a **generic verification script** (CLI target args), **not** container-lab-only.

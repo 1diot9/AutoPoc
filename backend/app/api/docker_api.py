@@ -13,10 +13,16 @@ from ..schemas import (
     DockerStopItemOut,
     DockerStopRequest,
 )
+from ..services import paths
 from ..services.docker_service import build_target_url, docker_service
 from ..services.image_cleaner import normalize_mode, run_cleanup
 from ..services.lab_ports import any_host_ports_in_use
-from ..services.lab_recreate import LabRecreateError, recreate_and_start
+from ..services.lab_recreate import (
+    LabRecreateError,
+    find_lab_compose_file,
+    find_lab_dockerfile,
+    recreate_and_start,
+)
 
 router = APIRouter(prefix="/api/docker", tags=["docker"])
 
@@ -200,6 +206,7 @@ def _apply_port_fields(env: DockerEnv, result: dict) -> None:
         "jdwp_host_port",
         "inspect_host_port",
         "debugpy_host_port",
+        "xdebug_client_port",
     ):
         if field in result and result[field] is not None:
             setattr(env, field, result[field])
@@ -222,7 +229,13 @@ def start_container(vuln_id: int, db: Session = Depends(get_db)):
     env = vuln.docker_env
 
     if not env.container_id and not env.container_name and not env.image:
-        raise HTTPException(400, "no container_id")
+        work = paths.docker_dir(vuln.job_id, vuln.id)
+        env_file = work / "env.json"
+        has_lab = (env_file.is_file() and env_file.stat().st_size > 0) or (
+            find_lab_dockerfile(work) is not None or find_lab_compose_file(work) is not None
+        )
+        if not has_lab:
+            raise HTTPException(400, "no container_id")
 
     if not docker_service.ping():
         raise HTTPException(503, "docker unavailable")
@@ -307,6 +320,7 @@ class DockerEnvPatch(BaseModel):
     jdwp_host_port: int | None = None
     inspect_host_port: int | None = None
     debugpy_host_port: int | None = None
+    xdebug_client_port: int | None = None
 
 
 @router.patch("/vulns/{vuln_id}", response_model=DockerEnvOut)
@@ -322,6 +336,8 @@ def patch_docker_env(vuln_id: int, body: DockerEnvPatch, db: Session = Depends(g
         env.inspect_host_port = body.inspect_host_port
     if body.debugpy_host_port is not None:
         env.debugpy_host_port = body.debugpy_host_port
+    if body.xdebug_client_port is not None:
+        env.xdebug_client_port = body.xdebug_client_port
     db.commit()
     db.refresh(env)
     return DockerEnvOut.model_validate(env)

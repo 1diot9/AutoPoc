@@ -46,3 +46,29 @@ export function severityLabel(severity: string | null | undefined): string {
   if (!severity) return '—'
   return SEVERITY_LABELS[severity.toLowerCase()] || severity
 }
+
+export const RUNTIME_LABELS: Record<string, string> = {
+  java: 'Java',
+  nodejs: 'Node.js',
+  python: 'Python',
+  php: 'PHP',
+  go: 'Go',
+  ruby: 'Ruby',
+  rust: 'Rust',
+  dotnet: '.NET',
+  c: 'C',
+  cpp: 'C++',
+}
+
+export function runtimeLabel(runtime: string | null | undefined): string {
+  if (!runtime) return '—'
+  const key = runtime.toLowerCase()
+  return RUNTIME_LABELS[key] || runtime
+}
+
+/** 列表筛选：空类型视为 other */
+export function normalizeVulnTypeFilter(vulnType: string | null | undefined): string {
+  const t = (vulnType || '').trim().toLowerCase()
+  if (!t || !(t in VULN_TYPE_LABELS)) return 'other'
+  return t
+}

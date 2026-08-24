@@ -1,13 +1,12 @@
-# Discover Java, Node.js, or Python vulnerabilities for a component
+# Discover vulnerabilities for a component
 
-You are helping AutoPoc discover vulnerabilities for a software component/library/middleware in the **Java (JVM)**, **Node.js**, or **Python** ecosystem.
+You are helping AutoPoc discover vulnerabilities for a software component/library/middleware that can later be reproduced in a **Docker lab**. Any language is in scope when the product can be stood up as a network service (Java, Node.js, Python, PHP, Go, Ruby, Rust, .NET, C/C++ servers, and similar).
 
 ## Task
 1. If `known_vulnerabilities.json` exists, read it — skip any CVE listed in `known_cves` (already in AutoPoc).
-2. If the `autopoc-vuln-kb` MCP is available, you may `search_vulns(component=…)` to cross-check completed entries in the knowledge base (read-only). Prefer skipping CVEs already completed; do not dump full artifacts during discover.
-3. Research publicly known vulnerabilities for the component named in `input.json`.
-4. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
-5. Write **newly found** results to `vulnerabilities.json` in this working directory (pipeline dedupes by CVE).
+2. Research publicly known vulnerabilities for the component named in `input.json`.
+3. Prefer high-impact, remotely exploitable issues (RCE, deserialization, auth bypass, prototype pollution → RCE, etc.).
+4. Write **newly found** results to `vulnerabilities.json` in this working directory (pipeline dedupes by CVE).
 
 ## Output file: vulnerabilities.json
 Write a single JSON object (no markdown wrapper in the file):
@@ -60,7 +59,8 @@ Every entry **must** set `vuln_type` to exactly one of:
 Do **not** invent other type strings. Do **not** output `severity` — severity is derived from `vuln_type` by AutoPoc.
 
 ## Rules
-- Only **Java** (JVM libs, Java middleware), **Node.js** (npm/yarn packages, Node middleware/frameworks), or **Python** (PyPI packages, Django/Flask/FastAPI and other Python middleware/frameworks) ecosystem vulnerabilities.
+- Collect issues that AutoPoc can later reproduce in Docker (libraries, middleware, web apps, network services). Language is **not** limited to Java / Node.js / Python / PHP — Go, Ruby, Rust, .NET, C/C++, etc. are valid when a lab image or Dockerfile is realistic.
+- Skip issues that cannot reasonably be stood up in Docker: kernel/firmware, mobile-only clients, Windows-only GUI with no service, hardware, cloud control-plane bugs, etc.
 - Include 3-10 high-signal entries; skip noisy low-value noise if many exist.
 - Prefer CVE / GHSA identifiers when available.
 - Every entry must set `component` to a short product slug only (not a sentence).

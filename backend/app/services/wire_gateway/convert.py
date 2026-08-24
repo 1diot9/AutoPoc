@@ -361,6 +361,101 @@ def build_responses_request(
     return req
 
 
+def _as_nonneg_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0, n)
+
+
+def _nested_int(obj: dict[str, Any], *path: str) -> int | None:
+    cur: Any = obj
+    for key in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return _as_nonneg_int(cur)
+
+
+def _first_int(*candidates: int | None) -> int:
+    for value in candidates:
+        if value is not None:
+            return value
+    return 0
+
+
+def extract_cached_tokens(usage: dict[str, Any]) -> int:
+    """Chat Completions / Responses usage → 缓存命中 token（⊆ input）。"""
+    return _first_int(
+        _nested_int(usage, "input_tokens_details", "cached_tokens"),
+        _nested_int(usage, "prompt_tokens_details", "cached_tokens"),
+        _as_nonneg_int(usage.get("cached_input_tokens")),
+        _as_nonneg_int(usage.get("prompt_cache_hit_tokens")),
+        _as_nonneg_int(usage.get("cache_read_input_tokens")),
+        _as_nonneg_int(usage.get("cached_tokens")),
+    )
+
+
+def extract_cache_write_tokens(usage: dict[str, Any]) -> int:
+    return _first_int(
+        _nested_int(usage, "input_tokens_details", "cache_write_tokens"),
+        _nested_int(usage, "prompt_tokens_details", "cache_write_tokens"),
+        _as_nonneg_int(usage.get("cache_write_input_tokens")),
+        _as_nonneg_int(usage.get("cache_creation_input_tokens")),
+    )
+
+
+def chat_usage_to_responses_usage(usage: Any) -> dict[str, Any]:
+    """Chat Completions usage → Responses usage（含 cached_tokens）。
+
+    Codex 从 ``input_tokens_details.cached_tokens`` 映射 ``cached_input_tokens``。
+    """
+    if not isinstance(usage, dict):
+        usage = {}
+    tin = _first_int(
+        _as_nonneg_int(usage.get("input_tokens")),
+        _as_nonneg_int(usage.get("prompt_tokens")),
+    )
+    tout = _first_int(
+        _as_nonneg_int(usage.get("output_tokens")),
+        _as_nonneg_int(usage.get("completion_tokens")),
+    )
+    total = _first_int(_as_nonneg_int(usage.get("total_tokens")), tin + tout)
+    cached = extract_cached_tokens(usage)
+    cache_write = extract_cache_write_tokens(usage)
+    details: dict[str, Any] = {"cached_tokens": cached}
+    if cache_write:
+        details["cache_write_tokens"] = cache_write
+    return {
+        "input_tokens": tin,
+        "output_tokens": tout,
+        "total_tokens": total,
+        "input_tokens_details": details,
+    }
+
+
+def responses_usage_to_chat_usage(usage: Any) -> dict[str, Any]:
+    converted = chat_usage_to_responses_usage(usage)
+    details = converted.get("input_tokens_details")
+    if not isinstance(details, dict):
+        details = {"cached_tokens": 0}
+    out: dict[str, Any] = {
+        "prompt_tokens": converted["input_tokens"],
+        "completion_tokens": converted["output_tokens"],
+        "total_tokens": converted["total_tokens"],
+        "prompt_tokens_details": {
+            "cached_tokens": int(details.get("cached_tokens") or 0),
+        },
+    }
+    cache_write = int(details.get("cache_write_tokens") or 0)
+    if cache_write:
+        out["prompt_tokens_details"]["cache_write_tokens"] = cache_write
+    return out
+
+
 def responses_to_chat_message(resp: dict[str, Any]) -> dict[str, Any]:
     """Responses response → a Chat Completions-style assistant message (+ usage)."""
     output = resp.get("output") if isinstance(resp.get("output"), list) else []
@@ -407,11 +502,7 @@ def responses_to_chat_message(resp: dict[str, Any]) -> dict[str, Any]:
                 "finish_reason": "tool_calls" if tool_calls else "stop",
             }
         ],
-        "usage": {
-            "prompt_tokens": int(usage.get("input_tokens") or 0),
-            "completion_tokens": int(usage.get("output_tokens") or 0),
-            "total_tokens": int(usage.get("total_tokens") or 0),
-        },
+        "usage": responses_usage_to_chat_usage(usage),
     }
 
 
@@ -477,11 +568,7 @@ def chat_response_to_responses(
         "status": "completed",
         "model": model or str(chat_resp.get("model") or ""),
         "output": output,
-        "usage": {
-            "input_tokens": int(usage.get("prompt_tokens") or 0),
-            "output_tokens": int(usage.get("completion_tokens") or 0),
-            "total_tokens": int(usage.get("total_tokens") or 0),
-        },
+        "usage": chat_usage_to_responses_usage(usage),
         "parallel_tool_calls": True,
         "previous_response_id": None,
         "reasoning": {"effort": reasoning_effort or "medium", "summary": "auto"},
@@ -509,12 +596,35 @@ class StreamTranslator:
         self.full_text = ""
         self.total_input = 0
         self.total_output = 0
+        self.total_cached = 0
+        self.total_cache_write = 0
         self.output_index = 0
         self.msg_closed = False
         self.started = False
         self.active_tool_calls: dict[int, dict[str, Any]] = {}
         self.completed_tool_calls: list[dict[str, Any]] = []
         self._finished = False
+
+    def _ingest_chat_usage(self, usage: Any) -> None:
+        converted = chat_usage_to_responses_usage(usage)
+        self.total_input = int(converted["input_tokens"] or 0)
+        self.total_output = int(converted["output_tokens"] or 0)
+        details = converted.get("input_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        self.total_cached = int(details.get("cached_tokens") or 0)
+        self.total_cache_write = int(details.get("cache_write_tokens") or 0)
+
+    def _responses_usage(self) -> dict[str, Any]:
+        details: dict[str, Any] = {"cached_tokens": self.total_cached}
+        if self.total_cache_write:
+            details["cache_write_tokens"] = self.total_cache_write
+        return {
+            "input_tokens": self.total_input,
+            "output_tokens": self.total_output,
+            "total_tokens": self.total_input + self.total_output,
+            "input_tokens_details": details,
+        }
 
     def start_events(self) -> list[dict[str, Any]]:
         self.started = True
@@ -594,8 +704,7 @@ class StreamTranslator:
         if not choices:
             u = chunk.get("usage")
             if isinstance(u, dict):
-                self.total_input = int(u.get("prompt_tokens") or 0)
-                self.total_output = int(u.get("completion_tokens") or 0)
+                self._ingest_chat_usage(u)
             return events
 
         choice = choices[0] if isinstance(choices[0], dict) else {}
@@ -700,8 +809,7 @@ class StreamTranslator:
 
         u = chunk.get("usage")
         if isinstance(u, dict):
-            self.total_input = int(u.get("prompt_tokens") or 0)
-            self.total_output = int(u.get("completion_tokens") or 0)
+            self._ingest_chat_usage(u)
         return events
 
     def finish(self) -> list[dict[str, Any]]:
@@ -778,11 +886,7 @@ class StreamTranslator:
                     "status": "completed",
                     "model": self.model,
                     "output": output_items,
-                    "usage": {
-                        "input_tokens": self.total_input,
-                        "output_tokens": self.total_output,
-                        "total_tokens": self.total_input + self.total_output,
-                    },
+                    "usage": self._responses_usage(),
                     "parallel_tool_calls": True,
                     "previous_response_id": None,
                     "reasoning": {

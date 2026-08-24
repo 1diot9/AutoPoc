@@ -16,7 +16,7 @@ from ..component_label import normalize_component_label
 from ..vuln_types import resolve_vuln_type_and_severity
 
 GHSA_ADVISORIES = "https://api.github.com/advisories"
-DEFAULT_ECOSYSTEMS = ("maven", "npm", "pip")
+DEFAULT_ECOSYSTEMS = ("maven", "npm", "pip", "composer", "go", "nuget", "rubygems", "rust")
 DEFAULT_SINCE_DAYS = 365 * 3  # 近 3 年
 # GitHub REST 主限额：未认证 60/h，PAT 认证 5000/h（按最大稳态速率 pacing）
 _RATE_LIMIT_UNAUTH = 60
@@ -195,7 +195,7 @@ def _component_from_advisory(adv: dict[str, Any], fallback: str | None) -> str |
         pkg = block.get("package") or {}
         name = pkg.get("name")
         if isinstance(name, str) and name.strip():
-            # Maven coordinates → artifact; npm/pip → package name
+            # Maven coordinates → artifact; npm/pip/composer → package name
             short = name.split(":")[-1].strip()
             label = normalize_component_label(short) or short[:256]
             if label:

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ...models import Vulnerability
+from ...models import DockerEnv, Vulnerability
 from ..codex_runner import CodexResult, extract_json_objects
 from ..crawler_service import SEVERITY_ORDER
 
@@ -50,6 +50,30 @@ def phase_exit_code(result: CodexResult) -> int | None:
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def snapshot_docker_env(env: DockerEnv | None) -> dict[str, Any]:
+    """把 DockerEnv 列成 poc/env.json 用的平面字典。"""
+    if env is None:
+        return {}
+    return {
+        "image": env.image,
+        "container_id": env.container_id,
+        "container_name": env.container_name,
+        "host_port": env.host_port,
+        "container_port": env.container_port,
+        "jdwp_host_port": env.jdwp_host_port,
+        "jdwp_container_port": env.jdwp_container_port,
+        "inspect_host_port": env.inspect_host_port,
+        "inspect_container_port": env.inspect_container_port,
+        "debugpy_host_port": env.debugpy_host_port,
+        "debugpy_container_port": env.debugpy_container_port,
+        "xdebug_client_port": env.xdebug_client_port,
+        "runtime": env.runtime,
+        "target_url": env.target_url,
+        "status": env.status,
+        "notes": env.compose_or_run_notes,
+    }
 
 
 _CVE_RE = re.compile(r"^CVE-(\d{4})-(\d+)$", re.IGNORECASE)

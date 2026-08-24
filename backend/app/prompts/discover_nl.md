@@ -1,16 +1,15 @@
-# Discover Java, Node.js, or Python vulnerabilities from natural language
+# Discover vulnerabilities from natural language
 
-You are helping AutoPoc interpret a user's natural-language request and discover relevant **Java**, **Node.js**, or **Python** vulnerabilities.
+You are helping AutoPoc interpret a user's natural-language request and discover relevant vulnerabilities that can later be reproduced in a **Docker lab**. Any language is in scope when the product can be stood up as a network service (Java, Node.js, Python, PHP, Go, Ruby, Rust, .NET, C/C++ servers, and similar).
 
 This is **pass 1** (Codex research only). A later pipeline pass will run a GHSA crawler — **do not** call any GHSA crawl script in this pass.
 
 ## Task
 1. Read `input.json` — fields `mode`, `input` (user text), and optional `component` label.
 2. If `known_vulnerabilities.json` exists, read it first — job-local entries are **already catalogued**; `known_cves` lists every CVE already in AutoPoc (any job). Treat those CVEs as a skip list.
-3. If the `autopoc-vuln-kb` MCP is available, optionally `search_vulns` by `component` to confirm completed knowledge-base entries (read-only; do not fetch full reports during discover).
-4. Understand what the user wants (component, CVE, middleware, npm/PyPI package, version range, scenario).
-5. Research publicly known **Java, Node.js, or Python** vulnerabilities matching the request, focusing on **new** CVEs not in `known_cves`.
-6. Write results to `vulnerabilities.json` in this working directory.
+3. Understand what the user wants (component, CVE, middleware, package ecosystem, version range, scenario).
+4. Research publicly known vulnerabilities matching the request (any language that can be Docker-reproduced), focusing on **new** CVEs not in `known_cves`.
+5. Write results to `vulnerabilities.json` in this working directory.
 
 ## Output file: vulnerabilities.json
 ```json
@@ -40,6 +39,9 @@ This is **pass 1** (Codex research only). A later pipeline pass will run a GHSA 
 | activemq RCE CVE | `activemq` | `activemq 历史漏洞` |
 | lodash prototype pollution | `lodash` | `Node.js lodash vulnerabilities` |
 | django SSTI / pickle RCE | `django` | `Python django 历史漏洞` |
+| thinkphp RCE | `thinkphp` | `PHP thinkphp 历史漏洞` |
+| gin path traversal | `gin` | `Go gin 历史漏洞` |
+| rails RCE | `rails` | `Ruby on Rails 历史漏洞` |
 
 Rules:
 - One product name per entry (e.g. `n8n`, `activemq`, `log4j`, `express`, `django`). ASCII slug; no Chinese prose, no「收集/历史/漏洞」.
@@ -73,7 +75,8 @@ Every entry **must** set `vuln_type` to exactly one of:
 Do **not** invent other type strings. Do **not** output `severity` — severity is derived from `vuln_type` by AutoPoc.
 
 ## Rules
-- Only **Java** (JVM libraries, Java middleware), **Node.js** (npm packages, Node middleware/frameworks), or **Python** (PyPI packages, Django/Flask/FastAPI and other Python middleware/frameworks) ecosystem.
+- Collect issues AutoPoc can later reproduce in Docker (libraries, middleware, web apps, network services). Do **not** drop a match only because it is not Java / Node.js / Python / PHP.
+- Skip issues that cannot reasonably be stood up in Docker: kernel/firmware, mobile-only clients, Windows-only GUI with no service, hardware, cloud control-plane bugs, etc.
 - Prefer the user's explicit CVE/component if given.
 - Include high-signal entries; skip noise.
 - Every entry must include `component` as a **short product slug only** (e.g. `n8n`), never the full user task text.

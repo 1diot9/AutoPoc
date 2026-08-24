@@ -9,6 +9,7 @@ from ...config import ROOT_DIR, settings
 from ...models import ComponentJob, DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
 from ..aliases import dumps_aliases, parse_aliases
+from ..codex_mcp import mcp_allowlist_for
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from ..crawler_service import crawl_vulnerabilities, write_vulnerabilities_json
 from ..live_log import live_log
@@ -342,6 +343,7 @@ class DiscoverMixin:
             conclude_timeout=settings.codex_timeout_conclude,
             needs_conclude=needs_conclude,
             llm=resolve_role_llm_from_db("worker"),
+            mcp_allowlist=mcp_allowlist_for(phase="discover"),
         )
 
         vulns_data: list[dict[str, Any]] = []
@@ -534,6 +536,7 @@ class DiscoverMixin:
                 conclude_timeout=settings.codex_timeout_conclude,
                 needs_conclude=needs_conclude,
                 llm=resolve_role_llm_from_db("worker"),
+                mcp_allowlist=mcp_allowlist_for(phase="discover"),
             )
         except Exception as exc:  # noqa: BLE001
             live_log.append(
@@ -734,6 +737,7 @@ class DiscoverMixin:
             conclude_timeout=settings.codex_timeout_conclude,
             needs_conclude=needs_conclude,
             llm=resolve_role_llm_from_db("worker"),
+            mcp_allowlist=mcp_allowlist_for(phase="discover"),
         )
 
         vulns_data: list[dict[str, Any]] = []

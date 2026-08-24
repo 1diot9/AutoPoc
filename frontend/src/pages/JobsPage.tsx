@@ -105,7 +105,7 @@ export default function JobsPage() {
                 <Textarea
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="输入自然语言描述，如 fastjson 高危历史漏洞，或 node-serialize / django pickle 相关 RCE"
+                  placeholder="输入自然语言描述，如 fastjson 高危历史漏洞，或 gin / rails / redis 相关 RCE"
                   rows={4}
                   required
                 />

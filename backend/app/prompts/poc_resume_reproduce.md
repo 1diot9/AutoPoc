@@ -15,8 +15,9 @@ If a **PoC memory catalog** section is present, read only its listed `_memory/*.
 
 ## Goals (reproduction first)
 1. Re-read existing PoC / report / `failure_reason.md` to understand what already failed.
-2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Use the matching debug MCP when helpful:
-   - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)
+2. Reproduce against the lab only (`target_url` / host ports in `env.json`). Use the matching debug MCP **when this session injected one**:
+   - Java → `Java-debug-mcp`；Node → `Node-debug-mcp`；Python → `Python-debug-mcp` (`debug_attach_tcp` preferred for Docker)；PHP → `Php-debug-mcp` (`debug_attach` on `xdebug_client_port`，Xdebug 反向连接)
+   - Other `runtime` values (Go / Ruby / Rust / .NET / C / …): **no debug MCP** — use HTTP/TCP, `docker exec`, logs, and public PoCs. Do not stall waiting for a debugger.
 3. For Java JNDI / LDAP-callback vulns, prefer host tools under AutoPoc `tools/java/` (absolute path in **Context files**), especially `JNDIInject-1.3-SNAPSHOT.jar` (`java -jar … -i <IP_REACHABLE_FROM_LAB> -l 1389 -p 8080`; `-u` for LDAP routes). Do not download alternate JNDI servers if this jar works.
 4. Fix the **generic Python PoC** only as needed so it reliably verifies the vuln via CLI target args (still Chinese help/comments; no lab-hardcoded targets).
 5. Once reproduction is confirmed, set `reproduction_result=success` in `result.json` with factual notes.

@@ -11,17 +11,6 @@ If a **PoC memory catalog** section is present, read only its listed `_memory/*.
 - User documentation (if present) is under `./docs/` or `../../../docs/` relative to this `poc/` directory — **read it**.
 - Never scan or attack hosts other than the authorized `target_url`.
 
-## AutoPoc vulnerability knowledge base MCP (`autopoc-vuln-kb`)
-
-Before inventing a PoC, **query the local AutoPoc completed knowledge base** (when available):
-
-1. `search_vulns` with `component` (severity defaults to critical).
-2. Optionally `run_nuclei` on candidates against this job's `target_url` only (returns `job_id`), then poll `get_nuclei_result`.
-3. `get_vuln` / `get_artifact` for reference techniques.
-4. Treat historical artifacts as **reference only** — do not copy verbatim; adapt a new PoC.
-
-If the MCP is unavailable, rely on the user docs and careful black-box testing of the authorized target.
-
 ## Host-side Java tools (`tools/java/`)
 When the closed-source case needs an attacker-controlled JNDI / LDAP listener (and the authorized `target_url` can callback to this host), prefer AutoPoc `tools/java/` — absolute path is injected under **Context files** when present.
 - Primary: `JNDIInject-1.3-SNAPSHOT.jar` — `java -jar … -i <IP_REACHABLE_FROM_TARGET> -l 1389 -p 8080` (`-u` for LDAP routes).

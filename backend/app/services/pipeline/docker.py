@@ -10,10 +10,12 @@ from sqlalchemy.orm import joinedload
 from ...config import settings
 from ...models import AppSettings, DockerEnv, PhaseRun, SessionLocal, Vulnerability
 from .. import paths
+from ..codex_mcp import mcp_allowlist_for, persist_runtime
 from ..codex_runner import CodexResult, codex_runner, load_prompt
 from .. import docker_memory
 from ..docker_observer import DockerObserverConfig
 from ..docker_service import build_target_url, docker_service
+from ..lab_recreate import ensure_lab_dockerfile, find_lab_dockerfile
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
 from ..metrics import record_vuln_outcome
@@ -349,6 +351,7 @@ class DockerMixin:
                 cancel_event=cancel_event,
                 observer=observer_cfg,
                 llm=resolve_role_llm_from_db("worker"),
+                mcp_allowlist=mcp_allowlist_for(phase="docker"),
             )
 
             if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
@@ -386,13 +389,26 @@ class DockerMixin:
             docker_env.inspect_container_port = env_meta.get("inspect_container_port")
             docker_env.debugpy_host_port = env_meta.get("debugpy_host_port")
             docker_env.debugpy_container_port = env_meta.get("debugpy_container_port")
-            docker_env.runtime = env_meta.get("runtime")
+            docker_env.xdebug_client_port = env_meta.get("xdebug_client_port")
+            docker_env.runtime = persist_runtime(env_meta.get("runtime"))
             docker_env.target_url = env_meta.get("target_url") or build_target_url(
                 docker_env.host_port
             )
             docker_env.memory_limit = memory
             docker_env.cpu_limit = cpus
             docker_env.compose_or_run_notes = env_meta.get("notes")
+            had_dockerfile = find_lab_dockerfile(work)
+            dockerfile = ensure_lab_dockerfile(
+                work, env_meta.get("image") or docker_env.image
+            )
+            if dockerfile is not None and had_dockerfile is None:
+                live_log.append_vuln(
+                    job_id,
+                    vuln.id,
+                    f"已补写 {dockerfile.name}（公开镜像 FROM stub）",
+                    source="pipeline",
+                    level="INFO",
+                )
             if docker_env.container_id:
                 docker_env.status = docker_service.container_status(docker_env.container_id)
             else:

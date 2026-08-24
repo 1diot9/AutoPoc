@@ -56,7 +56,7 @@ def db_snapshot() -> dict:
 
         # PhaseRun 全局按阶段平均 token（有 tokens_total 的行）
         phase_avgs: dict[str, float | None] = {}
-        for phase in ("docker", "poc", "review"):
+        for phase in ("docker", "poc", "review", "tools_builder"):
             rows = (
                 db.query(PhaseRun.tokens_total)
                 .filter(
@@ -105,6 +105,7 @@ def main() -> int:
             "且 forced_pass_rate < 0.2；"
             "Memory 值得保留 ≈ 同组件后续 docker_attempts/时长下降 ≥30%；"
             "Token 效率看 avg_tokens_docker / avg_tokens_poc / avg_tokens_review / "
+            "avg_tokens_tools_builder / "
             "avg_tokens_observer（仅 Observer 独立 LLM；resume 计入 Worker）。"
         )
     return 0

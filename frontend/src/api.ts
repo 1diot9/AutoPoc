@@ -121,6 +121,7 @@ export type VulnerabilityListItem = {
   status: string
   updated_at: string
   target_url: string | null
+  runtime?: string | null
   job_mode?: string | null
   review_forced_pass?: boolean
 }

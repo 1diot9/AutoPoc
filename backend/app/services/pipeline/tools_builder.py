@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from ...config import ROOT_DIR, settings
 from ...models import AppSettings, PhaseRun, SessionLocal, Vulnerability
 from .. import ai_tools, paths
+from ..codex_mcp import mcp_allowlist_for
 from ..codex_runner import codex_runner, load_prompt
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
@@ -156,6 +157,7 @@ class ToolsBuilderMixin:
                 on_session=persist_session,
                 cancel_event=cancel_event,
                 llm=resolve_role_llm_from_db("tools_builder"),
+                mcp_allowlist=mcp_allowlist_for(phase="tools_builder"),
             )
 
             ok, detail = self._finalize_tools_builder_decision(
@@ -165,6 +167,7 @@ class ToolsBuilderMixin:
             with SessionLocal() as db2:
                 run2 = db2.get(PhaseRun, run_id)
                 vuln2 = db2.get(Vulnerability, vuln_id)
+                token_fields = self._tokens_from_result(result)
                 if run2:
                     self._finish_phase_run(
                         db2,
@@ -173,7 +176,7 @@ class ToolsBuilderMixin:
                         exit_code=result.returncode,
                         session_id=result.session_id,
                         error=None if ok else detail,
-                        **self._tokens_from_result(result),
+                        **token_fields,
                     )
                 if vuln2 and prior_status == "completed":
                     vuln2.status = "completed"
@@ -187,12 +190,18 @@ class ToolsBuilderMixin:
                     "identifier": identifier,
                     "ok": ok,
                     "detail": detail,
+                    "tokens_input": token_fields.get("tokens_input") or 0,
+                    "tokens_output": token_fields.get("tokens_output") or 0,
+                    "tokens_cached": token_fields.get("tokens_cached") or 0,
+                    "tokens_total": token_fields.get("tokens_total") or 0,
                 }
             )
+            tok_total = int(token_fields.get("tokens_total") or 0)
             live_log.append_vuln(
                 job_id,
                 vuln_id,
-                f"Tools Builder {'完成' if ok else '未通过'}：{detail}",
+                f"Tools Builder {'完成' if ok else '未通过'}：{detail}"
+                + (f"（tokens={tok_total}）" if tok_total else ""),
                 source="pipeline",
                 level="INFO" if ok else "WARNING",
             )

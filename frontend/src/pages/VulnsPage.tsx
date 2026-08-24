@@ -23,11 +23,12 @@ import {
   vulnStatusGroup,
   type VulnStatusFilter,
 } from '@/lib/status'
-import { SEVERITY_LABELS } from '@/lib/vuln'
+import { SEVERITY_LABELS, normalizeVulnTypeFilter, runtimeLabel, VULN_TYPE_LABELS } from '@/lib/vuln'
 import { formatDateTime } from '@/lib/utils'
 
 type SeverityFilter = 'all' | keyof typeof SEVERITY_LABELS
 type StatusFilter = 'all' | VulnStatusFilter
+type VulnTypeFilter = 'all' | keyof typeof VULN_TYPE_LABELS
 
 const SEVERITY_FILTER_OPTIONS: { value: SeverityFilter; label: string }[] = [
   { value: 'all', label: '全部严重度' },
@@ -42,8 +43,21 @@ const STATUS_FILTER_OPTIONS: { value: StatusFilter; label: string }[] = [
   ...VULN_STATUS_FILTER_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
 ]
 
+const VULN_TYPE_FILTER_OPTIONS: { value: VulnTypeFilter; label: string }[] = [
+  { value: 'all', label: '全部类型' },
+  ...Object.entries(VULN_TYPE_LABELS).map(([value, label]) => ({
+    value: value as VulnTypeFilter,
+    label,
+  })),
+]
+
 function listFingerprint(rows: VulnerabilityListItem[]): string {
-  return rows.map((v) => `${v.id}:${v.updated_at}:${v.status}:${v.target_url ?? ''}`).join('|')
+  return rows
+    .map(
+      (v) =>
+        `${v.id}:${v.updated_at}:${v.status}:${v.target_url ?? ''}:${v.vuln_type ?? ''}:${v.runtime ?? ''}`,
+    )
+    .join('|')
 }
 
 type VulnRowProps = {
@@ -111,6 +125,8 @@ export default function VulnsPage() {
   const [downloading, setDownloading] = useState(false)
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [vulnTypeFilter, setVulnTypeFilter] = useState<VulnTypeFilter>('all')
+  const [runtimeFilter, setRuntimeFilter] = useState<string>('all')
   const [componentFilter, setComponentFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const listFpRef = useRef('')
@@ -157,11 +173,26 @@ export default function VulnsPage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }))
   }, [vulnRows])
 
+  const runtimeOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const v of vulnRows) {
+      const rt = v.runtime?.trim()
+      if (rt) set.add(rt)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }))
+  }, [vulnRows])
+
   useEffect(() => {
     if (componentFilter !== 'all' && !componentOptions.includes(componentFilter)) {
       setComponentFilter('all')
     }
   }, [componentFilter, componentOptions])
+
+  useEffect(() => {
+    if (runtimeFilter !== 'all' && !runtimeOptions.includes(runtimeFilter)) {
+      setRuntimeFilter('all')
+    }
+  }, [runtimeFilter, runtimeOptions])
 
   const sorted = useMemo(() => {
     let rows = vulnRows
@@ -177,8 +208,14 @@ export default function VulnsPage() {
     if (componentFilter !== 'all') {
       rows = rows.filter((v) => (v.component || '').trim() === componentFilter)
     }
+    if (vulnTypeFilter !== 'all') {
+      rows = rows.filter((v) => normalizeVulnTypeFilter(v.vuln_type) === vulnTypeFilter)
+    }
+    if (runtimeFilter !== 'all') {
+      rows = rows.filter((v) => (v.runtime || '').trim() === runtimeFilter)
+    }
     return [...rows].sort((a, b) => b.id - a.id)
-  }, [vulnRows, searchQuery, severityFilter, statusFilter, componentFilter])
+  }, [vulnRows, searchQuery, severityFilter, statusFilter, componentFilter, vulnTypeFilter, runtimeFilter])
 
   const completedCount = useMemo(
     () => vulnRows.filter((v) => v.status === 'completed').length,
@@ -190,11 +227,17 @@ export default function VulnsPage() {
     Boolean(searchQuery.trim()) ||
     severityFilter !== 'all' ||
     statusFilter !== 'all' ||
+    vulnTypeFilter !== 'all' ||
+    runtimeFilter !== 'all' ||
     componentFilter !== 'all'
   const severityFilterLabel =
     SEVERITY_FILTER_OPTIONS.find((o) => o.value === severityFilter)?.label ?? '全部严重度'
   const statusFilterDisplay =
     STATUS_FILTER_OPTIONS.find((o) => o.value === statusFilter)?.label ?? '全部状态'
+  const vulnTypeFilterLabel =
+    VULN_TYPE_FILTER_OPTIONS.find((o) => o.value === vulnTypeFilter)?.label ?? '全部类型'
+  const runtimeFilterLabel =
+    runtimeFilter === 'all' ? '全部运行时' : runtimeLabel(runtimeFilter)
 
   const toggleChecked = useCallback((vulnId: number, next?: boolean) => {
     setCheckedIds((prev) => {
@@ -278,6 +321,43 @@ export default function VulnsPage() {
               value={componentFilter}
               onValueChange={setComponentFilter}
             />
+            <Select
+              value={vulnTypeFilter}
+              onValueChange={(value) => {
+                if (value == null) return
+                setVulnTypeFilter(value as VulnTypeFilter)
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full">
+                <SelectValue placeholder="按漏洞类型筛选">{vulnTypeFilterLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                {VULN_TYPE_FILTER_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={runtimeFilter}
+              onValueChange={(value) => {
+                if (value == null) return
+                setRuntimeFilter(value)
+              }}
+            >
+              <SelectTrigger size="sm" className="w-full">
+                <SelectValue placeholder="按运行时筛选">{runtimeFilterLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} align="start" className="w-(--anchor-width)">
+                <SelectItem value="all">全部运行时</SelectItem>
+                {runtimeOptions.map((rt) => (
+                  <SelectItem key={rt} value={rt}>
+                    {runtimeLabel(rt)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select
               value={severityFilter}
               onValueChange={(value) => {

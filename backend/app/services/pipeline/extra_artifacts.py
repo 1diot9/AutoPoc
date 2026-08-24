@@ -12,11 +12,12 @@ from ...config import ROOT_DIR, settings
 from ...models import PhaseRun, SessionLocal, Vulnerability
 from .. import custom_artifacts, paths
 from ..aliases import parse_aliases
+from ..codex_mcp import mcp_allowlist_for
 from ..codex_runner import codex_runner, load_prompt
 from ..enten_exp import has_enten_pair
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
-from .util import poc_has_enten_pair
+from .util import poc_has_enten_pair, snapshot_docker_env
 
 
 class ExtraArtifactsMixin:
@@ -26,25 +27,7 @@ class ExtraArtifactsMixin:
         self._close_stale_phase_runs(db, vuln, phase, salvage_session)
 
     def _write_vuln_context(self, work, vuln: Vulnerability, *, is_closed: bool) -> None:
-        env_meta: dict[str, Any] = {}
-        if vuln.docker_env:
-            env_meta = {
-                "image": vuln.docker_env.image,
-                "container_id": vuln.docker_env.container_id,
-                "container_name": vuln.docker_env.container_name,
-                "host_port": vuln.docker_env.host_port,
-                "container_port": vuln.docker_env.container_port,
-                "jdwp_host_port": vuln.docker_env.jdwp_host_port,
-                "jdwp_container_port": vuln.docker_env.jdwp_container_port,
-                "inspect_host_port": vuln.docker_env.inspect_host_port,
-                "inspect_container_port": vuln.docker_env.inspect_container_port,
-                "debugpy_host_port": vuln.docker_env.debugpy_host_port,
-                "debugpy_container_port": vuln.docker_env.debugpy_container_port,
-                "runtime": vuln.docker_env.runtime,
-                "target_url": vuln.docker_env.target_url,
-                "status": vuln.docker_env.status,
-                "notes": vuln.docker_env.compose_or_run_notes,
-            }
+        env_meta: dict[str, Any] = snapshot_docker_env(vuln.docker_env)
         if is_closed:
             env_meta.setdefault("accepted", True)
             env_meta.setdefault("status", "external")
@@ -192,6 +175,7 @@ class ExtraArtifactsMixin:
                 on_session=persist_session,
                 cancel_event=cancel_event,
                 llm=resolve_role_llm_from_db("worker"),
+                mcp_allowlist=mcp_allowlist_for(phase="enten"),
             )
 
             ok = has_enten_pair(exp)
@@ -335,6 +319,7 @@ class ExtraArtifactsMixin:
                 on_session=persist_session,
                 cancel_event=cancel_event,
                 llm=resolve_role_llm_from_db("worker"),
+                mcp_allowlist=mcp_allowlist_for(phase="custom"),
             )
 
             ok = custom_artifacts.custom_single_file_present(work, tpl.name, tpl.ext)
