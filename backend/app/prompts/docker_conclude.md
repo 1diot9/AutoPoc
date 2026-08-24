@@ -6,11 +6,12 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 1. Inspect the working directory (`env.json`, Dockerfile / `./build/`, Docker state if already started).
 2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports, setup progress already achieved).
 3. If there is no Dockerfile yet but `env.json` has `image`, write `./Dockerfile` as a single line `FROM repo:tag`. Do not skip this for public-image labs.
-4. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
-5. You may run a single `docker ps` / inspect / one quick HTTP check to fill accurate ids/ports/`lab_state` if a container was already started earlier in this session.
-6. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.
-7. If compose files still contain `restart: always` / `yes` / `unless-stopped` / `on-failure`, rewrite to `restart: "no"` (or omit) before finishing — do not leave auto-restart enabled.
-8. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy lab for this vuln’s required readiness, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
+4. If existing Dockerfiles rely on host-only pre-built `.jar` / `.war` (`COPY target/…`) without multi-stage rebuild, set `"accepted": false` and document in `failure_reason.md` — or rewrite Dockerfile / add `start.sh` if you can do so without new pulls.
+5. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
+6. You may run a single `docker ps` / inspect / one quick HTTP check to fill accurate ids/ports/`lab_state` if a container was already started earlier in this session.
+7. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.
+8. If compose files still contain `restart: always` / `yes` / `unless-stopped` / `on-failure`, rewrite to `restart: "no"` (or omit) before finishing — do not leave auto-restart enabled.
+9. **Always write `failure_reason.md`** in this working directory (facts only). Later resumes/reruns will read it by path. Cover: what blocked a healthy lab for this vuln’s required readiness, what was already tried, and concrete next steps for the next turn. Prefer Chinese for the body text.
 
 ## Acceptance in conclude (facts only)
 

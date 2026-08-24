@@ -56,7 +56,7 @@ AutoPoc/
 | 阶段 | 职责 | 主要产物 |
 |------|------|----------|
 | `discover` | 按任务收集/建档漏洞 | `data/jobs/{id}/discover/vulnerabilities.json` |
-| `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json`、Dockerfile（公开镜像也写 `FROM repo:tag`） |
+| `docker` | 为单漏洞搭最小靶场 | `vulns/{id}/docker/`、`env.json`、Dockerfile（公开镜像也写 `FROM repo:tag`）；**可移植构建**：编译/下载逻辑写在 Dockerfile（多阶段）或 `start.sh`，导出 kb 不含本机 jar/war，异机可 `compose up --build` / `bash start.sh` 一键启动 |
 | `poc` | 复现并写产物 | `report.md`、`poc/`、`nuclei/`（Enten `exp/` 与自定义产物为可选补跑） |
 
 **开源自然语言 discover（两轮）**：Pass1 Codex 自行检索写首版 `vulnerabilities.json` 并入库；成功后自动再启 Pass2（`phase=discover_ghsa`，新 session），Codex 调用 `tools/discover/ghsa_crawl.py`（GitHub Advisories，近 3 年，相对已有列表去重）→ 核验 → 合并追加。Pass2 失败不回滚 Pass1。闭源不变。

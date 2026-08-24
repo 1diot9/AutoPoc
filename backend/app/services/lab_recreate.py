@@ -69,6 +69,15 @@ def find_lab_dockerfile(work: Path) -> Path | None:
     return found[0] if found else None
 
 
+def find_lab_start_script(work: Path) -> Path | None:
+    """一键启动脚本：docker/start.sh 或 docker/build/start.sh。"""
+    for rel in ("start.sh", "build/start.sh"):
+        path = work / rel
+        if path.is_file():
+            return path
+    return None
+
+
 def ensure_lab_dockerfile(work: Path, image: str | None = None) -> Path | None:
     """保证 docker/ 有 Dockerfile。已有则原样返回；否则按镜像写一行 ``FROM repo:tag``。"""
     existing = find_lab_dockerfile(work)
@@ -201,6 +210,29 @@ def _compose_up(*, compose_file: Path, project: str) -> None:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise LabRecreateError(
             f"docker compose up 失败（exit {proc.returncode}）：{detail[:2000]}"
+        )
+
+
+def _run_start_script(*, script: Path) -> None:
+    cmd = ["bash", script.name]
+    logger.info("[lab_recreate] cwd=%s %s", script.parent, " ".join(cmd))
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(script.parent),
+            capture_output=True,
+            text=True,
+            timeout=_COMPOSE_UP_TIMEOUT,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise LabRecreateError("未找到 bash，无法执行 start.sh") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise LabRecreateError(f"start.sh 超时（>{_COMPOSE_UP_TIMEOUT}s）") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise LabRecreateError(
+            f"start.sh 失败（exit {proc.returncode}）：{detail[:2000]}"
         )
 
 
@@ -444,6 +476,7 @@ def recreate_and_start(
         raise LabRecreateError("缺少 container_name，无法重建")
 
     compose_file = find_lab_compose_file(work)
+    start_script = find_lab_start_script(work)
     compose_ports: list[int] = []
     if compose_file is not None:
         try:
@@ -538,7 +571,11 @@ def recreate_and_start(
     cpus = cpu_limit if cpu_limit is not None else lim_cpu
 
     def _start_lab(*, mapping: dict[int, int]) -> Container:
-        if compose_file is not None:
+        if start_script is not None:
+            if compose_file is not None and mapping:
+                _apply_compose_port_mapping(compose_file, mapping)
+            _run_start_script(script=start_script)
+        elif compose_file is not None:
             _apply_compose_port_mapping(compose_file, mapping)
             project = naming.get("compose_project") or name
             _compose_up(compose_file=compose_file, project=project)

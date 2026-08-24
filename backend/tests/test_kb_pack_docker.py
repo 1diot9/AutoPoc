@@ -123,6 +123,30 @@ def test_export_includes_dockerfile_and_strips_container_id(tmp_path: Path, monk
     assert not any("缺少 docker" in w for w in warnings)
 
 
+def test_export_skips_large_docker_build_artifacts(tmp_path: Path, monkeypatch) -> None:
+    row = _row_for(tmp_path)
+    _patch_docker_dir(monkeypatch, tmp_path)
+    docker = tmp_path / "jobs" / "7" / "vulns" / "9" / "docker"
+    (docker / "build" / "app.jar").write_bytes(b"x" * (6 * 1024 * 1024))
+    files, warnings, virtual = kb_pack.collect_kb_entry_files(row, prefix="kb")
+    arcs = {arc for arc, _ in files} | set(virtual)
+    assert "kb/cve-2024-1/docker/build/app.py" in arcs
+    assert not any(arc.endswith("build/app.jar") for arc in arcs)
+    assert any("跳过" in w and "构建产物" in w for w in warnings)
+
+
+def test_export_warns_non_portable_copy_jar_dockerfile(tmp_path: Path, monkeypatch) -> None:
+    row = _row_for(tmp_path)
+    _patch_docker_dir(monkeypatch, tmp_path)
+    docker = tmp_path / "jobs" / "7" / "vulns" / "9" / "docker"
+    (docker / "build" / "Dockerfile").write_text(
+        "FROM eclipse-temurin:17-jre\nCOPY target/app.jar app.jar\n",
+        encoding="utf-8",
+    )
+    _files, warnings, _virtual = kb_pack.collect_kb_entry_files(row, prefix="kb")
+    assert any("多阶段" in w or "start.sh" in w for w in warnings)
+
+
 def test_export_skips_docker_for_closed_source(tmp_path: Path, monkeypatch) -> None:
     row = _row_for(tmp_path, closed=True)
     _patch_docker_dir(monkeypatch, tmp_path)

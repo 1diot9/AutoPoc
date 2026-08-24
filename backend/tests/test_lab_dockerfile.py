@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
-from app.services.lab_recreate import ensure_lab_dockerfile, find_lab_dockerfile
+from app.services.lab_recreate import (
+    ensure_lab_dockerfile,
+    find_lab_dockerfile,
+    find_lab_start_script,
+)
 
 
 def test_ensure_writes_from_stub(tmp_path: Path) -> None:
@@ -36,3 +40,16 @@ def test_ensure_skips_invalid_image(tmp_path: Path) -> None:
     assert ensure_lab_dockerfile(tmp_path, "bad\nFROM evil") is None
     assert find_lab_dockerfile(tmp_path) is None
     assert ensure_lab_dockerfile(tmp_path, "") is None
+
+
+def test_find_lab_start_script(tmp_path: Path) -> None:
+    assert find_lab_start_script(tmp_path) is None
+    script = tmp_path / "start.sh"
+    script.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    assert find_lab_start_script(tmp_path) == script
+    script.unlink()
+    build = tmp_path / "build"
+    build.mkdir()
+    nested = build / "start.sh"
+    nested.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    assert find_lab_start_script(tmp_path) == nested

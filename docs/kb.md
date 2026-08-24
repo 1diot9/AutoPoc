@@ -14,6 +14,7 @@ kb/
     poc/                   # Python PoC 等
     nuclei/*.yaml
     docker/                # 开源靶场：Dockerfile / compose / env.json 等（便于重建）
+                           # 构建须自包含：多阶段 Dockerfile 和/或 start.sh；不依赖本机预编译 jar/war
     exp/{组件名}/xxx.go + xxx.yml   # 可选
   cs-42-1/                 # 闭源条目
     …同上…
@@ -29,7 +30,7 @@ kb/
 - `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
 - 闭源建议附带 `docs/`（缺文档仍可合并，但会告警）
 
-**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径。开源条目附带 `docker/`（Dockerfile / compose / `env.json`），导入后可直接启动靶场。
+**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径、本机构建缓存（`.jar` / `.war` / 大体积 zip 等）。开源条目附带 `docker/`（Dockerfile / compose / `env.json` / 可选 `start.sh`），导入后可直接 `docker compose up --build` 或 `bash start.sh` 重建靶场。
 
 ## CLI 直接使用（无需导入 app.db）
 

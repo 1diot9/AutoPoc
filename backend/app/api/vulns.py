@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import os
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
+from starlette.background import BackgroundTask
 
 from ..config import settings
 from ..models import ComponentJob, PhaseRun, SessionLocal, Vulnerability, get_db
@@ -30,6 +33,7 @@ from ..schemas import (
 )
 from ..services import kb_pack, poc_runner, paths
 from ..services.aliases import dumps_aliases, parse_aliases
+from ..services.codex_mcp import mcp_allowlist_for
 from ..services.codex_runner import codex_runner
 from ..services.enten_exp import detect_app_slug, is_exp_file, list_exp_files, pack_relpath
 from ..services.live_log import live_log
@@ -172,26 +176,35 @@ def list_vulns(
 def _kb_zip_response(rows: list[Vulnerability], filename: str) -> Response:
     if not rows:
         raise HTTPException(404, "no downloadable artifacts")
-    data, _warnings = kb_pack.zip_kb_entries(rows, root_prefix="kb")
-    if not data:
+    fd, tmp_path = tempfile.mkstemp(suffix=".zip", prefix="autopoc-kb-")
+    os.close(fd)
+    path = Path(tmp_path)
+    try:
+        kb_pack.zip_kb_entries_to_path(rows, path, root_prefix="kb")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    if not path.is_file() or path.stat().st_size == 0:
+        path.unlink(missing_ok=True)
         raise HTTPException(404, "no downloadable artifacts")
-    return Response(
-        content=data,
+    return FileResponse(
+        path,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        filename=filename,
+        background=BackgroundTask(lambda: path.unlink(missing_ok=True)),
     )
 
 
 @router.get("/download/completed")
 def download_completed_packs(db: Session = Depends(get_db)):
-    """一键打包全部 completed 为可提交的 kb/{slug}/ 知识库布局（含闭源 docs）。"""
+    """一键打包全部 completed 为可提交的 kb/{slug}/ 知识库布局（含 docker 靶场与闭源 docs）。"""
     rows = kb_pack.load_completed_vulns_for_export(db)
     return _kb_zip_response(rows, "autopoc-kb-completed.zip")
 
 
 @router.post("/download")
 def download_batch_packs(body: VulnDownloadRequest, db: Session = Depends(get_db)):
-    """批量打包指定漏洞为 kb/{slug}/ 布局。"""
+    """批量打包指定漏洞为 kb/{slug}/ 布局（含 docker 靶场）。"""
     rows = (
         db.query(Vulnerability)
         .options(
@@ -211,7 +224,7 @@ def download_batch_packs(body: VulnDownloadRequest, db: Session = Depends(get_db
 
 @router.get("/{vuln_id}/download")
 def download_vuln_pack(vuln_id: int, db: Session = Depends(get_db)):
-    """打包单个漏洞为 kb/{slug}/ 布局（闭源含 docs）。"""
+    """打包单个漏洞为 kb/{slug}/ 布局（开源含 docker 靶场；闭源含 docs）。"""
     row = (
         db.query(Vulnerability)
         .options(
@@ -460,6 +473,9 @@ def inject_vuln_message(
 
     job_id = int(row.job_id)
     identifier = str(row.identifier)
+    is_closed = bool(row.job and getattr(row.job, "mode", None) == "closed_source")
+    runtime = None if is_closed else (row.docker_env.runtime if row.docker_env else None)
+    chat_mcp = mcp_allowlist_for(phase=phase, runtime=runtime)
     live_log.append_vuln(job_id, vuln_id, text, source="user")
 
     def _chat_resume() -> None:
@@ -475,6 +491,7 @@ def inject_vuln_message(
                 stream_label=f"{phase}:{identifier}:chat",
                 llm=resolve_role_llm_from_db("worker"),
                 chat_only=True,
+                mcp_allowlist=chat_mcp,
             )
         except Exception as exc:  # noqa: BLE001
             live_log.append_vuln(

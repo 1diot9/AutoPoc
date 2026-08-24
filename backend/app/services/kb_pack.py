@@ -103,6 +103,11 @@ _DOCKER_SKIP_NAMES = frozenset(
         "memory_candidate.json",
     }
 )
+# 导出 kb 时不打包本地构建缓存（jar/war/zip 等）；靶场靠 Dockerfile + env.json 异机重建。
+_DOCKER_EXPORT_SKIP_EXTS = frozenset(
+    {".jar", ".war", ".whl", ".node", ".zip", ".gz", ".tgz", ".tar"}
+)
+_DOCKER_MAX_EXPORT_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 _SAFE_SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -226,10 +231,20 @@ def _sanitize_lab_env(meta: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _iter_lab_files(docker_root: Path) -> list[Path]:
+def _skip_docker_export_file(path: Path) -> bool:
+    if path.suffix.lower() in _DOCKER_EXPORT_SKIP_EXTS:
+        return True
+    try:
+        return path.stat().st_size > _DOCKER_MAX_EXPORT_BYTES
+    except OSError:
+        return True
+
+
+def _iter_lab_files(docker_root: Path, *, for_export: bool = False) -> list[Path]:
     if not docker_root.is_dir():
         return []
     files: list[Path] = []
+    skipped_export = 0
     for p in docker_root.rglob("*"):
         if not p.is_file() or p.is_symlink():
             continue
@@ -241,8 +256,45 @@ def _iter_lab_files(docker_root: Path) -> list[Path]:
             continue
         if p.name.startswith(".") or p.name in _DOCKER_SKIP_NAMES:
             continue
+        if for_export and _skip_docker_export_file(p):
+            skipped_export += 1
+            continue
         files.append(p)
+    if for_export and skipped_export:
+        logger.debug(
+            "kb export skipped %s large docker artifact(s) under %s",
+            skipped_export,
+            docker_root,
+        )
     return sorted(files)
+
+
+_COPY_BINARY = re.compile(
+    r"^\s*copy\s+[^\n]*\.(jar|war|whl)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FROM_LINE = re.compile(r"^\s*from\s+", re.IGNORECASE | re.MULTILINE)
+
+
+def _docker_portability_warnings(docker_root: Path, slug: str) -> list[str]:
+    """导出前提示：Dockerfile 依赖预编译二进制且不可异机重建。"""
+    if not docker_root.is_dir():
+        return []
+    warnings: list[str] = []
+    for df in sorted(docker_root.rglob("Dockerfile")):
+        if not df.is_file():
+            continue
+        try:
+            text = df.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _COPY_BINARY.search(text) and len(_FROM_LINE.findall(text)) < 2:
+            rel = df.relative_to(docker_root)
+            warnings.append(
+                f"{slug}: {rel} 使用 COPY 预编译 jar/war 且无多阶段构建，"
+                "异机导入后可能无法一键启动（请改 Dockerfile 或提供 start.sh）"
+            )
+    return warnings
 
 
 def _copy_lab_files(src: Path, dst: Path) -> int:
@@ -453,43 +505,83 @@ def collect_kb_entry_files(
     else:
         docker_root = paths.docker_dir(row.job_id, row.id)
         lab_count = 0
-        for p in _iter_lab_files(docker_root):
-            rel = p.relative_to(docker_root)
-            if rel.parts == ("env.json",):
-                meta = load_json_file(p)
-                if isinstance(meta, dict):
-                    add_virtual(
-                        _arcname(base, "docker", "env.json"),
-                        json.dumps(_sanitize_lab_env(meta), ensure_ascii=False, indent=2).encode(
-                            "utf-8"
-                        )
-                        + b"\n",
-                    )
-                    lab_count += 1
+        skipped_export = 0
+        if docker_root.is_dir():
+            for p in docker_root.rglob("*"):
+                if not p.is_file() or p.is_symlink():
                     continue
-            add_file(_arcname(base, "docker", *rel.parts), p)
-            lab_count += 1
+                try:
+                    rel = p.relative_to(docker_root)
+                except ValueError:
+                    continue
+                if any(part in _DOCKER_SKIP_DIRS for part in rel.parts):
+                    continue
+                if p.name.startswith(".") or p.name in _DOCKER_SKIP_NAMES:
+                    continue
+                if _skip_docker_export_file(p):
+                    skipped_export += 1
+                    continue
+                if rel.parts == ("env.json",):
+                    meta = load_json_file(p)
+                    if isinstance(meta, dict):
+                        add_virtual(
+                            _arcname(base, "docker", "env.json"),
+                            json.dumps(
+                                _sanitize_lab_env(meta), ensure_ascii=False, indent=2
+                            ).encode("utf-8")
+                            + b"\n",
+                        )
+                        lab_count += 1
+                    continue
+                add_file(_arcname(base, "docker", *rel.parts), p)
+                lab_count += 1
+        if skipped_export:
+            warnings.append(
+                f"{slug}: 导出已跳过 {skipped_export} 个大型 docker 构建产物"
+                "（>5MiB 或 jar/war/zip 等；靶场请用 Dockerfile 重建）"
+            )
+        warnings.extend(_docker_portability_warnings(docker_root, slug))
         if lab_count == 0:
             warnings.append(f"{slug}: 缺少 docker 靶场产物（Dockerfile / compose / env.json）")
 
     return files, warnings, virtual
 
 
+def _write_kb_zip(zf: zipfile.ZipFile, rows: list[Vulnerability], *, root_prefix: str) -> list[str]:
+    all_warnings: list[str] = []
+    for row in rows:
+        files, warnings, virtual = collect_kb_entry_files(row, prefix=root_prefix)
+        all_warnings.extend(warnings)
+        for arc, path in files:
+            zf.write(path, arc)
+        for arc, data in virtual.items():
+            zf.writestr(arc, data)
+    return all_warnings
+
+
+def zip_kb_entries_to_path(
+    rows: list[Vulnerability], dest: Path, *, root_prefix: str = "kb"
+) -> list[str]:
+    """将多条漏洞打成 kb/{slug}/… zip 写入 dest（流式落盘，避免整包进内存）。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        warnings = _write_kb_zip(zf, rows, root_prefix=root_prefix)
+    if dest.stat().st_size == 0:
+        return warnings
+    return warnings
+
+
 def zip_kb_entries(rows: list[Vulnerability], *, root_prefix: str = "kb") -> tuple[bytes, list[str]]:
     """将多条漏洞打成 kb/{slug}/… zip。返回 (bytes, warnings)。"""
-    buf = io.BytesIO()
-    all_warnings: list[str] = []
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for row in rows:
-            files, warnings, virtual = collect_kb_entry_files(row, prefix=root_prefix)
-            all_warnings.extend(warnings)
-            for arc, path in files:
-                zf.write(path, arc)
-            for arc, data in virtual.items():
-                zf.writestr(arc, data)
-    if buf.tell() == 0:
-        return b"", all_warnings
-    return buf.getvalue(), all_warnings
+    with tempfile.NamedTemporaryFile(suffix=".zip", prefix="autopoc-kb-", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        warnings = zip_kb_entries_to_path(rows, tmp_path, root_prefix=root_prefix)
+        if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            return b"", warnings
+        return tmp_path.read_bytes(), warnings
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def validate_kb_entry(entry_dir: Path) -> tuple[list[str], list[str]]:

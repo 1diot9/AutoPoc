@@ -11,6 +11,7 @@ If a **Docker memory catalog** section is present, you may `Read` listed `_memor
 2. **Always write a Dockerfile to disk** before finishing — including public-image labs.
    - Public image: `./Dockerfile` with a single line `FROM repo:tag` (same tag as `env.json` → `image`). `docker run` the image is fine; still write this file.
    - Custom build: keep context under `./build/` (`./build/Dockerfile`). Scratch files go to `../tmp/` (not `/tmp`).
+   - **Portable build (mandatory)** — see [Portable lab](#portable-lab--self-contained-build-mandatory) below. KB export does not ship host-built `.jar` / `.war` / large archives; another machine must rebuild from `docker/` alone.
 3. Expose the vulnerable service port. Enable **remote debug only** for runtimes that have a debug MCP:
    - **Java / JVM**: JDWP — `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` → fill `jdwp_*` ports.
    - **Node.js**: Inspector — start with `--inspect=0.0.0.0:9229` or `--inspect-brk=0.0.0.0:9229` (e.g. `node --inspect=0.0.0.0:9229 server.js`, or `NODE_OPTIONS=--inspect=0.0.0.0:9229`) → fill `inspect_*` ports. Bind so the host can reach it (map container `9229` to a host port on `127.0.0.1`).
@@ -46,6 +47,39 @@ Rules:
 - For **setup** labs: leaving FIRST_RUN is correct; still verify the specific setup endpoints exist (not just `/` → 302).
 - Products that commonly need init work for **ready** labs: Atlassian Confluence / Jira (license + wizard + DB), and similar commercial apps. Prefer images or scripts that already bypass or pre-seed license when building **ready** Confluence labs.
 - Record lab credentials in `env.json` → `credentials` when you created admin/user accounts.
+
+## Portable lab — self-contained build (mandatory)
+
+Knowledge-base export **does not** ship host-built binaries (`.jar`, `.war`, large archives). The `docker/` tree must be **one-click reproducible** on a fresh machine with only Docker installed (AutoPoc「启动靶场」/ `lab_recreate` runs `docker compose up --build` or `./start.sh`).
+
+### Required pattern (pick one or combine)
+
+**A. Self-contained Dockerfile (preferred)**
+- Put **all** compile / download steps inside the Dockerfile: multi-stage builds, `git clone`, `mvn` / `npm` / `pip` in `RUN`, etc.
+- Do **not** rely on `COPY target/*.jar`, `COPY *.war`, or other artifacts that only exist after a **host-side** build outside Docker.
+- Small config / scripts (<5 MiB) in the build context are fine.
+
+**B. One-click `start.sh` (alternative or supplement)**
+- Write `./start.sh` (or `./build/start.sh`) that builds **and** starts the lab in one command.
+- Must work from a clean checkout / imported kb zip: `cd docker && bash start.sh`.
+- Script must invoke Docker only (`docker compose up -d --build`, or `docker build` + `docker run` with ports/names matching `env.json` / `vuln.json` → `naming`).
+- Use `set -euo pipefail`. No bare host `mvn` / `gradle` / `npm` — if compilation is needed, run it **inside** `docker build` (via Dockerfile or `docker build` in the script).
+- Mention `start.sh` in `env.json` → `notes`.
+
+**C. Public image only**
+- Single-line `FROM repo:tag` when no custom build is needed.
+
+### Multi-container labs
+- Prefer `docker-compose.yml` under `docker/` (or `docker/build/`) with self-contained `build:` Dockerfiles (pattern A).
+- `start.sh` may wrap `docker compose -p <naming.compose_project> up -d --build`.
+
+### Forbidden
+- `"accepted": true` while the lab only works because pre-built binaries exist on **this** host but are not reproducible from committed `docker/` files.
+- Build steps only in session history / `../tmp/` without writing them into Dockerfile or `start.sh`.
+- `COPY` of vendor `.jar` / `.war` without a Dockerfile `RUN` / multi-stage path that recreates them elsewhere.
+
+### Before finishing
+- Sanity check: *If only `docker/` were copied to a new machine, would `docker compose up --build` or `bash start.sh` succeed?* If not, fix before `"accepted": true`.
 
 ## Health-check (by lab_state)
 

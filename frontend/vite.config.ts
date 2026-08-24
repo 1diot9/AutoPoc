@@ -13,7 +13,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      '/api': {
+        target: 'http://127.0.0.1:8000',
+        // 全量导出知识库可能耗时数分钟
+        timeout: 600_000,
+      },
       '/ws': {
         target: 'ws://127.0.0.1:8000',
         ws: true,
