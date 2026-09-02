@@ -16,7 +16,8 @@ kb/
     nuclei/*.yaml
     docker/                # 可选。开源靶场，须可一键重建：
                            #   env.json +（Dockerfile 或 compose 或 start.sh）
-                           #   Dockerfile FROM 必须是公开镜像，禁止 FROM autopoc-*
+                           #   默认自建：FROM 公开基础镜像，RUN 钉版本/装调试；
+                           #   env.json image 可以是构建后的 autopoc-{slug}，FROM 不行
                            #   不要 COPY 本机 jar/war（导出会去掉）
     exp/{组件名}/xxx.go + xxx.yml   # 可选
   cs-42-1/                 # 闭源条目

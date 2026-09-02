@@ -7,17 +7,17 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 - Do **not** restart from scratch. Reuse prior work under `./build/`, any existing `env.json`, and containers labeled for this vuln.
 - Inspect the working directory and Docker state first (`ls`, `docker ps -a --filter label=autopoc=1`, existing Dockerfile) and continue from unfinished work.
 - If `failure_reason.md` exists, **read it** and prioritize fixing those blockers (unless User direction overrides).
-- If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand. They are component-generic: adapt versions/names/ports from this `vuln.json` — do not copy CVE-specific container names or volume IDs.
+- If a **Docker memory catalog** section is present, `Read` relevant `_memory/*.md` on demand. They are component-generic: adapt versions/names/ports from this `vuln.json` — do not copy CVE-specific container names or volume IDs. Ignore memory that says `FROM autopoc-…` or reuse a host-built image.
 
 ## Goals (unchanged)
-1. Prefer an existing public image over rebuilding a custom stack.
-2. **Always leave a Dockerfile on disk** (`./Dockerfile` or `./build/Dockerfile`). Public-image labs: write `FROM repo:tag` if missing.
-   - **Portable build (mandatory):** all build logic in self-contained Dockerfile(s) and/or `./start.sh`. Never `FROM autopoc-…`. The pipeline rejects non-portable recipes even if this host already has a running container. KB export excludes host-built jars/wars; see `docker.md` Portable lab.
+1. **Default: custom image via Dockerfile with a public `FROM`.** Pin affected version and debug in that file. Never `FROM autopoc-…`. `env.json` → `image` may be `autopoc-{slug}:latest` after build.
+2. **Always leave a Dockerfile on disk** (`./Dockerfile` or `./build/Dockerfile`). Single-line `FROM repo:tag` only when that public tag already matches the affected range and debug needs.
+   - **Portable build (mandatory):** all build logic in self-contained Dockerfile(s) and/or `./start.sh`. The pipeline rejects non-portable recipes even if this host already has a running container. See `docker.md` Portable lab.
 3. Expose the service port. Enable remote debug **only** for Java (JDWP `jdwp_*`), Node.js (`--inspect` `inspect_*`), Python (debugpy `debugpy_*`), PHP (Xdebug reverse connect `xdebug_client_port`). Other languages: business port only — do not invent debug ports.
 4. Set `runtime` to a short lowercase slug: `"java"` / `"nodejs"` / `"python"` / `"php"` when those apply; otherwise `"go"` / `"ruby"` / `"rust"` / `"dotnet"` / `"c"` / `"cpp"` / etc. Never force a non-debug-MCP lab into the four debug tokens.
 5. Start / repair the container with Docker CLI on this host.
 6. Finish **lab readiness** for this vuln (see below), not merely “port open”.
-7. Write / update `env.json` describing the final lab. If there is still no Dockerfile, write `./Dockerfile` as `FROM <env.json image>`.
+7. Write / update `env.json` describing the final lab. If there is still no Dockerfile and `env.json` → `image` is **pullable** (not `autopoc-*`), write `./Dockerfile` as `FROM <that image>`. Do not stub `FROM` a local `autopoc-*` tag.
 
 ## Version selection (mandatory)
 

@@ -116,6 +116,11 @@ def format_memory_catalog_context(
         "When useful, open the most relevant doc first (often `build.md`) "
         "and adapt to this vuln’s affected versions — do not copy blindly."
     )
+    lines.append(
+        "If a memory doc says `FROM autopoc-…` or reuse a host-built image, **ignore that "
+        "shortcut**. Keep generic pitfalls; rebuild from a **public** `FROM` + Dockerfile "
+        "`RUN`/debug pins so a new machine can `docker build`."
+    )
     lines.append("")
     return "\n".join(lines)
 
@@ -132,8 +137,10 @@ def format_memory_write_instruction(component: str | None) -> str:
         "(other CVEs / versions). This is shared knowledge — not a lab inventory for this vuln.",
         "",
         "Content must cover:",
-        "1. **最快构建流程** — ordered, reusable steps (preferred image **family**, compose/"
-        "run pattern, init/setup order). Use placeholders for per-vuln values.",
+        "1. **最快构建流程** — ordered, reusable steps starting from a **public** image "
+        "family (`python:<major>`, `vulhub/…`, `eclipse-temurin`, …) and a Dockerfile that "
+        "`RUN`-installs `<affected-version>` and debug. Never `FROM autopoc-*`. Use "
+        "placeholders for per-vuln values. Compose/run pattern and init/setup order.",
         "2. **构建注意点** — pitfalls that wasted time (setup/license traps, DB order, "
         "logging paths, memory floors, JDWP quirks, healthcheck noise).",
         "",
@@ -151,6 +158,8 @@ def format_memory_write_instruction(component: str | None) -> str:
         "- Concrete container / compose project names, volume IDs / hashes, host ports "
         "from this lab run.",
         "- “复用资产” lists of already-built patched images or named volumes from this machine.",
+        "- Teaching `FROM autopoc-…` / `FROM autopoc/<slug>` as the preferred base "
+        "(local daemon cache only; new machines cannot pull it).",
         "- Exploit payloads, attack-surface / PoC steps, or wait timings claimed as universal.",
         "",
         f"Write under `{rel}/` (symlink) or `{abs_dir}`.",

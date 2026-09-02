@@ -4,14 +4,17 @@ You are helping AutoPoc stand up the smallest Docker environment that can reprod
 
 If `failure_reason.md` exists from a prior failed attempt, **read it** and address those blockers preferentially.
 
-If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined). Treat them as **component-generic** tips: adapt versions, tags, container names, and ports from **this** `vuln.json` / naming — never copy CVE-specific names or volume IDs from memory.
+If a **Docker memory catalog** section is present, you may `Read` listed `_memory/*.md` files on demand (do not assume they are inlined). Treat them as **component-generic** tips: adapt versions, tags, container names, and ports from **this** `vuln.json` / naming — never copy CVE-specific names or volume IDs from memory. **Ignore** any memory step that says `FROM autopoc-…` or “reuse a host-built image”; that is not portable. Keep the pitfalls (setuptools-scm, memory floor, license), drop the local-tag shortcut.
 
 ## Goals
-1. Prefer an existing public image (vulhub, official old tags, community labs) over building a custom stack.
-2. **Always write a Dockerfile to disk** before finishing — including public-image labs.
-   - Public image: `./Dockerfile` with a single line `FROM repo:tag` (same tag as `env.json` → `image`). `docker run` the image is fine; still write this file.
-   - Custom build: keep context under `./build/` (`./build/Dockerfile`). Scratch files go to `../tmp/` (not `/tmp`).
-   - **Portable build (mandatory)** — see [Portable lab](#portable-lab--self-contained-build-mandatory) below. KB export does not ship host-built `.jar` / `.war` / large archives; another machine must rebuild from `docker/` alone.
+1. **Default: build a custom image from a Dockerfile whose `FROM` is public.** That is how exact affected versions and remote debug survive migration. Knowledge-base export does **not** ship image layers; a new machine re-runs `docker build` / `compose up --build` from `docker/` alone.
+   - `FROM` = pullable base only: `python:3.12`, `eclipse-temurin:8`, `node:18`, `vulhub/…`, `ghcr.io/…`, etc. **Never** `FROM autopoc-…` / `FROM autopoc/…` (including another vuln’s local tag).
+   - In the **same** file: pin this vuln’s package/product version (`RUN pip/npm/mvn …==<affected>` or `COPY` source + install), enable debug (debugpy / JDWP / `--inspect` / Xdebug), `ENV`, small `COPY` scripts, `CMD`.
+   - `docker build -t autopoc-{slug}:latest …` then set `env.json` → `image` to that **output tag**. The tag is a local name after build, **not** a `FROM`.
+   - Keep context under `./build/` when the Dockerfile needs extra files (`./build/Dockerfile`). Scratch → `../tmp/` (not `/tmp`).
+2. **Single-line public image is the exception**, not the default: only when a Hub/GHCR/vulhub tag is already the last still-vulnerable release **and** you can enable debug without extra layers. Then write `./Dockerfile` as `FROM repo:tag` and set `env.json` → `image` to that **same** pullable tag.
+   - **Always** leave a Dockerfile on disk (`./Dockerfile` or `./build/Dockerfile`).
+   - **Portable build (mandatory)** — see [Portable lab](#portable-lab--self-contained-build-mandatory).
 3. Expose the vulnerable service port. Enable **remote debug only** for runtimes that have a debug MCP:
    - **Java / JVM**: JDWP — `-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005` → fill `jdwp_*` ports.
    - **Node.js**: Inspector — start with `--inspect=0.0.0.0:9229` or `--inspect-brk=0.0.0.0:9229` (e.g. `node --inspect=0.0.0.0:9229 server.js`, or `NODE_OPTIONS=--inspect=0.0.0.0:9229`) → fill `inspect_*` ports. Bind so the host can reach it (map container `9229` to a host port on `127.0.0.1`).
@@ -54,12 +57,23 @@ Knowledge-base export **does not** ship host-built binaries (`.jar`, `.war`, lar
 
 ### Required pattern (pick one or combine)
 
-**A. Self-contained Dockerfile (preferred)**
-- Put **all** compile / download steps inside the Dockerfile: multi-stage builds, `git clone`, `mvn` / `npm` / `pip` in `RUN`, etc.
+**A. Self-contained Dockerfile (the normal path — custom image, public FROM)**
+- This **is** “building your own image”. Do it. Do **not** skip a Dockerfile because a sibling lab’s `autopoc-*` image already exists on this host.
+- Put **all** compile / download / version pins / debug install inside the Dockerfile: multi-stage, `git clone`, `mvn` / `npm` / `pip` in `RUN`, etc.
 - Do **not** rely on `COPY target/*.jar`, `COPY *.war`, or other artifacts that only exist after a **host-side** build outside Docker.
 - Small config / scripts (<5 MiB) in the build context are fine.
-- **Never** `FROM autopoc-…` / `FROM autopoc/…`. Those tags exist only on the build host. `env.json` → `image` may be tagged `autopoc-{slug}:latest` **after** a successful local build, but Dockerfile `FROM` must be a **public** base (or an earlier stage in the **same** file).
+- **Never** `FROM autopoc-…` / `FROM autopoc/…`. Those tags exist only on the build host. `env.json` → `image` may be `autopoc-{slug}:latest` **after** `docker build`; Dockerfile `FROM` must be a **public** base (or an earlier stage in the **same** file).
+- After a successful build, **do not rewrite** the Dockerfile to `FROM autopoc-{slug}` just to add an entrypoint — fold that `COPY`/`CMD` into the original public-FROM recipe.
 - **Pipeline gate:** after you finish, AutoPoc statically checks `docker/`. If FROM is a local `autopoc-*` tag, or `COPY` of host `.jar`/`.war` without a multi-stage rebuild, or there is no Dockerfile/compose/`start.sh`, the phase **fails** even if a container is running on this machine. Fix the recipe before `"accepted": true`.
+
+Example (Python library CVE — version + debugpy, still migratable):
+
+```dockerfile
+FROM python:3.12
+RUN pip install --no-cache-dir "pkg==<affected-version>" debugpy
+COPY entrypoint.py /app/entrypoint.py
+CMD ["python", "-m", "debugpy", "--listen", "0.0.0.0:5678", "/app/entrypoint.py"]
+```
 
 **B. One-click `start.sh` (alternative or supplement)**
 - Write `./start.sh` (or `./build/start.sh`) that builds **and** starts the lab in one command.

@@ -19,6 +19,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .lab_recreate import (
     dockerfile_from_refs,
@@ -213,7 +214,11 @@ def assess_lab_portability(work: Path) -> PortableReport:
     if start is not None:
         errors.extend(_check_start_script(work, start))
 
-    # 去重保序
+    uniq = _uniq_errors(errors)
+    return PortableReport(ok=not uniq, recipe=recipe, errors=uniq)
+
+
+def _uniq_errors(errors: list[str]) -> list[str]:
     seen: set[str] = set()
     uniq: list[str] = []
     for item in errors:
@@ -221,7 +226,88 @@ def assess_lab_portability(work: Path) -> PortableReport:
             continue
         seen.add(item)
         uniq.append(item)
-    return PortableReport(ok=not uniq, recipe=recipe, errors=uniq)
+    return uniq
+
+
+def private_base_errors(work: Path) -> list[str]:
+    """Dockerfile / compose / start.sh 是否依赖本机 ``autopoc-*`` 标签。"""
+    if not work.is_dir():
+        return []
+    errors: list[str] = []
+    for df in sorted(work.rglob("Dockerfile")):
+        if not df.is_file() or df.is_symlink():
+            continue
+        for item in _check_dockerfile(work, df):
+            if "本机私有镜像" in item:
+                errors.append(item)
+    compose = find_lab_compose_file(work)
+    if compose is not None:
+        errors.extend(_check_compose(work, compose))
+    start = find_lab_start_script(work)
+    if start is not None:
+        errors.extend(_check_start_script(work, start))
+    return _uniq_errors(errors)
+
+
+_FAIL_STATUSES = frozenset({"completed", "docker_ready"})
+_SKIP_STATUSES = frozenset(
+    {"docker_building", "poc_running", "pending_review", "skipped"}
+)
+_SKIP_JOB_MODES = frozenset({"closed_source", "benchmark"})
+_FAIL_ERROR = "靶场配方不可迁移（FROM 本机 autopoc 镜像），自动模式将重新搭建"
+
+
+def fail_private_base_labs(db: Any) -> list[dict[str, Any]]:
+    """扫描已就绪靶场：FROM autopoc-* 则标 failed，供自动模式重跑 docker。
+
+    不创建磁盘目录；不改进行中 / skipped / 闭源 / 跑分条目。
+    """
+    from sqlalchemy.orm import joinedload
+
+    from ..models import Vulnerability
+    from . import paths
+
+    marked: list[dict[str, Any]] = []
+    vulns = (
+        db.query(Vulnerability)
+        .options(joinedload(Vulnerability.job), joinedload(Vulnerability.docker_env))
+        .filter(Vulnerability.status.notin_(tuple(_SKIP_STATUSES)))
+        .all()
+    )
+    for vuln in vulns:
+        job = vuln.job
+        if job and job.mode in _SKIP_JOB_MODES:
+            continue
+        jobs_root = Path(paths.JOBS_DIR)
+        work = jobs_root / str(vuln.job_id) / "vulns" / str(vuln.id) / "docker"
+        errors = private_base_errors(work)
+        if not errors:
+            continue
+        report = assess_lab_portability(work)
+        persist_portable_report(work, report)
+        write_portability_failure_reason(work, errors)
+        prev = str(vuln.status or "")
+        if prev in _FAIL_STATUSES:
+            vuln.status = "failed"
+            vuln.error = _FAIL_ERROR
+        elif prev == "failed":
+            vuln.error = _FAIL_ERROR
+        env = vuln.docker_env
+        if env is not None:
+            notes = str(env.compose_or_run_notes or "").strip()
+            prefix = "靶场配方不可迁移：" + "；".join(errors)
+            if prefix not in notes:
+                env.compose_or_run_notes = prefix if not notes else f"{prefix}\n{notes}"
+        marked.append(
+            {
+                "vuln_id": int(vuln.id),
+                "identifier": str(vuln.identifier or ""),
+                "prev_status": prev,
+            }
+        )
+    if marked:
+        db.commit()
+    return marked
 
 
 def persist_portable_report(work: Path, report: PortableReport) -> dict:

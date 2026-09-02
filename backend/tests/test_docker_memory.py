@@ -22,6 +22,7 @@ def test_write_instruction_forbids_cve_specific_content(monkeypatch, tmp_path: P
     assert "autopoc-<slug>" in text
     assert "<affected-version>" in text
     assert "volume" in text.lower() or "卷" in text
+    assert "FROM autopoc" in text or "autopoc-*" in text
 
 
 def test_catalog_warns_not_to_copy_cve_names(monkeypatch, tmp_path: Path) -> None:
@@ -32,6 +33,7 @@ def test_catalog_warns_not_to_copy_cve_names(monkeypatch, tmp_path: Path) -> Non
     text = docker_memory.format_memory_catalog_context("confluence")
     assert "component-generic" in text
     assert "CVE-specific" in text or "volume" in text.lower()
+    assert "FROM autopoc" in text or "host-built" in text
 
 
 def test_fallback_strips_identifier_and_image(monkeypatch, tmp_path: Path) -> None:

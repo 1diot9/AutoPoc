@@ -105,3 +105,96 @@ def test_missing_recipe_fails(tmp_path: Path) -> None:
     report = assess_lab_portability(work)
     assert not report.ok
     assert any("Dockerfile" in e for e in report.errors)
+
+
+def test_private_base_errors_ignores_public_from(tmp_path: Path) -> None:
+    work = tmp_path / "docker"
+    work.mkdir()
+    _write_env(work, image="autopoc-cve-2024-1:latest")
+    (work / "Dockerfile").write_text("FROM python:3.12\nRUN pip install x==1\n", encoding="utf-8")
+    from app.services.lab_portable import private_base_errors
+
+    assert private_base_errors(work) == []
+
+
+def test_fail_private_base_labs_demotes_completed(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models import Base, ComponentJob, Vulnerability
+    from app.services import paths
+    from app.services.lab_portable import fail_private_base_labs
+
+    jobs_root = tmp_path / "jobs"
+    monkeypatch.setattr(paths, "JOBS_DIR", jobs_root)
+
+    eng = create_engine(f"sqlite:///{tmp_path / 't.db'}")
+    Base.metadata.create_all(bind=eng)
+    Session = sessionmaker(bind=eng)
+    with Session() as db:
+        job = ComponentJob(component="vllm", status="done", mode="natural_language")
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+        ok = Vulnerability(
+            job_id=job.id,
+            identifier="CVE-OK",
+            title="ok",
+            severity="high",
+            status="completed",
+        )
+        bad = Vulnerability(
+            job_id=job.id,
+            identifier="GHSA-BAD",
+            title="bad",
+            severity="high",
+            status="completed",
+        )
+        busy = Vulnerability(
+            job_id=job.id,
+            identifier="CVE-BUSY",
+            title="busy",
+            severity="high",
+            status="poc_running",
+        )
+        db.add_all([ok, bad, busy])
+        db.commit()
+        db.refresh(ok)
+        db.refresh(bad)
+        db.refresh(busy)
+
+        work_ok = jobs_root / str(job.id) / "vulns" / str(ok.id) / "docker"
+        work_ok.mkdir(parents=True)
+        _write_env(work_ok)
+        (work_ok / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+
+        work_bad = jobs_root / str(job.id) / "vulns" / str(bad.id) / "docker"
+        work_bad.mkdir(parents=True)
+        _write_env(work_bad, image="autopoc-ghsa-bad:latest")
+        (work_bad / "Dockerfile").write_text(
+            "FROM autopoc-ghsa-bad:latest\nCMD [\"python\"]\n",
+            encoding="utf-8",
+        )
+
+        work_busy = jobs_root / str(job.id) / "vulns" / str(busy.id) / "docker"
+        work_busy.mkdir(parents=True)
+        _write_env(work_busy)
+        (work_busy / "Dockerfile").write_text(
+            "FROM autopoc-busy:latest\nCMD [\"python\"]\n",
+            encoding="utf-8",
+        )
+
+        marked = fail_private_base_labs(db)
+        db.refresh(ok)
+        db.refresh(bad)
+        db.refresh(busy)
+
+    assert [row["identifier"] for row in marked] == ["GHSA-BAD"]
+    assert ok.status == "completed"
+    assert bad.status == "failed"
+    assert "不可迁移" in (bad.error or "")
+    assert busy.status == "poc_running"
+    assert (work_bad / "failure_reason.md").is_file()
+    env = json.loads((work_bad / "env.json").read_text(encoding="utf-8"))
+    assert env.get("accepted") is False
+    assert env.get("portable") is False

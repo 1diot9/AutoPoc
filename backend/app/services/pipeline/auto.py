@@ -14,6 +14,7 @@ from ...models import PhaseRun, SessionLocal, Vulnerability
 from .. import custom_artifacts, paths
 from ..codex_runner import codex_runner
 from ..docker_service import build_target_url, docker_service
+from ..lab_portable import fail_private_base_labs, private_base_errors
 from ..lab_recreate import (
     LabRecreateError,
     find_lab_compose_file,
@@ -21,6 +22,7 @@ from ..lab_recreate import (
     recreate_and_start,
 )
 from ..live_log import live_log
+from .review import is_review_exhausted_failure
 from .util import (
     is_commentary_loop_failure,
     load_json_file,
@@ -35,6 +37,15 @@ AUTO_BUSY_STATUSES = frozenset(
         "docker_building",
         "poc_running",
         "pending_review",
+    }
+)
+# 产物已齐备但不能据此自愈成 completed（打回/失败/跳过须保持原状态）
+_SKIP_POC_ARTIFACT_HEAL = frozenset(
+    {
+        "completed",
+        "failed",
+        "skipped",
+        "review_rejected",
     }
 )
 _AUTO_ACTIVE_PHASES = frozenset({"docker", "poc", "review", "enten", "tools_builder"})
@@ -89,6 +100,8 @@ def docker_lab_reusable(
     container_name: str | None = None,
 ) -> bool:
     """磁盘上是否已有可直接拉起的靶场产物（无需再跑 Codex docker）。"""
+    if private_base_errors(work):
+        return False
     meta = load_json_file(work / "env.json") or {}
     if meta.get("accepted") is False:
         return False
@@ -702,6 +715,22 @@ class AutoMixin:
                 )
                 return False, attempts
 
+            if phase == "poc":
+                with SessionLocal() as db:
+                    row = db.get(Vulnerability, vuln_id)
+                    exhausted = bool(
+                        row
+                        and is_review_exhausted_failure(row.status, row.error)
+                    )
+                if exhausted:
+                    self._auto_log(
+                        f"{identifier} {phase} 审核打回已达上限，标记失败，不再重试",
+                        job_id=job_id,
+                        vuln_id=vuln_id,
+                        level="WARNING",
+                    )
+                    return False, attempts
+
             failure_count += 1
             if failure_count > max_resumes:
                 break
@@ -780,7 +809,10 @@ class AutoMixin:
                     continue
                 status = str(v.status or "")
                 # 运行中自愈：若 artifact 已满足 completed 硬条件，则先落库再按 completed 分支处理。
-                if status != "completed" and _has_completed_poc_artifact(v):
+                # 不抬升 failed / skipped / review_rejected：打回超限或审核未过不能当成功。
+                if status not in _SKIP_POC_ARTIFACT_HEAL and _has_completed_poc_artifact(
+                    v
+                ):
                     v.status = "completed"
                     v.error = None
                     db.commit()
@@ -961,6 +993,14 @@ class AutoMixin:
                 return True
 
             docker_ok = self._vuln_container_running(vuln)
+            if docker_ok and private_base_errors(paths.docker_dir(job_id, vuln_id)):
+                docker_ok = False
+                self._auto_log(
+                    f"{identifier} 靶场 FROM 本机 autopoc 镜像，忽略已运行容器，将重跑 docker",
+                    job_id=job_id,
+                    vuln_id=vuln_id,
+                    level="WARNING",
+                )
 
         self._auto_log(
             f"处理 {identifier}（剩余待处理约 {remaining_hint}）",
@@ -1029,11 +1069,15 @@ class AutoMixin:
             with SessionLocal() as db:
                 vuln = db.get(Vulnerability, vuln_id)
                 if vuln:
-                    vuln.status = "skipped"
-                    vuln.error = (
-                        f"自动模式：poc 失败，已重试 {max_resumes} 次后跳过"
-                        + (f"；原错误：{vuln.error}" if vuln.error else "")
-                    )
+                    if is_review_exhausted_failure(vuln.status, vuln.error):
+                        # 审核打回超限已标 failed，保持终态，勿改成 skipped
+                        pass
+                    else:
+                        vuln.status = "skipped"
+                        vuln.error = (
+                            f"自动模式：poc 失败，已重试 {max_resumes} 次后跳过"
+                            + (f"；原错误：{vuln.error}" if vuln.error else "")
+                        )
                     db.commit()
 
         self._stop_vuln_container(job_id, vuln_id)
@@ -1075,6 +1119,18 @@ class AutoMixin:
             f"自动模式启动（严重度：{'、'.join(severities)}{extra_label}）",
             source="system",
         )
+        with SessionLocal() as db:
+            demoted = fail_private_base_labs(db)
+        if demoted:
+            ids = "、".join(
+                str(row.get("identifier") or row.get("vuln_id")) for row in demoted[:20]
+            )
+            more = f" 等 {len(demoted)} 条" if len(demoted) > 20 else f"（{len(demoted)} 条）"
+            live_log.append_auto(
+                f"检测到 Dockerfile FROM 本机 autopoc 镜像，已标 docker 失败并将重搭：{ids}{more}",
+                source="system",
+                level="WARNING",
+            )
         prev = self.get_auto_summary() or {}
         completed: dict[str, dict[str, Any]] = {}
         for key, val in (prev.get("completed") or {}).items():

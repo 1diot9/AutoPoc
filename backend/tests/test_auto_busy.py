@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.services.pipeline.auto import (
     AUTO_BUSY_STATUSES,
+    _SKIP_POC_ARTIFACT_HEAL,
     docker_has_real_outputs,
     docker_lab_reusable,
 )
@@ -17,6 +18,9 @@ def test_auto_busy_statuses_cover_race_case() -> None:
     assert "docker_ready" not in AUTO_BUSY_STATUSES
     assert "discovered" not in AUTO_BUSY_STATUSES
     assert "review_rejected" not in AUTO_BUSY_STATUSES
+    assert "failed" in _SKIP_POC_ARTIFACT_HEAL
+    assert "review_rejected" in _SKIP_POC_ARTIFACT_HEAL
+    assert "skipped" in _SKIP_POC_ARTIFACT_HEAL
 
 
 def test_docker_lab_reusable_accepted_env(tmp_path: Path) -> None:
@@ -25,6 +29,20 @@ def test_docker_lab_reusable_accepted_env(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert docker_lab_reusable(tmp_path) is True
+
+
+def test_docker_lab_reusable_rejects_from_autopoc(tmp_path: Path) -> None:
+    (tmp_path / "env.json").write_text(
+        '{"accepted": true, "image": "autopoc-x:1", "container_name": "autopoc-x",'
+        ' "runtime": "python", "host_port": 1, "container_port": 80}',
+        encoding="utf-8",
+    )
+    (tmp_path / "Dockerfile").write_text(
+        "FROM autopoc-x:latest\nCOPY e.py /e.py\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "e.py").write_text("print(1)\n", encoding="utf-8")
+    assert docker_lab_reusable(tmp_path) is False
 
 
 def test_docker_lab_reusable_rejected(tmp_path: Path) -> None:
