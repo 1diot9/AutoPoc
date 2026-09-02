@@ -233,6 +233,7 @@ def summarize_events(*, limit: int = 5000) -> dict[str, Any]:
     review_pass = [e for e in events if e.get("event") == "review_pass"]
     review_reject = [e for e in events if e.get("event") == "review_reject"]
     review_forced = [e for e in events if e.get("event") == "review_forced_pass"]
+    review_exhausted = [e for e in events if e.get("event") == "review_exhausted"]
     first_pass = [
         e for e in review_pass if int(e.get("review_rounds") or 0) == 0
     ]
@@ -254,6 +255,7 @@ def summarize_events(*, limit: int = 5000) -> dict[str, Any]:
         "review_pass": len(review_pass),
         "review_reject": len(review_reject),
         "review_forced_pass": len(review_forced),
+        "review_exhausted": len(review_exhausted),
         "review_first_pass_rate": (
             round(len(first_pass) / len(review_pass), 3) if review_pass else None
         ),

@@ -1143,7 +1143,7 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle className="text-base">Reviewer / Memory</CardTitle>
           <CardDescription>
-            Worker 产物齐备后由 Reviewer 审核 PoC 与 nuclei；不达标则打回（最多 N 次）后强制通过。
+            Worker 产物齐备后由 Reviewer 审核 PoC 与 nuclei；不达标则打回，超过最大次数后标记失败。
             Docker Memory 按组件目录存 Markdown：开跑注入文档名供按需阅读；仅「曾失败后最终成功」时写入最快构建流程与注意点。
           </CardDescription>
         </CardHeader>
@@ -1213,7 +1213,7 @@ export default function SettingsPage() {
                       })
                     }
                   />
-                  <p className="text-xs text-muted-foreground">默认 2；满次后强制 completed</p>
+                  <p className="text-xs text-muted-foreground">默认 2；满次后标记失败</p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="metrics-cohort">实验 cohort</Label>

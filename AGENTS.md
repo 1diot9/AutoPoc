@@ -71,8 +71,8 @@ AutoPoc/
 |--------|------|
 | `discovered` / `queued` / `docker_building` / `docker_ready` / `poc_running` | 流水线进行中 |
 | `pending_review` | Worker 产物齐备，等待 Reviewer |
-| `review_rejected` | 审核打回，等待 Worker 重跑（最多打回 `review_max_rejects` 次，默认 2，其后强制 `completed` 并标 `review_forced_pass`） |
-| `completed` / `failed` / `skipped` | 终态；知识库导出默认排除 `review_forced_pass` |
+| `review_rejected` | 审核打回，等待 Worker 重跑（最多打回 `review_max_rejects` 次，默认 2，其后标记 `failed`） |
+| `completed` / `failed` / `skipped` | 终态；知识库导出默认排除历史 `review_forced_pass` 条目 |
 
 **Reviewer**：设置可开关；提示词 `backend/app/prompts/poc_review.md`；打回理由 `poc/review_feedback.md`。
 
@@ -91,7 +91,7 @@ AutoPoc/
 - **队列**：每项 = 预设 + 独立开关（`docker_memory` / `poc_memory` / `reviewer` / `observer`）；**不 PATCH** 全局 `AppSettings`，经 `benchmark_context` ContextVar 覆盖生效。队列项**串行**跑完再下一项。
 - **隔离**：每次跑分创建 `ComponentJob(mode=benchmark)` 并克隆漏洞元数据到空工作目录；原漏洞目录/状态/产物只读。容器名前缀 `autopoc-bm{run8}-`；产物与 Memory 落在 `data/benchmark/runs/{run_id}/`（`workspace/vulns/{clone_id}/`、`memory/`），经 `data/jobs/{job_id}.benchmark_run` 指针解析，不写正常 `data/jobs/{id}/` 实体目录。克隆漏洞从漏洞列表 / 自动模式 / kb 导出 / 任务列表中排除。
 - **跑分前清镜像**：**每个队列项**开跑前删除该预设源漏洞对应镜像（`DockerEnv.image` / 源与历史 benchmark `env.json` 记录，以及 tag 含 CVE slug 的本地镜像），并清掉同 slug 的 `autopoc*` 残留容器，强制各项平等冷启动（非整队列只清一次）；mysql/postgres/redis 等无 slug 的官方底座跳过。
-- **记录**：`data/benchmark/runs/{run_id}/`（manifest / summary / results / live.events / workspace / memory）；同一次队列启动共享 `batch_id`（含 `queue_index` / `queue_total`），结果页按批次合并，下拉切换不同开关组合对比；指标事件 `benchmark_vuln_done` / `benchmark_end`（耗时、token、失败原因：`docker_failed` / `poc_failed` / `review_reject` / `review_forced_pass` / `commentary_loop` / `max_retries` / `cancelled`）。同组件串行以便私有 Memory 累积；不同组件可并行。每条漏洞结果含 `tokens_detail`（角色 worker/reviewer/observer 与阶段 docker/poc/review/observer 的 input/output/cached）；`totals` 汇总 `tokens_detail` + `failure_counts` + `failures_by_vuln`。
+- **记录**：`data/benchmark/runs/{run_id}/`（manifest / summary / results / live.events / workspace / memory）；同一次队列启动共享 `batch_id`（含 `queue_index` / `queue_total`），结果页按批次合并，下拉切换不同开关组合对比；指标事件 `benchmark_vuln_done` / `benchmark_end`（耗时、token、失败原因：`docker_failed` / `poc_failed` / `review_reject` / `review_exhausted` / `review_forced_pass`（历史强制通过） / `commentary_loop` / `max_retries` / `cancelled`）。同组件串行以便私有 Memory 累积；不同组件可并行。每条漏洞结果含 `tokens_detail`（角色 worker/reviewer/observer 与阶段 docker/poc/review/observer 的 input/output/cached）；`totals` 汇总 `tokens_detail` + `failure_counts` + `failures_by_vuln`。
 - **暂停 / 停止**：暂停会**立即取消**当前 Codex，落盘暂停快照（各漏洞已累计耗时 / token / session，写入 `summary.pauses` 与指标事件 `benchmark_pause`）；继续后中断阶段**接续同一 Codex session**（`benchmark_resume`）。停止同样取消 Codex 并结束本轮。`./stop.sh` 杀进程等同硬中断，未写完的 summary 可能停留在 `running`。
 
 ### 语言生态与动态调试

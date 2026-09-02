@@ -17,6 +17,15 @@ from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
 from .util import first_json_from_result, load_json_file
 
+# vuln.error 中的标记：打回次数用尽后标 failed（自动/跑分据此停止重试，勿改成 skipped）
+REVIEW_EXHAUSTED_ERROR_MARK = "审核打回已达上限"
+
+
+def is_review_exhausted_failure(status: str | None, error: str | None) -> bool:
+    return str(status or "") == "failed" and REVIEW_EXHAUSTED_ERROR_MARK in str(
+        error or ""
+    )
+
 
 class ReviewMixin:
     def _reviewer_limits(self, db: Session) -> tuple[bool, int]:
@@ -41,7 +50,7 @@ class ReviewMixin:
     ) -> dict[str, Any]:
         """
         审核 poc/nuclei 产物。
-        返回 {ok, verdict: pass|reject|error, reasons, forced_eligible 由调用方处理}。
+        返回 {ok, verdict: pass|reject|error, reasons}；达上限后由调用方标 failed。
         """
         with SessionLocal() as db:
             vuln = (
@@ -200,7 +209,7 @@ class ReviewMixin:
                     "notes": notes,
                 }
 
-            # reject 或无法解析 → 视为打回（由上层决定是否强通）
+            # reject 或无法解析 → 视为打回（由上层决定重跑或达上限后失败）
             if verdict != "reject":
                 reasons = reasons or [
                     "审核未写出明确 verdict=pass|reject，按打回处理"

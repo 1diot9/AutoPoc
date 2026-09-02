@@ -70,7 +70,7 @@ class Vulnerability(Base):
     aliases: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(64), default="discovered")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Reviewer：已打回次数；满 review_max_rejects 后强制通过
+    # Reviewer：已打回次数；满 review_max_rejects 后标记 failed
     review_rounds: Mapped[int] = mapped_column(Integer, default=0)
     review_forced_pass: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

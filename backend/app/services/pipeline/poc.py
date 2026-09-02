@@ -17,7 +17,10 @@ from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
 from ..metrics import record_vuln_outcome
 from ..poc_observer import PocObserverConfig
-from .review import format_review_feedback_context
+from .review import (
+    REVIEW_EXHAUSTED_ERROR_MARK,
+    format_review_feedback_context,
+)
 from .util import (
     OPENSOURCE_POC_REQUIRES_DOCKER_MSG,
     assess_poc_progress,
@@ -681,7 +684,6 @@ class PocMixin:
         self,
         vuln_id: int,
         *,
-        forced: bool = False,
         review_notes: str | None = None,
         reviewed: bool = True,
     ) -> bool:
@@ -691,15 +693,7 @@ class PocMixin:
                 return False
             vuln.status = "completed"
             vuln.error = None
-            vuln.review_forced_pass = bool(forced)
-            if forced:
-                live_log.append_vuln(
-                    vuln.job_id,
-                    vuln.id,
-                    "Reviewer 已达最大打回次数，强制标记 completed",
-                    source="pipeline",
-                    level="WARNING",
-                )
+            vuln.review_forced_pass = False
             work = paths.poc_dir(vuln.job_id, vuln.id)
             removed = paths.clear_vuln_failure_reasons(vuln.job_id, vuln.id)
             cleared = paths.clear_review_artifacts(work)
@@ -718,7 +712,7 @@ class PocMixin:
                 vuln.artifact.notes = (
                     f"{vuln.artifact.notes}\n{extra}" if vuln.artifact.notes else extra
                 )
-            if reviewed and not forced:
+            if reviewed:
                 memory_result = self._publish_poc_memory_after_review(
                     db, vuln=vuln, work=work
                 )
@@ -747,25 +741,64 @@ class PocMixin:
                 vuln,
                 event="completed",
                 cohort=cohort,
-                extra={"forced": forced, "reviewed": reviewed},
+                extra={"forced": False, "reviewed": reviewed},
             )
             if reviewed:
-                if forced:
-                    record_vuln_outcome(
-                        db,
-                        vuln,
-                        event="review_forced_pass",
-                        cohort=cohort,
-                    )
-                else:
-                    record_vuln_outcome(
-                        db,
-                        vuln,
-                        event="review_pass",
-                        cohort=cohort,
-                    )
+                record_vuln_outcome(
+                    db,
+                    vuln,
+                    event="review_pass",
+                    cohort=cohort,
+                )
             db.commit()
             return True
+
+    def _mark_poc_failed_review_exhausted(
+        self,
+        vuln_id: int,
+        *,
+        rounds: int,
+        max_rejects: int,
+        reason_text: str,
+    ) -> bool:
+        """打回次数用尽：标 failed，不强制 completed。返回 False 表示 poc 未成功。"""
+        with SessionLocal() as db:
+            vuln = db.get(Vulnerability, vuln_id)
+            if not vuln:
+                return False
+            vuln.status = "failed"
+            vuln.review_forced_pass = False
+            summary = (
+                f"{REVIEW_EXHAUSTED_ERROR_MARK}（{rounds}/{max_rejects}）"
+            )
+            if reason_text:
+                summary = f"{summary}：{reason_text}"
+            vuln.error = summary[:800]
+            work = paths.poc_dir(vuln.job_id, vuln.id)
+            ensure_failure_reason(work, phase="poc", summary=vuln.error)
+            live_log.append_vuln(
+                vuln.job_id,
+                vuln.id,
+                f"Reviewer 第 {rounds} 次打回已达上限，标记失败",
+                source="pipeline",
+                level="WARNING",
+            )
+            cohort = self._cohort_label(db)
+            record_vuln_outcome(
+                db,
+                vuln,
+                event="failed",
+                cohort=cohort,
+                extra={"review_exhausted": True, "reviewed": True},
+            )
+            record_vuln_outcome(
+                db,
+                vuln,
+                event="review_exhausted",
+                cohort=cohort,
+            )
+            db.commit()
+            return False
 
     def _publish_poc_memory_after_review(
         self, db: Session, *, vuln: Vulnerability, work
@@ -834,19 +867,7 @@ class PocMixin:
             cohort = self._cohort_label(db)
 
         if not enabled:
-            return self._mark_poc_completed(vuln_id, forced=False, reviewed=False)
-
-        job_id = int(vuln.job_id)
-        # 已达最大打回次数：本轮 Worker 再次交卷则直接强通，不再审核
-        if rounds >= max_rejects:
-            live_log.append_vuln(
-                job_id,
-                vuln_id,
-                f"审核打回已达上限（{rounds}/{max_rejects}），跳过 Reviewer 强制通过",
-                source="pipeline",
-                level="WARNING",
-            )
-            return self._mark_poc_completed(vuln_id, forced=True)
+            return self._mark_poc_completed(vuln_id, reviewed=False)
 
         review = self._phase_review(vuln_id, cancel_event=cancel_event)
         if review.get("cancelled"):
@@ -854,7 +875,6 @@ class PocMixin:
         if review.get("verdict") == "pass":
             return self._mark_poc_completed(
                 vuln_id,
-                forced=False,
                 review_notes=str(review.get("notes") or "") or None,
             )
 
@@ -867,26 +887,20 @@ class PocMixin:
             reasons = review.get("reasons") or ["审核未通过"]
             reason_text = "; ".join(str(r) for r in reasons)[:800]
             if vuln.review_rounds >= max_rejects:
-                # 本轮打回已用尽额度：直接强通（不再要求 Worker 再跑一轮）
+                # 本轮打回已用尽额度：标失败（不再要求 Worker 再跑一轮）
                 record_vuln_outcome(
                     db,
                     vuln,
                     event="review_reject",
                     cohort=cohort,
-                    extra={"reasons": reasons, "will_force": True},
+                    extra={"reasons": reasons, "will_fail": True},
                 )
                 db.commit()
-                live_log.append_vuln(
-                    vuln.job_id,
-                    vuln.id,
-                    f"Reviewer 第 {vuln.review_rounds} 次打回已达上限，强制通过",
-                    source="pipeline",
-                    level="WARNING",
-                )
-                return self._mark_poc_completed(
+                return self._mark_poc_failed_review_exhausted(
                     vuln_id,
-                    forced=True,
-                    review_notes=reason_text,
+                    rounds=int(vuln.review_rounds),
+                    max_rejects=max_rejects,
+                    reason_text=reason_text,
                 )
 
             vuln.status = "review_rejected"

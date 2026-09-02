@@ -23,6 +23,7 @@ from ..metrics import (
     phase_tokens_detail,
 )
 from .manager import pipeline_manager
+from .review import is_review_exhausted_failure
 from .util import is_commentary_loop_failure, lab_name_slug, load_json_file
 from ..docker_service import docker_service
 
@@ -989,6 +990,21 @@ class BenchmarkRunner:
                 )
                 return False, attempts
 
+            if phase == "poc":
+                with SessionLocal() as db:
+                    row = db.get(Vulnerability, vuln_id)
+                    exhausted = bool(
+                        row
+                        and is_review_exhausted_failure(row.status, row.error)
+                    )
+                if exhausted:
+                    live_log.append_benchmark(
+                        run_id,
+                        f"{identifier} {phase} 审核打回已达上限，标记失败，不再重试",
+                        level="WARNING",
+                    )
+                    return False, attempts
+
             if self._pause.is_set():
                 self._restore_status_after_pause(run_id, vuln_id, phase)
                 live_log.append_benchmark(
@@ -1085,18 +1101,28 @@ class BenchmarkRunner:
             if self._stop.is_set() and not poc_ok:
                 cancelled = True
             elif not poc_ok:
-                failure_reasons.append("poc_failed")
-                if self._latest_commentary(clone_id, "poc"):
-                    failure_reasons.append("commentary_loop")
-                    commentary = True
-                failure_reasons.append("max_retries")
                 with SessionLocal() as db:
                     v = db.get(Vulnerability, clone_id)
-                    if v and v.status not in ("completed", "failed", "skipped"):
-                        v.status = "skipped"
-                        v.error = f"benchmark：poc 失败（已重试 {max_resumes} 次）"
-                        db.commit()
-                store.patch_active_vuln_status(run_id, clone_id, status="skipped", success=False)
+                    exhausted = bool(
+                        v and is_review_exhausted_failure(v.status, v.error)
+                    )
+                if exhausted:
+                    failure_reasons.append("review_exhausted")
+                else:
+                    failure_reasons.append("poc_failed")
+                    if self._latest_commentary(clone_id, "poc"):
+                        failure_reasons.append("commentary_loop")
+                        commentary = True
+                    failure_reasons.append("max_retries")
+                    with SessionLocal() as db:
+                        v = db.get(Vulnerability, clone_id)
+                        if v and v.status not in ("completed", "failed", "skipped"):
+                            v.status = "skipped"
+                            v.error = f"benchmark：poc 失败（已重试 {max_resumes} 次）"
+                            db.commit()
+                    store.patch_active_vuln_status(
+                        run_id, clone_id, status="skipped", success=False
+                    )
         elif docker_ok and self._stop.is_set():
             cancelled = True
 
@@ -1141,6 +1167,8 @@ class BenchmarkRunner:
                 failure_reasons.append("review_reject")
             if forced:
                 failure_reasons.append("review_forced_pass")
+            if vuln and is_review_exhausted_failure(status, vuln.error):
+                failure_reasons.append("review_exhausted")
 
             # dedupe reasons preserve order
             seen: set[str] = set()

@@ -53,6 +53,7 @@ const FAIL_LABEL: Record<string, string> = {
   max_retries: '达最大重试',
   review_reject: 'Reviewer 打回',
   review_forced_pass: '强制通过',
+  review_exhausted: '审核打回超限',
   cancelled: '取消/停止',
 }
 

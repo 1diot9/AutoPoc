@@ -19,6 +19,7 @@ sys.path.insert(0, str(BACKEND))
 
 from app.models import PhaseRun, SessionLocal, Vulnerability, init_db  # noqa: E402
 from app.services.metrics import summarize_events  # noqa: E402
+from app.services.pipeline.review import is_review_exhausted_failure  # noqa: E402
 
 
 def _avg(vals: list[float]) -> float | None:
@@ -34,6 +35,12 @@ def db_snapshot() -> dict:
         )
         clean = [v for v in completed if not getattr(v, "review_forced_pass", False)]
         forced = [v for v in completed if getattr(v, "review_forced_pass", False)]
+        failed = (
+            db.query(Vulnerability).filter(Vulnerability.status == "failed").all()
+        )
+        exhausted = [
+            v for v in failed if is_review_exhausted_failure(v.status, v.error)
+        ]
         pending_review = (
             db.query(Vulnerability)
             .filter(Vulnerability.status == "pending_review")
@@ -75,6 +82,7 @@ def db_snapshot() -> dict:
             "forced_pass_rate": (
                 round(len(forced) / len(completed), 3) if completed else None
             ),
+            "failed_review_exhausted": len(exhausted),
             "pending_review": pending_review,
             "review_rejected": review_rejected,
             "review_phase_runs": review_runs,
@@ -102,7 +110,7 @@ def main() -> int:
         print(json.dumps(snap, ensure_ascii=False, indent=2))
         print(
             "\n判定参考：Reviewer 值得保留 ≈ 盲测/抽检不可用占比下降，"
-            "且 forced_pass_rate < 0.2；"
+            "且 failed_review_exhausted / completed 不宜过高；"
             "Memory 值得保留 ≈ 同组件后续 docker_attempts/时长下降 ≥30%；"
             "Token 效率看 avg_tokens_docker / avg_tokens_poc / avg_tokens_review / "
             "avg_tokens_tools_builder / "
