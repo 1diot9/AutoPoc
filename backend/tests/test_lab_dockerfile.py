@@ -3,9 +3,11 @@
 from pathlib import Path
 
 from app.services.lab_recreate import (
+    dockerfile_from_refs,
     ensure_lab_dockerfile,
     find_lab_dockerfile,
     find_lab_start_script,
+    is_host_local_image_ref,
 )
 
 
@@ -53,3 +55,37 @@ def test_find_lab_start_script(tmp_path: Path) -> None:
     nested = build / "start.sh"
     nested.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     assert find_lab_start_script(tmp_path) == nested
+
+
+def test_is_host_local_image_ref() -> None:
+    assert is_host_local_image_ref("autopoc-ghsa-ggpf-24jw-3fcw:latest")
+    assert is_host_local_image_ref("autopoc/cve-2024-1:latest")
+    assert not is_host_local_image_ref("python:3.12")
+    assert not is_host_local_image_ref("vulhub/php:8.1")
+    assert not is_host_local_image_ref("ghcr.io/example/app:1")
+    assert not is_host_local_image_ref("scratch")
+
+
+def test_dockerfile_from_refs_skips_flags() -> None:
+    text = (
+        "FROM --platform=linux/amd64 python:3.12 AS base\n"
+        "FROM autopoc-ghsa-ggpf-24jw-3fcw:latest\n"
+    )
+    assert dockerfile_from_refs(text) == [
+        "python:3.12",
+        "autopoc-ghsa-ggpf-24jw-3fcw:latest",
+    ]
+
+
+def test_ensure_skips_local_autopoc_tag(tmp_path: Path) -> None:
+    assert ensure_lab_dockerfile(tmp_path, "autopoc-ghsa-ggpf-24jw-3fcw:latest") is None
+    assert not (tmp_path / "Dockerfile").exists()
+
+
+def test_missing_unpullable_from_local_tag(monkeypatch) -> None:
+    from app.services import lab_recreate
+
+    monkeypatch.setattr(lab_recreate, "_image_exists_locally", lambda _ref: False)
+    text = "FROM autopoc-ghsa-ggpf-24jw-3fcw:latest\nCOPY build/entrypoint.py /app/e.py\n"
+    missing = lab_recreate.missing_unpullable_from_refs(text)
+    assert missing == ["autopoc-ghsa-ggpf-24jw-3fcw:latest"]

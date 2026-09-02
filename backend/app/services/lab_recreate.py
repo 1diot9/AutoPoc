@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -33,6 +34,90 @@ _START_SETTLE_SECONDS = 1.5
 
 class LabRecreateError(RuntimeError):
     """靶场重建失败（缺产物 / 构建失败等）。"""
+
+
+def image_ref_repository(ref: str) -> str:
+    """去掉 tag / digest，得到仓库名（小写）。"""
+    raw = (ref or "").strip()
+    if not raw:
+        return ""
+    name = raw.split("@", 1)[0]
+    parts = name.split("/")
+    last = parts[-1]
+    if ":" in last:
+        parts[-1] = last.rsplit(":", 1)[0]
+    return "/".join(parts).casefold()
+
+
+def is_host_local_image_ref(ref: str) -> bool:
+    """AutoPoc 本机构建标签（autopoc-cve-… / autopoc/…），不能从 Docker Hub pull。"""
+    repo = image_ref_repository(ref)
+    if not repo or repo == "scratch":
+        return False
+    return repo.startswith("autopoc-") or repo.startswith("autopoc/")
+
+
+def dockerfile_from_refs(text: str) -> list[str]:
+    """解析 Dockerfile 中的 FROM 镜像（含 --platform 等 flag）。"""
+    refs: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.upper().startswith("FROM"):
+            continue
+        tokens = line[4:].strip().split()
+        while tokens and tokens[0].startswith("--"):
+            tokens.pop(0)
+        if tokens:
+            refs.append(tokens[0])
+    return refs
+
+
+def _image_exists_locally(ref: str) -> bool:
+    name = (ref or "").strip()
+    if not name:
+        return False
+    try:
+        docker_service.client.images.get(name)
+        return True
+    except (ImageNotFound, NotFound):
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def missing_unpullable_from_refs(text: str) -> list[str]:
+    """FROM 指向本机私有标签且本地没有该镜像时，返回这些 FROM。"""
+    missing: list[str] = []
+    seen: set[str] = set()
+    for ref in dockerfile_from_refs(text):
+        if not is_host_local_image_ref(ref):
+            continue
+        if _image_exists_locally(ref):
+            continue
+        key = image_ref_repository(ref) or ref
+        if key in seen:
+            continue
+        seen.add(key)
+        missing.append(ref)
+    return missing
+
+
+def _unportable_from_message(refs: list[str]) -> str:
+    shown = ", ".join(refs[:4])
+    return (
+        f"Dockerfile 的 FROM 指向本机私有镜像（{shown}），"
+        "新机器上不存在，也不会出现在 Docker Hub。"
+        "请重新跑 docker 阶段，写成可移植配方：FROM 公开镜像并在 Dockerfile 内安装依赖"
+        "（或提供可一键执行的 start.sh / compose）。"
+    )
+
+
+_COPY_BUILD_PREFIX = re.compile(
+    r"^\s*COPY\s+(?:--from=\S+\s+)*build/",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def _score_compose(path: Path, work: Path) -> tuple[int, int, int, str]:
@@ -96,6 +181,9 @@ def ensure_lab_dockerfile(work: Path, image: str | None = None) -> Path | None:
                 if isinstance(raw, str):
                     img = raw.strip()
     if not img or "\n" in img or "\r" in img or len(img) > 512:
+        return None
+    if is_host_local_image_ref(img):
+        # 本机构建标签不可 pull，写 FROM 只会让异机启动去 Docker Hub 碰壁
         return None
     path = work / "Dockerfile"
     try:
@@ -236,23 +324,58 @@ def _run_start_script(*, script: Path) -> None:
         )
 
 
-def _ensure_image(image: str, dockerfile: Path | None) -> str:
-    """确保镜像可用：本地已有 → 跳过；否则 Dockerfile 构建；再否则 pull。"""
+def _build_lab_image(*, work: Path, dockerfile: Path, tag: str) -> None:
+    """在正确的 build context 下构建。build/Dockerfile 若 COPY build/… 则以 docker/ 为上下文。"""
     try:
-        docker_service.client.images.get(image)
+        text = dockerfile.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    try:
+        rel = dockerfile.relative_to(work)
+    except ValueError:
+        rel = Path(dockerfile.name)
+    use_work_ctx = rel.parts[:1] == ("build",) and bool(_COPY_BUILD_PREFIX.search(text))
+    if use_work_ctx:
+        path = str(work)
+        df = str(rel).replace("\\", "/")
+    else:
+        path = str(dockerfile.parent)
+        df = dockerfile.name
+    logger.info("[lab_recreate] build image %s context=%s dockerfile=%s", tag, path, df)
+    docker_service.build_image(path=path, tag=tag, dockerfile=df)
+
+
+def _ensure_image(image: str, dockerfile: Path | None, *, work: Path) -> str:
+    """确保镜像可用：本地已有 → 跳过；否则 Dockerfile 构建；再否则 pull（仅公开镜像）。"""
+    if _image_exists_locally(image):
         return image
-    except ImageNotFound:
-        pass
-    except NotFound:
-        pass
 
     if dockerfile is not None:
+        try:
+            text = dockerfile.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise LabRecreateError(f"无法读取 Dockerfile（{dockerfile}）：{exc}") from exc
+        missing = missing_unpullable_from_refs(text)
+        if missing:
+            raise LabRecreateError(_unportable_from_message(missing))
         logger.info("[lab_recreate] build image %s from %s", image, dockerfile)
         try:
-            docker_service.build_image(path=str(dockerfile.parent), tag=image)
+            _build_lab_image(work=work, dockerfile=dockerfile, tag=image)
             return image
+        except LabRecreateError:
+            raise
         except Exception as exc:  # noqa: BLE001
-            raise LabRecreateError(f"构建镜像失败（{image}）：{exc}") from exc
+            hint = ""
+            err = str(exc)
+            if "pull access denied" in err.lower() or "repository does not exist" in err.lower():
+                hint = "（FROM 很可能写了本机私有 autopoc-* 标签，新机器无法从 Docker Hub 拉取）"
+            raise LabRecreateError(f"构建镜像失败（{image}）：{exc}{hint}") from exc
+
+    if is_host_local_image_ref(image):
+        raise LabRecreateError(
+            f"env.json 的 image「{image}」是本机构建标签，新机器上没有且不可从 Docker Hub 拉取。"
+            "docker/ 下需要可移植 Dockerfile、compose 或 start.sh。"
+        )
 
     try:
         docker_service.ensure_image(image)
@@ -566,6 +689,17 @@ def recreate_and_start(
             raise LabRecreateError(f"无法删除旧容器 {name}：{exc}") from exc
 
     dockerfile = find_lab_dockerfile(work)
+    if not (image and _image_exists_locally(image)):
+        for df in sorted(work.rglob("Dockerfile")):
+            if not df.is_file() or df.is_symlink():
+                continue
+            try:
+                text = df.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            missing = missing_unpullable_from_refs(text)
+            if missing:
+                raise LabRecreateError(_unportable_from_message(missing))
     lim_mem, lim_cpu = _load_limits(work)
     memory = memory_limit or lim_mem
     cpus = cpu_limit if cpu_limit is not None else lim_cpu
@@ -588,7 +722,7 @@ def recreate_and_start(
                     "容器已不存在，且 docker/ 下无 compose / 可用镜像名 / Dockerfile，"
                     "请重新运行 docker 阶段"
                 )
-            _ensure_image(img, dockerfile)
+            _ensure_image(img, dockerfile, work=work)
             ports = _port_bindings(
                 host_port=host_port,
                 container_port=container_port,

@@ -611,8 +611,11 @@ class DockerService:
         except NotFound:
             self.client.images.pull(image)
 
-    def build_image(self, path: str, tag: str) -> str:
-        image, _logs = self.client.images.build(path=path, tag=tag, rm=True)
+    def build_image(self, path: str, tag: str, dockerfile: str | None = None) -> str:
+        kwargs: dict[str, Any] = {"path": path, "tag": tag, "rm": True}
+        if dockerfile:
+            kwargs["dockerfile"] = dockerfile
+        image, _logs = self.client.images.build(**kwargs)
         return tag if image.tags else image.id
 
     def prune_images(

@@ -5,8 +5,8 @@ This is the **conclude** phase. It **overrides** any earlier instruction that to
 ## Task
 1. Inspect the working directory (`env.json`, Dockerfile / `./build/`, Docker state if already started).
 2. Write or finalize `env.json` based **only on what already exists** (running container, built image, ports, setup progress already achieved).
-3. If there is no Dockerfile yet but `env.json` has `image`, write `./Dockerfile` as a single line `FROM repo:tag`. Do not skip this for public-image labs.
-4. If existing Dockerfiles rely on host-only pre-built `.jar` / `.war` (`COPY target/…`) without multi-stage rebuild, set `"accepted": false` and document in `failure_reason.md` — or rewrite Dockerfile / add `start.sh` if you can do so without new pulls.
+3. If there is no Dockerfile yet but `env.json` has a **pullable** `image` (not `autopoc-*`), write `./Dockerfile` as a single line `FROM repo:tag`. Do not write `FROM` a local `autopoc-…` tag.
+4. If existing Dockerfiles `FROM autopoc-…`, or rely on host-only pre-built `.jar` / `.war` (`COPY target/…`) without multi-stage rebuild, set `"accepted": false` and document in `failure_reason.md` — or rewrite Dockerfile / add `start.sh` if you can do so without new pulls. The pipeline **rejects** such labs even if a container is running.
 5. Do **not** pull new images, rebuild from scratch, or start open-ended troubleshooting.
 6. You may run a single `docker ps` / inspect / one quick HTTP check to fill accurate ids/ports/`lab_state` if a container was already started earlier in this session.
 7. If sidecars (DB etc.) are running for this vuln, ensure they also have labels `autopoc=1` and `autopoc.vuln=<identifier>` when you can apply labels without rebuilding; note unlabeled sidecars in `notes`.

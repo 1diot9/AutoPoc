@@ -309,6 +309,10 @@ _COPY_BINARY = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _FROM_LINE = re.compile(r"^\s*from\s+", re.IGNORECASE | re.MULTILINE)
+_FROM_AUTOPOC = re.compile(
+    r"^\s*from\s+(?:--\S+\s+)*autopoc[-/]",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def _docker_portability_warnings(docker_root: Path, slug: str) -> list[str]:
@@ -328,6 +332,12 @@ def _docker_portability_warnings(docker_root: Path, slug: str) -> list[str]:
             warnings.append(
                 f"{slug}: {rel} 使用 COPY 预编译 jar/war 且无多阶段构建，"
                 "异机导入后可能无法一键启动（请改 Dockerfile 或提供 start.sh）"
+            )
+        if _FROM_AUTOPOC.search(text):
+            rel = df.relative_to(docker_root)
+            warnings.append(
+                f"{slug}: {rel} 的 FROM 指向本机私有 autopoc 镜像，"
+                "异机无法从 Docker Hub 拉取（请改成公开基础镜像并在 Dockerfile 内构建）"
             )
     return warnings
 

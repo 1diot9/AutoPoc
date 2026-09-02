@@ -147,6 +147,18 @@ def test_export_warns_non_portable_copy_jar_dockerfile(tmp_path: Path, monkeypat
     assert any("多阶段" in w or "start.sh" in w for w in warnings)
 
 
+def test_export_warns_from_local_autopoc_image(tmp_path: Path, monkeypatch) -> None:
+    row = _row_for(tmp_path)
+    _patch_docker_dir(monkeypatch, tmp_path)
+    docker = tmp_path / "jobs" / "7" / "vulns" / "9" / "docker"
+    (docker / "build" / "Dockerfile").write_text(
+        "FROM autopoc-ghsa-ggpf-24jw-3fcw:latest\nCOPY build/entrypoint.py /app/entrypoint.py\n",
+        encoding="utf-8",
+    )
+    _files, warnings, _virtual = kb_pack.collect_kb_entry_files(row, prefix="kb")
+    assert any("本机私有 autopoc" in w for w in warnings)
+
+
 def test_export_skips_docker_for_closed_source(tmp_path: Path, monkeypatch) -> None:
     row = _row_for(tmp_path, closed=True)
     _patch_docker_dir(monkeypatch, tmp_path)

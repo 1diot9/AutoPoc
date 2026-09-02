@@ -14,8 +14,10 @@ kb/
     report.md
     poc/                   # Python PoC 等
     nuclei/*.yaml
-    docker/                # 可选。开源靶场：Dockerfile / compose / env.json 等
-                           # 构建须自包含：多阶段 Dockerfile 和/或 start.sh；不依赖本机预编译 jar/war
+    docker/                # 可选。开源靶场，须可一键重建：
+                           #   env.json +（Dockerfile 或 compose 或 start.sh）
+                           #   Dockerfile FROM 必须是公开镜像，禁止 FROM autopoc-*
+                           #   不要 COPY 本机 jar/war（导出会去掉）
     exp/{组件名}/xxx.go + xxx.yml   # 可选
   cs-42-1/                 # 闭源条目
     …同上…
@@ -40,7 +42,7 @@ kb/
 - `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
 - 闭源建议附带 `docs/`（缺文档仍可合并，但会告警）
 
-**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径、本机构建缓存（`.jar` / `.war` / 大体积 zip 等）。勾选 Docker 时开源条目附带 `docker/`（Dockerfile / compose / `env.json` / 可选 `start.sh`），导入后可直接 `docker compose up --build` 或 `bash start.sh` 重建靶场。
+**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径、本机构建缓存（`.jar` / `.war` / 大体积 zip 等）。勾选 Docker 时开源条目附带 `docker/`。流水线在 docker 阶段会拒绝不可迁移配方（`FROM autopoc-*`、COPY 本机 jar 等）；通过后导入方可「启动靶场」重建。
 
 ## CLI 直接使用（无需导入 app.db）
 

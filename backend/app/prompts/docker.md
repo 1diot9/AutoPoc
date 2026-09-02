@@ -58,6 +58,8 @@ Knowledge-base export **does not** ship host-built binaries (`.jar`, `.war`, lar
 - Put **all** compile / download steps inside the Dockerfile: multi-stage builds, `git clone`, `mvn` / `npm` / `pip` in `RUN`, etc.
 - Do **not** rely on `COPY target/*.jar`, `COPY *.war`, or other artifacts that only exist after a **host-side** build outside Docker.
 - Small config / scripts (<5 MiB) in the build context are fine.
+- **Never** `FROM autopoc-…` / `FROM autopoc/…`. Those tags exist only on the build host. `env.json` → `image` may be tagged `autopoc-{slug}:latest` **after** a successful local build, but Dockerfile `FROM` must be a **public** base (or an earlier stage in the **same** file).
+- **Pipeline gate:** after you finish, AutoPoc statically checks `docker/`. If FROM is a local `autopoc-*` tag, or `COPY` of host `.jar`/`.war` without a multi-stage rebuild, or there is no Dockerfile/compose/`start.sh`, the phase **fails** even if a container is running on this machine. Fix the recipe before `"accepted": true`.
 
 **B. One-click `start.sh` (alternative or supplement)**
 - Write `./start.sh` (or `./build/start.sh`) that builds **and** starts the lab in one command.
@@ -67,19 +69,19 @@ Knowledge-base export **does not** ship host-built binaries (`.jar`, `.war`, lar
 - Mention `start.sh` in `env.json` → `notes`.
 
 **C. Public image only**
-- Single-line `FROM repo:tag` when no custom build is needed.
+- Single-line `FROM repo:tag` when no custom build is needed. `repo:tag` must be **pullable** (Docker Hub / GHCR / vulhub / …), **not** a local `autopoc-*` tag.
 
 ### Multi-container labs
 - Prefer `docker-compose.yml` under `docker/` (or `docker/build/`) with self-contained `build:` Dockerfiles (pattern A).
 - `start.sh` may wrap `docker compose -p <naming.compose_project> up -d --build`.
 
 ### Forbidden
-- `"accepted": true` while the lab only works because pre-built binaries exist on **this** host but are not reproducible from committed `docker/` files.
+- `"accepted": true` while the lab only works because a local `autopoc-*` image or pre-built binaries exist on **this** host but are not reproducible from committed `docker/` files.
 - Build steps only in session history / `../tmp/` without writing them into Dockerfile or `start.sh`.
 - `COPY` of vendor `.jar` / `.war` without a Dockerfile `RUN` / multi-stage path that recreates them elsewhere.
 
-### Before finishing
-- Sanity check: *If only `docker/` were copied to a new machine, would `docker compose up --build` or `bash start.sh` succeed?* If not, fix before `"accepted": true`.
+## Before finishing
+- Sanity check: *If only `docker/` were copied to a new machine, would `docker compose up --build` or `bash start.sh` succeed?* If not, fix before `"accepted": true`. The pipeline enforces this (see Portable lab).
 
 ## Health-check (by lab_state)
 

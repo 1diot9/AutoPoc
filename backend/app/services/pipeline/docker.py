@@ -15,6 +15,11 @@ from ..codex_runner import CodexResult, codex_runner, load_prompt
 from .. import docker_memory
 from ..docker_observer import DockerObserverConfig
 from ..docker_service import build_target_url, docker_service
+from ..lab_portable import (
+    assess_lab_portability,
+    persist_portable_report,
+    write_portability_failure_reason,
+)
 from ..lab_recreate import ensure_lab_dockerfile, find_lab_dockerfile
 from ..live_log import live_log
 from ..llm_settings import resolve_role_llm_from_db
@@ -409,6 +414,16 @@ class DockerMixin:
                     source="pipeline",
                     level="INFO",
                 )
+            portable = assess_lab_portability(work)
+            env_meta = persist_portable_report(work, portable)
+            if portable.errors:
+                live_log.append_vuln(
+                    job_id,
+                    vuln.id,
+                    "靶场配方不可迁移：" + "；".join(portable.errors),
+                    source="pipeline",
+                    level="WARNING",
+                )
             if docker_env.container_id:
                 docker_env.status = docker_service.container_status(docker_env.container_id)
             else:
@@ -492,12 +507,15 @@ class DockerMixin:
             vuln.error = env_meta.get("notes") or f"docker phase failed (exit {result.returncode})"
             if result.loop_aborted:
                 vuln.error = commentary_loop_error_text(result, base=vuln.error)
-            ensure_failure_reason(
-                work,
-                phase="docker",
-                summary=vuln.error,
-                extra=result.stderr_tail() or None,
-            )
+            if portable.errors:
+                write_portability_failure_reason(work, portable.errors)
+            else:
+                ensure_failure_reason(
+                    work,
+                    phase="docker",
+                    summary=vuln.error,
+                    extra=result.stderr_tail() or None,
+                )
             self._finish_phase_run(
                 db,
                 run,

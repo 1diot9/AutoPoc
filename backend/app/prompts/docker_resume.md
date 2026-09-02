@@ -12,7 +12,7 @@ You are continuing an interrupted AutoPoc Docker session for the vulnerability i
 ## Goals (unchanged)
 1. Prefer an existing public image over rebuilding a custom stack.
 2. **Always leave a Dockerfile on disk** (`./Dockerfile` or `./build/Dockerfile`). Public-image labs: write `FROM repo:tag` if missing.
-   - **Portable build (mandatory):** all build logic in self-contained Dockerfile(s) and/or `./start.sh` — KB export excludes host-built jars/wars; see fresh-build rules in `docker.md` (same Portable lab section).
+   - **Portable build (mandatory):** all build logic in self-contained Dockerfile(s) and/or `./start.sh`. Never `FROM autopoc-…`. The pipeline rejects non-portable recipes even if this host already has a running container. KB export excludes host-built jars/wars; see `docker.md` Portable lab.
 3. Expose the service port. Enable remote debug **only** for Java (JDWP `jdwp_*`), Node.js (`--inspect` `inspect_*`), Python (debugpy `debugpy_*`), PHP (Xdebug reverse connect `xdebug_client_port`). Other languages: business port only — do not invent debug ports.
 4. Set `runtime` to a short lowercase slug: `"java"` / `"nodejs"` / `"python"` / `"php"` when those apply; otherwise `"go"` / `"ruby"` / `"rust"` / `"dotnet"` / `"c"` / `"cpp"` / etc. Never force a non-debug-MCP lab into the four debug tokens.
 5. Start / repair the container with Docker CLI on this host.
