@@ -169,8 +169,12 @@ def test_zip_kb_entries_contains_lab(tmp_path: Path, monkeypatch) -> None:
         names = set(zf.namelist())
     assert "kb/cve-2024-1/docker/Dockerfile" in names
     assert "kb/cve-2024-1/docker/env.json" in names
+    assert "kb/manifest.json" in names
     env = json.loads(zipfile.ZipFile(BytesIO(data)).read("kb/cve-2024-1/docker/env.json"))
     assert "container_id" not in env
+    manifest = json.loads(zipfile.ZipFile(BytesIO(data)).read("kb/manifest.json"))
+    assert manifest["parts"]["core"] is True
+    assert manifest["parts"]["docker"] is True
 
 
 def test_import_restores_lab_and_docker_env(tmp_path: Path, monkeypatch) -> None:
@@ -236,3 +240,97 @@ def test_import_restores_lab_and_docker_env(tmp_path: Path, monkeypatch) -> None
         assert art.reproduction_result == "success"
         job = db.query(ComponentJob).filter(ComponentJob.id == vuln.job_id).one()
         assert job.mode == "natural_language"
+
+
+def test_export_omits_optional_parts_when_disabled(tmp_path: Path, monkeypatch) -> None:
+    row = _row_for(tmp_path)
+    _patch_docker_dir(monkeypatch, tmp_path)
+    opts = kb_pack.KbExportOptions(docker=False, exp=False, docs=False)
+    files, warnings, virtual = kb_pack.collect_kb_entry_files(row, prefix="kb", parts=opts)
+    arcs = {arc for arc, _ in files} | set(virtual)
+    assert "kb/cve-2024-1/report.md" in arcs
+    assert any(arc.endswith("exploit.py") for arc in arcs)
+    assert not any("/docker/" in arc for arc in arcs)
+    assert not any("缺少 docker" in w for w in warnings)
+    meta = json.loads(virtual["kb/cve-2024-1/meta.json"])
+    assert meta["export_parts"]["core"] is True
+    assert meta["export_parts"]["docker"] is False
+
+    data, _warnings = kb_pack.zip_kb_entries([row], root_prefix="kb", parts=opts)
+    with zipfile.ZipFile(BytesIO(data), "r") as zf:
+        names = set(zf.namelist())
+        manifest = json.loads(zf.read("kb/manifest.json"))
+    assert "kb/cve-2024-1/docker/Dockerfile" not in names
+    assert "kb/cve-2024-1/report.md" in names
+    assert manifest["parts"]["docker"] is False
+    assert manifest["parts"]["core"] is True
+
+
+def test_import_without_docker_does_not_wipe_existing_lab(tmp_path: Path, monkeypatch) -> None:
+    jobs_root = tmp_path / "jobs"
+    monkeypatch.setattr(paths, "JOBS_DIR", jobs_root)
+
+    def _core(entry: Path, *, title: str, with_docker: bool) -> None:
+        entry.mkdir(parents=True, exist_ok=True)
+        (entry / "meta.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "mode": "natural_language",
+                    "identifier": "CVE-2024-1",
+                    "title": title,
+                    "component": "demo",
+                    "severity": "high",
+                    "export_parts": {
+                        "core": True,
+                        "docker": with_docker,
+                        "exp": False,
+                        "docs": False,
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (entry / "result.json").write_text(
+            json.dumps({"reproduction_result": "success", "nuclei_result": "hit"}) + "\n",
+            encoding="utf-8",
+        )
+        (entry / "report.md").write_text(f"# {title}\n", encoding="utf-8")
+        poc = entry / "poc"
+        poc.mkdir(exist_ok=True)
+        (poc / "exploit.py").write_text("print(1)\n", encoding="utf-8")
+        nuclei = entry / "nuclei"
+        nuclei.mkdir(exist_ok=True)
+        (nuclei / "t.yaml").write_text("id: t\n", encoding="utf-8")
+        if with_docker:
+            _write_lab(entry / "docker")
+
+    first = tmp_path / "kb1" / "cve-2024-1"
+    _core(first, title="with-lab", with_docker=True)
+    second = tmp_path / "kb2" / "cve-2024-1"
+    _core(second, title="core-only", with_docker=False)
+
+    eng = create_engine(f"sqlite:///{tmp_path / 't.db'}")
+    Base.metadata.create_all(bind=eng)
+    Session = sessionmaker(bind=eng)
+    with Session() as db:
+        action, detail = kb_pack.import_kb_entry(first, db, replace=False)
+        assert action == "imported", detail
+        db.commit()
+        action, detail = kb_pack.import_kb_entry(second, db, replace=True)
+        assert action == "imported", detail
+        db.commit()
+        vuln = db.query(Vulnerability).filter(Vulnerability.identifier == "CVE-2024-1").one()
+        assert vuln.title == "core-only"
+        docker_root = paths.docker_dir(vuln.job_id, vuln.id)
+        assert (docker_root / "Dockerfile").is_file()
+        assert (docker_root / "build" / "app.py").is_file()
+        env = vuln.docker_env
+        assert env is not None
+        assert env.image == "autopoc/cve-2024-1:latest"
+        report = paths.report_path(vuln.job_id, vuln.id)
+        assert report.read_text(encoding="utf-8").startswith("# core-only")
+

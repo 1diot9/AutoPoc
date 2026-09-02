@@ -344,6 +344,29 @@ export type KbImportResult = {
   message: string
 }
 
+/** 知识库导出可选部分。core（report / poc / nuclei）始终包含。 */
+export type KbExportParts = {
+  docker: boolean
+  exp: boolean
+  docs: boolean
+}
+
+/** 界面默认不导出 docker（体积可能达数百 MB）；API 缺省仍为全开以兼容旧调用。 */
+export const DEFAULT_KB_EXPORT_PARTS: KbExportParts = {
+  docker: false,
+  exp: true,
+  docs: true,
+}
+
+export function kbExportQuery(parts: KbExportParts): string {
+  const q = new URLSearchParams({
+    docker: parts.docker ? 'true' : 'false',
+    exp: parts.exp ? 'true' : 'false',
+    docs: parts.docs ? 'true' : 'false',
+  })
+  return q.toString()
+}
+
 export type BenchmarkSwitches = {
   docker_memory: boolean
   poc_memory: boolean
@@ -813,8 +836,14 @@ export const api = {
     const qs = file ? `?file=${encodeURIComponent(file)}` : ''
     return `/api/vulns/${id}/artifacts/${kind}/download${qs}`
   },
-  vulnPackDownloadUrl: (id: number) => `/api/vulns/${id}/download`,
-  completedPackDownloadUrl: () => `/api/vulns/download/completed`,
+  vulnPackDownloadUrl: (id: number, parts?: KbExportParts) => {
+    const qs = parts ? `?${kbExportQuery(parts)}` : ''
+    return `/api/vulns/${id}/download${qs}`
+  },
+  completedPackDownloadUrl: (parts?: KbExportParts) => {
+    const qs = parts ? `?${kbExportQuery(parts)}` : ''
+    return `/api/vulns/download/completed${qs}`
+  },
   /** 触发浏览器下载 zip（支持 GET / POST） */
   downloadBlob: async (path: string, init?: RequestInit, fallbackName = 'autopoc-artifacts.zip') => {
     const res = await fetch(path, init)
@@ -835,20 +864,20 @@ export const api = {
     a.remove()
     URL.revokeObjectURL(url)
   },
-  downloadVulnPack: (id: number) =>
-    api.downloadBlob(api.vulnPackDownloadUrl(id), undefined, `autopoc-kb-${id}.zip`),
-  downloadVulnPacks: (ids: number[]) =>
+  downloadVulnPack: (id: number, parts: KbExportParts = DEFAULT_KB_EXPORT_PARTS) =>
+    api.downloadBlob(api.vulnPackDownloadUrl(id, parts), undefined, `autopoc-kb-${id}.zip`),
+  downloadVulnPacks: (ids: number[], parts: KbExportParts = DEFAULT_KB_EXPORT_PARTS) =>
     api.downloadBlob(
       '/api/vulns/download',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids, ...parts }),
       },
       `autopoc-kb-selected-${ids.length}.zip`,
     ),
-  downloadCompletedPacks: () =>
-    api.downloadBlob(api.completedPackDownloadUrl(), undefined, 'autopoc-kb-completed.zip'),
+  downloadCompletedPacks: (parts: KbExportParts = DEFAULT_KB_EXPORT_PARTS) =>
+    api.downloadBlob(api.completedPackDownloadUrl(parts), undefined, 'autopoc-kb-completed.zip'),
   getPhaseLog: async (vulnId: number, phaseRunId: number) => {
     const res = await fetch(`/api/vulns/${vulnId}/phases/${phaseRunId}/log`)
     if (!res.ok) throw new Error(await res.text())

@@ -7,20 +7,30 @@
 
 ```text
 kb/
+  manifest.json            # 本次导出勾选了哪些部分（core 始终为 true）
   cve-2024-xxxx/           # slug = 小写 identifier
-    meta.json              # 元数据（schema_version / mode / identifier / …）
+    meta.json              # 元数据（含 export_parts）
     result.json            # reproduction_result=success, nuclei_result=hit
     report.md
     poc/                   # Python PoC 等
     nuclei/*.yaml
-    docker/                # 开源靶场：Dockerfile / compose / env.json 等（便于重建）
+    docker/                # 可选。开源靶场：Dockerfile / compose / env.json 等
                            # 构建须自包含：多阶段 Dockerfile 和/或 start.sh；不依赖本机预编译 jar/war
     exp/{组件名}/xxx.go + xxx.yml   # 可选
   cs-42-1/                 # 闭源条目
     …同上…
-    docs/                  # 任务上传的漏洞文档（贡献前请脱敏）
+    docs/                  # 可选。任务上传的漏洞文档（贡献前请脱敏）
   README.md                # 本文件（仓库 kb/ 目录仅文档时亦可）
 ```
+
+导出时可勾选部分：
+
+| 部分 | zip 内容 | 导入后能恢复 |
+|------|----------|----------------|
+| **核心产物**（必选） | `meta.json` / `result.json` / `report.md` / `poc/` / `nuclei/` | 漏洞以 completed 入库；可查看报告、运行通用 PoC 与 Nuclei。不含靶场。 |
+| Docker 靶场 | `docker/`（已排除 jar/war 及 >5MB 文件） | 可「启动靶场」按 Dockerfile 重建。不导出则导入后无法一键搭场，且不会覆盖本机已有 `docker/`。 |
+| Enten exp | `exp/{组件}/` | 恢复 Enten 模块。不导出则保留本机已有 exp。 |
+| 闭源文档 | `docs/` | 恢复任务文档。开源条目无此项。 |
 
 ## 准入条件
 
@@ -30,7 +40,7 @@ kb/
 - `result.json` 中 `reproduction_result=success`、`nuclei_result=hit`
 - 闭源建议附带 `docs/`（缺文档仍可合并，但会告警）
 
-**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径、本机构建缓存（`.jar` / `.war` / 大体积 zip 等）。开源条目附带 `docker/`（Dockerfile / compose / `env.json` / 可选 `start.sh`），导入后可直接 `docker compose up --build` 或 `bash start.sh` 重建靶场。
+**不纳入**：`live` 日志、本机 `container_id`、本机绝对路径、本机构建缓存（`.jar` / `.war` / 大体积 zip 等）。勾选 Docker 时开源条目附带 `docker/`（Dockerfile / compose / `env.json` / 可选 `start.sh`），导入后可直接 `docker compose up --build` 或 `bash start.sh` 重建靶场。
 
 ## CLI 直接使用（无需导入 app.db）
 

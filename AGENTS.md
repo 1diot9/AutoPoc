@@ -268,7 +268,7 @@ frontend/src/
 
 - **贡献流程**：本机导出 zip → `./scripts/kb/merge-kb.sh <export.zip>` 合并进仓库根 `autopoc-kb-completed.zip`（stdout 打印新增漏洞清单；按 `identifier` 补缺，默认不覆盖）→ 审阅脱敏后 PR 该种子 zip。细则见 `docs/kb.md`。
 - 条目布局：`kb/{slug}/`（`meta.json` + `result.json` + report/poc/nuclei；开源含 `docker/` 靶场；可选 exp；闭源另含 `docs/`）。
-- 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。
+- 导出：漏洞列表「导出知识库」/ 选中 / 详情单条 → zip 根为 `kb/{slug}/`（API：`/api/vulns/download/completed` 等）。可勾选是否包含 docker 靶场、Enten exp、闭源 docs（核心 report/poc/nuclei 始终包含；不勾选 docker 可把 zip 从数百 MB 降到约十余 MB）。
 - 本机入库：`POST /api/kb/import`（zip）、`POST /api/kb/sync-repo`（扫描仓库 `kb/`）；启动时补缺同步。按 `identifier` 去重，默认不覆盖已有 completed。
 - **首次空库**：若 `vulnerabilities` 表为空且仓库根存在 `autopoc-kb-completed.zip`（与「导出知识库」同名），启动时自动导入一次；已有漏洞数据则跳过。
 - 与 `/api/migration` 整库 tar.gz 分工：前者社区贡献，后者本机全量搬迁。

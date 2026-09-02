@@ -174,14 +174,22 @@ def list_vulns(
     ]
 
 
-def _kb_zip_response(rows: list[Vulnerability], filename: str) -> Response:
+def _kb_zip_response(
+    rows: list[Vulnerability],
+    filename: str,
+    *,
+    docker: bool = True,
+    exp: bool = True,
+    docs: bool = True,
+) -> Response:
     if not rows:
         raise HTTPException(404, "no downloadable artifacts")
+    parts = kb_pack.normalize_export_options(docker=docker, exp=exp, docs=docs)
     fd, tmp_path = tempfile.mkstemp(suffix=".zip", prefix="autopoc-kb-")
     os.close(fd)
     path = Path(tmp_path)
     try:
-        kb_pack.zip_kb_entries_to_path(rows, path, root_prefix="kb")
+        kb_pack.zip_kb_entries_to_path(rows, path, root_prefix="kb", parts=parts)
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -197,15 +205,20 @@ def _kb_zip_response(rows: list[Vulnerability], filename: str) -> Response:
 
 
 @router.get("/download/completed")
-def download_completed_packs(db: Session = Depends(get_db)):
-    """一键打包全部 completed 为可提交的 kb/{slug}/ 知识库布局（含 docker 靶场与闭源 docs）。"""
+def download_completed_packs(
+    docker: bool = Query(True, description="是否导出 docker 靶场（体积可能很大）"),
+    exp: bool = Query(True, description="是否导出 Enten exp"),
+    docs: bool = Query(True, description="是否导出闭源 docs"),
+    db: Session = Depends(get_db),
+):
+    """一键打包全部 completed 为可提交的 kb/{slug}/ 知识库布局。"""
     rows = kb_pack.load_completed_vulns_for_export(db)
-    return _kb_zip_response(rows, "autopoc-kb-completed.zip")
+    return _kb_zip_response(rows, "autopoc-kb-completed.zip", docker=docker, exp=exp, docs=docs)
 
 
 @router.post("/download")
 def download_batch_packs(body: VulnDownloadRequest, db: Session = Depends(get_db)):
-    """批量打包指定漏洞为 kb/{slug}/ 布局（含 docker 靶场）。"""
+    """批量打包指定漏洞为 kb/{slug}/ 布局。"""
     rows = (
         db.query(Vulnerability)
         .options(
@@ -220,12 +233,24 @@ def download_batch_packs(body: VulnDownloadRequest, db: Session = Depends(get_db
     ordered = [by_id[i] for i in body.ids if i in by_id]
     if not ordered:
         raise HTTPException(404, "vulnerabilities not found")
-    return _kb_zip_response(ordered, f"autopoc-kb-selected-{len(ordered)}.zip")
+    return _kb_zip_response(
+        ordered,
+        f"autopoc-kb-selected-{len(ordered)}.zip",
+        docker=body.docker,
+        exp=body.exp,
+        docs=body.docs,
+    )
 
 
 @router.get("/{vuln_id}/download")
-def download_vuln_pack(vuln_id: int, db: Session = Depends(get_db)):
-    """打包单个漏洞为 kb/{slug}/ 布局（开源含 docker 靶场；闭源含 docs）。"""
+def download_vuln_pack(
+    vuln_id: int,
+    docker: bool = Query(True, description="是否导出 docker 靶场（体积可能很大）"),
+    exp: bool = Query(True, description="是否导出 Enten exp"),
+    docs: bool = Query(True, description="是否导出闭源 docs"),
+    db: Session = Depends(get_db),
+):
+    """打包单个漏洞为 kb/{slug}/ 布局（开源可选 docker；闭源可选 docs）。"""
     row = (
         db.query(Vulnerability)
         .options(
@@ -239,7 +264,9 @@ def download_vuln_pack(vuln_id: int, db: Session = Depends(get_db)):
     if not row:
         raise HTTPException(404, "vulnerability not found")
     slug = kb_pack.slug_for_vuln(row)
-    return _kb_zip_response([row], f"autopoc-kb-{slug}.zip")
+    return _kb_zip_response(
+        [row], f"autopoc-kb-{slug}.zip", docker=docker, exp=exp, docs=docs
+    )
 
 
 @router.get("/{vuln_id}", response_model=VulnerabilityOut)

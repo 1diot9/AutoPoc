@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Download, Package, Search } from 'lucide-react'
 import { api, vulnDisplayName, type HostStats, type VulnerabilityListItem } from '../api'
 import VulnDetailPanel from '../components/VulnDetailPanel'
+import { KbExportDialog } from '@/components/KbExportDialog'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { ComponentFilterCombobox } from '@/components/ComponentFilterCombobox'
@@ -123,6 +124,7 @@ export default function VulnsPage() {
   const [selectedId, setSelectedId] = useState<number | null>(id ? Number(id) : null)
   const [checkedIds, setCheckedIds] = useState<Set<number>>(new Set())
   const [downloading, setDownloading] = useState(false)
+  const [exportOpen, setExportOpen] = useState<null | 'selected' | 'completed'>(null)
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [vulnTypeFilter, setVulnTypeFilter] = useState<VulnTypeFilter>('all')
@@ -270,8 +272,10 @@ export default function VulnsPage() {
     setError(null)
     try {
       await action()
+      return true
     } catch (e) {
       setError(String(e))
+      return false
     } finally {
       setDownloading(false)
     }
@@ -401,8 +405,8 @@ export default function VulnsPage() {
               variant="outline"
               className="h-7 px-2 text-xs"
               disabled={downloading || checkedCount === 0}
-              title={checkedCount === 0 ? '请先勾选漏洞' : `导出选中为 kb/ 知识库包（含 docker 靶场）`}
-              onClick={() => runDownload(() => api.downloadVulnPacks([...checkedIds]))}
+              title={checkedCount === 0 ? '请先勾选漏洞' : `导出选中 ${checkedCount} 条为 kb/ 知识库包`}
+              onClick={() => setExportOpen('selected')}
             >
               <Download className="size-3" />
               导出选中{checkedCount > 0 ? ` (${checkedCount})` : ''}
@@ -415,9 +419,9 @@ export default function VulnsPage() {
               title={
                 completedCount === 0
                   ? '暂无 completed 漏洞'
-                  : `导出 ${completedCount} 条已完成为可提交的 kb/ 知识库包（含 docker 靶场）`
+                  : `导出 ${completedCount} 条已完成为可提交的 kb/ 知识库包`
               }
-              onClick={() => runDownload(() => api.downloadCompletedPacks())}
+              onClick={() => setExportOpen('completed')}
             >
               <Package className="size-3" />
               导出知识库{completedCount > 0 ? ` (${completedCount})` : ''}
@@ -498,6 +502,28 @@ export default function VulnsPage() {
           </div>
         )}
       </main>
+      <KbExportDialog
+        open={exportOpen !== null}
+        onOpenChange={(open) => {
+          if (!open && !downloading) setExportOpen(null)
+        }}
+        title={
+          exportOpen === 'selected'
+            ? `导出选中（${checkedCount}）`
+            : `导出知识库（${completedCount}）`
+        }
+        busy={downloading}
+        onConfirm={async (parts) => {
+          const mode = exportOpen
+          if (!mode) return
+          const ok = await runDownload(() =>
+            mode === 'selected'
+              ? api.downloadVulnPacks([...checkedIds], parts)
+              : api.downloadCompletedPacks(parts),
+          )
+          if (ok) setExportOpen(null)
+        }}
+      />
     </div>
   )
 }

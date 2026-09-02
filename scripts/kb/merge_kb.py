@@ -156,10 +156,14 @@ def validate_entry(entry_dir: Path) -> tuple[list[str], list[str]]:
         errors.append("result.nuclei_result 不是 hit")
 
     mode = str(meta.get("mode") or "natural_language")
+    export_parts = meta.get("export_parts") if isinstance(meta.get("export_parts"), dict) else {}
     if mode == "closed_source":
         docs = entry_dir / "docs"
         if not docs.is_dir() or not any(docs.rglob("*")):
-            warnings.append("闭源条目缺少 docs/")
+            if export_parts.get("docs") is False:
+                warnings.append("导出时未包含 docs/")
+            else:
+                warnings.append("闭源条目缺少 docs/")
 
     return errors, warnings
 

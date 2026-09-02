@@ -2074,7 +2074,8 @@ function KnowledgeBaseCard() {
         <CardDescription>
           与整库迁移不同：仅合并可提交的{' '}
           <code className="text-xs">{'kb/{slug}/'}</code>{' '}
-          条目（report / PoC / Nuclei；可选 Exp 与 docker 靶场；闭源含 docs）。导出请在漏洞列表使用「导出知识库」。
+          条目（默认含 report / PoC / Nuclei；导出时可另选 Exp、docker 靶场与闭源 docs）。导出请在漏洞列表使用「导出知识库」。
+          未包含 docker 的 zip 导入后可跑 PoC / Nuclei，但无法一键启动靶场；未包含的 docker / exp / docs 不会覆盖本机已有文件。
           首次空库启动时，若仓库根存在{' '}
           <code className="text-xs">autopoc-kb-completed.zip</code>{' '}
           会自动导入一次。社区贡献请用{' '}

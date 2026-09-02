@@ -612,7 +612,15 @@ class VulnInjectOut(BaseModel):
     message: str | None = None
 
 
-class VulnDownloadRequest(BaseModel):
+class KbExportParts(BaseModel):
+    """知识库导出可选部分。core（report / poc / nuclei）始终包含。"""
+
+    docker: bool = True
+    exp: bool = True
+    docs: bool = True
+
+
+class VulnDownloadRequest(KbExportParts):
     """批量打包下载指定漏洞的产物。"""
 
     ids: list[int] = Field(min_length=1, max_length=500)

@@ -4,6 +4,7 @@ import { Terminal } from 'xterm'
 import { FitAddon } from 'xterm-addon-fit'
 import 'xterm/css/xterm.css'
 import { api, isClosedSourceJob, type LogEvent, type PhaseRun, type Vulnerability } from '../api'
+import { KbExportDialog } from '@/components/KbExportDialog'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -105,6 +106,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [events, setEvents] = useState<LogEvent[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
   const [resumeInstruction, setResumeInstruction] = useState('')
   const [logNote, setLogNote] = useState('')
   const [logNoteBusy, setLogNoteBusy] = useState(false)
@@ -480,20 +482,10 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
                 disabled={busy || !vuln.artifact}
                 title={
                   vuln.artifact
-                    ? '导出为可提交的 kb/{slug}/ 知识库包（含 meta / report / poc / nuclei / docker 靶场；有 Enten 时一并打包；闭源含 docs）'
+                    ? '导出为可提交的 kb/{slug}/ 知识库包，可选择是否包含 docker / exp / docs'
                     : '暂无产物'
                 }
-                onClick={async () => {
-                  setBusy(true)
-                  setError(null)
-                  try {
-                    await api.downloadVulnPack(vulnId)
-                  } catch (e) {
-                    setError(String(e))
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
+                onClick={() => setExportOpen(true)}
               >
                 <Download className="size-3.5" />
                 导出知识库
@@ -977,6 +969,26 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
           )}
         </CardContent>
       </Card>
+      <KbExportDialog
+        open={exportOpen}
+        onOpenChange={(open) => {
+          if (!open && !busy) setExportOpen(false)
+        }}
+        title={`导出 ${vuln.identifier}`}
+        busy={busy}
+        onConfirm={async (parts) => {
+          setBusy(true)
+          setError(null)
+          try {
+            await api.downloadVulnPack(vulnId, parts)
+            setExportOpen(false)
+          } catch (e) {
+            setError(String(e))
+          } finally {
+            setBusy(false)
+          }
+        }}
+      />
     </div>
   )
 }

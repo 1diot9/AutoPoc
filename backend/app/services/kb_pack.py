@@ -46,6 +46,8 @@ SCHEMA_VERSION = 1
 KB_DIR = ROOT_DIR / "kb"
 # 首次空库启动时自动导入的种子包（与漏洞列表「导出知识库」文件名一致）
 SEED_KB_ZIP_NAME = "autopoc-kb-completed.zip"
+# zip 根目录清单：记录本次导出勾选了哪些部分（core 始终包含）
+KB_MANIFEST_NAME = "manifest.json"
 
 KB_JOB_OPEN = "knowledge-base"
 KB_JOB_CLOSED = "knowledge-base-closed"
@@ -110,6 +112,39 @@ _DOCKER_EXPORT_SKIP_EXTS = frozenset(
 _DOCKER_MAX_EXPORT_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 _SAFE_SLUG = re.compile(r"[^a-z0-9._-]+")
+
+
+@dataclass(frozen=True)
+class KbExportOptions:
+    """知识库导出可选部分。core（meta / result / report / poc / nuclei）始终包含。"""
+
+    docker: bool = True
+    exp: bool = True
+    docs: bool = True
+
+    def as_dict(self) -> dict[str, bool]:
+        return {
+            "core": True,
+            "docker": bool(self.docker),
+            "exp": bool(self.exp),
+            "docs": bool(self.docs),
+        }
+
+
+def normalize_export_options(
+    docker: bool | None = None,
+    exp: bool | None = None,
+    docs: bool | None = None,
+    *,
+    default_docker: bool = True,
+    default_exp: bool = True,
+    default_docs: bool = True,
+) -> KbExportOptions:
+    return KbExportOptions(
+        docker=default_docker if docker is None else bool(docker),
+        exp=default_exp if exp is None else bool(exp),
+        docs=default_docs if docs is None else bool(docs),
+    )
 
 
 @dataclass
@@ -412,11 +447,13 @@ def collect_kb_entry_files(
     row: Vulnerability,
     *,
     prefix: str = "",
+    parts: KbExportOptions | None = None,
 ) -> tuple[list[tuple[str, Path]], list[str], dict[str, bytes]]:
     """
     收集单条 KB 文件清单。
     返回 (磁盘文件列表, warnings, 需内联写入的虚拟文件 {arcname: bytes})。
     """
+    opts = parts or KbExportOptions()
     warnings: list[str] = []
     virtual: dict[str, bytes] = {}
     files: list[tuple[str, Path]] = []
@@ -437,6 +474,7 @@ def collect_kb_entry_files(
         virtual[arc] = data
 
     meta = build_meta(row)
+    meta["export_parts"] = opts.as_dict()
     add_virtual(
         _arcname(base, "meta.json"),
         json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8") + b"\n",
@@ -475,34 +513,35 @@ def collect_kb_entry_files(
                 if p.is_file() and not p.name.startswith("."):
                     add_file(_arcname(base, "nuclei", p.name), p)
 
-    if art and art.exp_path:
+    if opts.exp and art and art.exp_path:
         exp_root = Path(art.exp_path)
         if exp_root.exists():
             app = detect_app_slug(exp_root, component=row.component, fallback=slug)
             for p in list_exp_files(exp_root):
                 rel = pack_relpath(p, exp_root, app)
                 # pack_relpath 可能已含组件名；统一落在 exp/ 下
-                parts = Path(rel).parts
-                if parts and parts[0] == "exp":
-                    add_file(_arcname(base, *parts), p)
+                rel_parts = Path(rel).parts
+                if rel_parts and rel_parts[0] == "exp":
+                    add_file(_arcname(base, *rel_parts), p)
                 else:
-                    add_file(_arcname(base, "exp", *parts), p)
+                    add_file(_arcname(base, "exp", *rel_parts), p)
 
     job = row.job
     closed = bool(job and job.mode == "closed_source")
     if closed:
-        docs = paths.docs_dir(job.id)
-        doc_count = 0
-        if docs.is_dir():
-            for p in sorted(docs.rglob("*")):
-                if not p.is_file() or p.name.startswith("."):
-                    continue
-                rel = p.relative_to(docs)
-                add_file(_arcname(base, "docs", *rel.parts), p)
-                doc_count += 1
-        if doc_count == 0:
-            warnings.append(f"{slug}: 闭源条目缺少 docs/")
-    else:
+        if opts.docs:
+            docs = paths.docs_dir(job.id)
+            doc_count = 0
+            if docs.is_dir():
+                for p in sorted(docs.rglob("*")):
+                    if not p.is_file() or p.name.startswith("."):
+                        continue
+                    rel = p.relative_to(docs)
+                    add_file(_arcname(base, "docs", *rel.parts), p)
+                    doc_count += 1
+            if doc_count == 0:
+                warnings.append(f"{slug}: 闭源条目缺少 docs/")
+    elif opts.docker:
         docker_root = paths.docker_dir(row.job_id, row.id)
         lab_count = 0
         skipped_export = 0
@@ -522,12 +561,12 @@ def collect_kb_entry_files(
                     skipped_export += 1
                     continue
                 if rel.parts == ("env.json",):
-                    meta = load_json_file(p)
-                    if isinstance(meta, dict):
+                    env_meta = load_json_file(p)
+                    if isinstance(env_meta, dict):
                         add_virtual(
                             _arcname(base, "docker", "env.json"),
                             json.dumps(
-                                _sanitize_lab_env(meta), ensure_ascii=False, indent=2
+                                _sanitize_lab_env(env_meta), ensure_ascii=False, indent=2
                             ).encode("utf-8")
                             + b"\n",
                         )
@@ -547,10 +586,29 @@ def collect_kb_entry_files(
     return files, warnings, virtual
 
 
-def _write_kb_zip(zf: zipfile.ZipFile, rows: list[Vulnerability], *, root_prefix: str) -> list[str]:
+def _manifest_payload(opts: KbExportOptions) -> dict[str, Any]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "parts": opts.as_dict(),
+    }
+
+
+def _write_kb_zip(
+    zf: zipfile.ZipFile,
+    rows: list[Vulnerability],
+    *,
+    root_prefix: str,
+    parts: KbExportOptions | None = None,
+) -> list[str]:
+    opts = parts or KbExportOptions()
     all_warnings: list[str] = []
+    manifest_arc = _arcname(root_prefix, KB_MANIFEST_NAME) if root_prefix else KB_MANIFEST_NAME
+    zf.writestr(
+        manifest_arc,
+        json.dumps(_manifest_payload(opts), ensure_ascii=False, indent=2) + "\n",
+    )
     for row in rows:
-        files, warnings, virtual = collect_kb_entry_files(row, prefix=root_prefix)
+        files, warnings, virtual = collect_kb_entry_files(row, prefix=root_prefix, parts=opts)
         all_warnings.extend(warnings)
         for arc, path in files:
             zf.write(path, arc)
@@ -560,23 +618,32 @@ def _write_kb_zip(zf: zipfile.ZipFile, rows: list[Vulnerability], *, root_prefix
 
 
 def zip_kb_entries_to_path(
-    rows: list[Vulnerability], dest: Path, *, root_prefix: str = "kb"
+    rows: list[Vulnerability],
+    dest: Path,
+    *,
+    root_prefix: str = "kb",
+    parts: KbExportOptions | None = None,
 ) -> list[str]:
     """将多条漏洞打成 kb/{slug}/… zip 写入 dest（流式落盘，避免整包进内存）。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-        warnings = _write_kb_zip(zf, rows, root_prefix=root_prefix)
+        warnings = _write_kb_zip(zf, rows, root_prefix=root_prefix, parts=parts)
     if dest.stat().st_size == 0:
         return warnings
     return warnings
 
 
-def zip_kb_entries(rows: list[Vulnerability], *, root_prefix: str = "kb") -> tuple[bytes, list[str]]:
+def zip_kb_entries(
+    rows: list[Vulnerability],
+    *,
+    root_prefix: str = "kb",
+    parts: KbExportOptions | None = None,
+) -> tuple[bytes, list[str]]:
     """将多条漏洞打成 kb/{slug}/… zip。返回 (bytes, warnings)。"""
     with tempfile.NamedTemporaryFile(suffix=".zip", prefix="autopoc-kb-", delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:
-        warnings = zip_kb_entries_to_path(rows, tmp_path, root_prefix=root_prefix)
+        warnings = zip_kb_entries_to_path(rows, tmp_path, root_prefix=root_prefix, parts=parts)
         if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
             return b"", warnings
         return tmp_path.read_bytes(), warnings
@@ -604,12 +671,21 @@ def validate_kb_entry(entry_dir: Path) -> tuple[list[str], list[str]]:
     result_meta = load_json_file(entry_dir / "result.json")
 
     if not poc_is_completed(poc, report, nuclei, exp, result_meta):
-        errors.append("未满足 completed 产物条件（report/poc/nuclei/exp + success/hit）")
+        errors.append("未满足 completed 产物条件（report/poc/nuclei + success/hit）")
 
+    export_parts = meta.get("export_parts") if isinstance(meta.get("export_parts"), dict) else {}
     if mode == "closed_source":
         docs = entry_dir / "docs"
         if not docs.is_dir() or not any(docs.rglob("*")):
-            warnings.append("闭源条目缺少 docs/")
+            if export_parts.get("docs") is False:
+                warnings.append("导出时未包含 docs/，导入后不会恢复闭源文档")
+            else:
+                warnings.append("闭源条目缺少 docs/")
+    elif export_parts.get("docker") is False:
+        docker = entry_dir / "docker"
+        has_lab = docker.is_dir() and any(_iter_lab_files(docker))
+        if not has_lab:
+            warnings.append("导出时未包含 docker 靶场，导入后无法一键启动靶场")
 
     return errors, warnings
 
@@ -750,7 +826,7 @@ def import_kb_entry(
     exp = paths.exp_dir(job.id, vuln.id)
 
     refresh_files = replace or existing is not None
-    for d in (work, nuclei, exp):
+    for d in (work, nuclei):
         if d.exists() and refresh_files:
             shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
@@ -761,14 +837,24 @@ def import_kb_entry(
 
     _copy_tree_files(entry_dir / "poc", work)
     _copy_tree_files(entry_dir / "nuclei", nuclei)
-    _copy_tree_files(entry_dir / "exp", exp)
 
-    dst_docker = paths.docker_dir(job.id, vuln.id)
-    if refresh_files and dst_docker.exists():
-        shutil.rmtree(dst_docker, ignore_errors=True)
-        dst_docker.mkdir(parents=True, exist_ok=True)
+    src_exp = entry_dir / "exp"
+    has_exp = bool(list_exp_files(src_exp))
+    if has_exp:
+        if exp.exists() and refresh_files:
+            shutil.rmtree(exp, ignore_errors=True)
+        exp.mkdir(parents=True, exist_ok=True)
+        _copy_tree_files(src_exp, exp)
+    else:
+        exp.mkdir(parents=True, exist_ok=True)
+
     src_docker = entry_dir / "docker"
-    if src_docker.is_dir():
+    has_docker = src_docker.is_dir() and any(_iter_lab_files(src_docker))
+    dst_docker = paths.docker_dir(job.id, vuln.id)
+    if has_docker:
+        if refresh_files and dst_docker.exists():
+            shutil.rmtree(dst_docker, ignore_errors=True)
+            dst_docker.mkdir(parents=True, exist_ok=True)
         _copy_lab_files(src_docker, dst_docker)
         _upsert_docker_env_from_lab(db, vuln, dst_docker)
 
@@ -777,7 +863,9 @@ def import_kb_entry(
         shutil.copy2(src_result, work / "result.json")
 
     if closed:
-        _merge_docs(entry_dir / "docs", job.id, slug)
+        src_docs = entry_dir / "docs"
+        if src_docs.is_dir() and any(p.is_file() and not p.name.startswith(".") for p in src_docs.rglob("*")):
+            _merge_docs(src_docs, job.id, slug)
 
     result_meta = load_json_file(work / "result.json") or load_json_file(entry_dir / "result.json") or {}
 
@@ -788,7 +876,10 @@ def import_kb_entry(
     artifact.report_path = str(report) if report.is_file() else None
     artifact.poc_path = str(work)
     artifact.nuclei_path = str(nuclei) if nuclei.exists() else None
-    artifact.exp_path = str(exp) if exp.exists() else None
+    if has_exp or list_exp_files(exp):
+        artifact.exp_path = str(exp)
+    elif artifact.exp_path is None:
+        artifact.exp_path = str(exp) if exp.exists() else None
     artifact.reproduction_result = str(result_meta.get("reproduction_result") or "success")
     artifact.nuclei_result = result_meta.get("nuclei_result") or "hit"
     if result_meta.get("notes") is not None:

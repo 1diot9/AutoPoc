@@ -66,7 +66,7 @@ scripts\run\dev-frontend.cmd --host 0.0.0.0
 
 | 路由 | 说明 |
 |------|------|
-| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现、**导出知识库**（`kb/{slug}/` zip，含 docker 靶场） |
+| `/` 漏洞列表 | 全局漏洞浏览、筛选、详情（报告 / PoC / Nuclei / Exp）、手动触发 docker/poc、一键复现、**导出知识库**（`kb/{slug}/` zip，可选 docker / exp / docs） |
 | `/auto` 自动模式 | 对未 `completed` 的开源漏洞排队跑 `docker` → `poc` |
 | `/exploit` 漏洞利用 | 按组件筛选，对已有产物批量跑 Nuclei / Python PoC（仅授权目标） |
 | `/containers` 容器监控 | 查看 / 停止 `autopoc-*` 靶场容器 |
@@ -159,7 +159,7 @@ https://github.com/1diot9/Php-debug-mcp
 
 社区共享种子为仓库根 **`autopoc-kb-completed.zip`**（与运行时 `data/` 分离）：
 
-1. 本机将漏洞做到 `completed` 后，漏洞列表 **导出知识库**（或选中 / 详情单条）；开源条目含 `docker/` 靶场，导入后可直接启动
+1. 本机将漏洞做到 `completed` 后，漏洞列表 **导出知识库**（或选中 / 详情单条）；可勾选 docker 靶场 / Enten / 闭源 docs。勾选 docker 的开源条目导入后可直接启动靶场
 2. 在 fork 根目录用脚本合并进种子包（打印新增漏洞清单，默认按 identifier 补缺不覆盖）：
 
    ```bash
