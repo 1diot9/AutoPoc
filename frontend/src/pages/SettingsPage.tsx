@@ -2172,6 +2172,13 @@ function MigrationCard() {
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const name = file.name.toLowerCase()
+    if (!name.endsWith('.tar.gz') && !name.endsWith('.tgz')) {
+      setMsg(null)
+      setErr('请选择 .tar.gz 或 .tgz 格式的导出文件')
+      if (fileRef.current) fileRef.current.value = ''
+      return
+    }
     setImporting(true)
     setMsg(null)
     setErr(null)
@@ -2223,8 +2230,8 @@ function MigrationCard() {
               合并模式（推荐）：保留本机已有数据，追加导入数据；取消则覆盖替换
             </Label>
           </div>
-          <p className="text-xs text-muted-foreground">
-            ⚠️ 导入后页面将需要手动刷新。运行中的任务请先停止再导入。
+            <p className="text-xs text-muted-foreground">
+            ⚠️ 导入后请手动刷新页面。建议先停自动模式 / 跑分，避免导入过程中仍有任务写库；仅停流水线任务不够，后端进程本身会占用数据库。
           </p>
           <div className="flex items-center gap-3">
             <Button
@@ -2237,7 +2244,7 @@ function MigrationCard() {
             <input
               ref={fileRef}
               type="file"
-              accept=".tar.gz,.tgz"
+              accept=".gz,.tgz,application/gzip,application/x-gzip,application/x-tar,application/x-gtar,application/x-compressed-tar"
               className="hidden"
               onChange={(e) => void handleImport(e)}
             />

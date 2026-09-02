@@ -23,8 +23,73 @@ from ..schemas import BackupFileOut, BackupStatusOut
 
 router = APIRouter(prefix="/api/migration", tags=["migration"])
 
-# 打包时包含的路径（相对 DATA_DIR）
+# 打包时包含的路径（相对 DATA_DIR）。app.db 单独用 SQLite Backup API 快照，
+# 避免热拷贝活库漏掉 -wal/-shm 或把未 checkpoint 的库打进包。
 _EXPORT_INCLUDE = ["app.db", "jobs", "auto", "memory"]
+_SQLITE_TIMEOUT_SEC = 60.0
+_ATTACHED_SCHEMA = "incoming"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 内部：SQLite 锁 / 快照
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _sqlite_connect(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path), timeout=_SQLITE_TIMEOUT_SEC)
+    conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT_SEC * 1000)}")
+    return conn
+
+
+def _is_live_app_db(path: Path) -> bool:
+    """是否为本进程正在使用的 data/app.db（测试里 monkeypatch 的临时库不算）。"""
+    from .. import config
+
+    try:
+        return path.resolve() == config.DB_PATH.resolve()
+    except OSError:
+        return False
+
+
+def _release_app_db_connections() -> None:
+    """丢掉 SQLAlchemy 连接池里占着 app.db 文件锁的连接。"""
+    try:
+        from ..models import engine
+
+        engine.dispose()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _checkpoint_and_release(path: Path) -> None:
+    """把 WAL 刷回主文件并切回 DELETE journal，避免随后 ATTACH 报 database is locked。"""
+    conn = _sqlite_connect(path)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _snapshot_sqlite(src: Path, dest: Path) -> None:
+    """用 Backup API 导出一致快照，源库可仍被本进程打开。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src_conn = _sqlite_connect(src)
+    try:
+        dst_conn = _sqlite_connect(dest)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+
+
+def _replace_sqlite_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".importing")
+    shutil.copy2(str(src), str(tmp))
+    tmp.replace(dst)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -35,7 +100,15 @@ def _build_tar_bytes() -> bytes:
     """将 data/ 关键目录打成 tar.gz 返回 bytes。"""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        db_path = DATA_DIR / "app.db"
+        if db_path.exists():
+            with tempfile.TemporaryDirectory(prefix="autopoc_export_db_") as snap_dir:
+                snap = Path(snap_dir) / "app.db"
+                _snapshot_sqlite(db_path, snap)
+                tar.add(str(snap), arcname="app.db")
         for rel in _EXPORT_INCLUDE:
+            if rel == "app.db":
+                continue
             path = DATA_DIR / rel
             if path.exists():
                 tar.add(str(path), arcname=rel)
@@ -77,53 +150,88 @@ _RUNNING_VULN_STATUSES = {"queued", "docker_building", "poc_running"}
 
 
 def _reset_running_states(db_path: Path) -> None:
-    conn = sqlite3.connect(str(db_path))
+    conn = _sqlite_connect(db_path)
     try:
         cur = conn.cursor()
         placeholders_job = ",".join("?" * len(_RUNNING_JOB_STATUSES))
-        cur.execute(
-            f"UPDATE component_jobs SET status='failed', error='数据迁移导入，任务已重置' "
-            f"WHERE status IN ({placeholders_job})",
-            list(_RUNNING_JOB_STATUSES),
-        )
-        placeholders_vuln = ",".join("?" * len(_RUNNING_VULN_STATUSES))
-        cur.execute(
-            f"UPDATE vulnerabilities SET status='failed', error='数据迁移导入，阶段已重置' "
-            f"WHERE status IN ({placeholders_vuln})",
-            list(_RUNNING_VULN_STATUSES),
-        )
-        cur.execute(
-            "UPDATE phase_runs SET status='interrupted', error='数据迁移导入' "
-            "WHERE status='running'"
-        )
+        statements: list[tuple[str, list[str]]] = [
+            (
+                f"UPDATE component_jobs SET status='failed', error='数据迁移导入，任务已重置' "
+                f"WHERE status IN ({placeholders_job})",
+                list(_RUNNING_JOB_STATUSES),
+            ),
+            (
+                f"UPDATE vulnerabilities SET status='failed', error='数据迁移导入，阶段已重置' "
+                f"WHERE status IN ({','.join('?' * len(_RUNNING_VULN_STATUSES))})",
+                list(_RUNNING_VULN_STATUSES),
+            ),
+            (
+                "UPDATE phase_runs SET status='interrupted', error='数据迁移导入' "
+                "WHERE status='running'",
+                [],
+            ),
+        ]
+        for sql, params in statements:
+            try:
+                cur.execute(sql, params)
+            except sqlite3.OperationalError:
+                pass
         conn.commit()
+        cur.close()
     finally:
         conn.close()
 
 
 def _merge_sqlite(src: Path, dst: Path) -> None:
     if not dst.exists():
-        shutil.copy2(str(src), str(dst))
+        _replace_sqlite_file(src, dst)
         return
-    conn = sqlite3.connect(str(dst))
+    _checkpoint_and_release(src)
+    if _is_live_app_db(dst):
+        _release_app_db_connections()
+    conn = _sqlite_connect(dst)
     try:
-        conn.execute(f"ATTACH DATABASE '{src}' AS src")
+        conn.execute(f"ATTACH DATABASE ? AS {_ATTACHED_SCHEMA}", (str(src),))
         cur = conn.cursor()
         tables = [
             r[0]
             for r in cur.execute(
-                "SELECT name FROM src.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                f"SELECT name FROM {_ATTACHED_SCHEMA}.sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         ]
         for table in tables:
+            if not str(table).isidentifier():
+                continue
             try:
-                cur.execute(f"INSERT OR REPLACE INTO main.{table} SELECT * FROM src.{table}")
+                cur.execute(
+                    f"INSERT OR REPLACE INTO main.{table} "
+                    f"SELECT * FROM {_ATTACHED_SCHEMA}.{table}"
+                )
             except sqlite3.OperationalError:
                 pass
         conn.commit()
+        cur.close()
     finally:
-        conn.execute("DETACH DATABASE src")
+        try:
+            conn.execute(f"DETACH DATABASE {_ATTACHED_SCHEMA}")
+        except sqlite3.Error:
+            pass
         conn.close()
+
+
+def _install_sqlite(src: Path, dst: Path, *, merge: bool) -> None:
+    """把导入包里的 DB 写入目标库。先 checkpoint 源库，再合并或覆盖；不要在 ATTACH 前写源库。"""
+    _checkpoint_and_release(src)
+    live = _is_live_app_db(dst)
+    if live:
+        _release_app_db_connections()
+    if merge and dst.exists():
+        _merge_sqlite(src, dst)
+    else:
+        _replace_sqlite_file(src, dst)
+    if live:
+        _release_app_db_connections()
 
 
 def _do_import(upload_bytes: bytes, merge: bool) -> dict:
@@ -150,11 +258,10 @@ def _do_import(upload_bytes: bytes, merge: bool) -> dict:
 
         src_db = tmp / "app.db"
         if src_db.exists():
-            _reset_running_states(src_db)
-            if merge:
-                _merge_sqlite(src_db, DB_PATH)
-            else:
-                shutil.copy2(str(src_db), str(DB_PATH))
+            # 先把源库 checkpoint 再 ATTACH；运行态重置写目标库，避免 ATTACH 前写源库导致
+            # "database src is locked"。任务停了不够：本进程 SQLAlchemy 仍占着 app.db。
+            _install_sqlite(src_db, DB_PATH, merge=merge)
+            _reset_running_states(DB_PATH)
             stats["db_merged"] = True
 
         src_jobs = tmp / "jobs"
@@ -205,7 +312,7 @@ async def import_data(file: UploadFile, merge: bool = True):
     if len(content) == 0:
         raise HTTPException(400, "文件为空")
     try:
-        stats = _do_import(content, merge=merge)
+        stats = await asyncio.to_thread(_do_import, content, merge)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
