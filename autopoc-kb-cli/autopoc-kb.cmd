@@ -1,6 +1,6 @@
 @echo off
-REM AutoPoc kb-only CLI（标准库 + Python 3，无需 backend / venv）
-REM 示例：
+REM AutoPoc kb-only CLI (stdlib + Python 3; no backend / venv)
+REM Example:
 REM   autopoc-kb.cmd --kb-dir C:\path\to\kb search-vulns -c confluence
 setlocal EnableExtensions
 set "HERE=%~dp0"

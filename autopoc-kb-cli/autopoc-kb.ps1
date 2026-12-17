@@ -1,4 +1,4 @@
-# AutoPoc kb-only CLI（标准库 + Python 3，无需 backend / venv）
+﻿# AutoPoc kb-only CLI（标准库 + Python 3，无需 backend / venv）
 # 示例：
 #   .\autopoc-kb.ps1 --kb-dir C:\path\to\kb search-vulns -c confluence
 $ErrorActionPreference = 'Stop'

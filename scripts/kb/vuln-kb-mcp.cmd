@@ -1,6 +1,6 @@
 @echo off
-REM Agent 漏洞库 MCP：stdio（默认）或 HTTP（Windows）
-REM 示例：
+REM AutoPoc vuln-kb MCP: stdio (default) or HTTP (Windows)
+REM Examples:
 REM   scripts\kb\vuln-kb-mcp.cmd
 REM   scripts\kb\vuln-kb-mcp.cmd --transport http --port 8765
 REM   set AUTOPOC_KB_TOKEN=secret&& scripts\kb\vuln-kb-mcp.cmd --transport http --host 0.0.0.0
@@ -36,7 +36,7 @@ if errorlevel 1 (
   )
 )
 
-REM MCP stdio 必须把 stdin/stdout 交给子进程；用 call 保持当前控制台句柄
+REM MCP stdio must keep stdin/stdout on the child; call preserves console handles
 ".venv\Scripts\python.exe" -m app.mcp.vuln_kb_server %*
 set "EC=%ERRORLEVEL%"
 popd
