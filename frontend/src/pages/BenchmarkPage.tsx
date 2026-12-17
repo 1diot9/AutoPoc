@@ -13,6 +13,7 @@ import {
 } from '../api'
 import LiveLogPanel from '@/components/LiveLogPanel'
 import { BenchmarkRunChartsDialog } from '@/components/BenchmarkRunChartsDialog'
+import { useModelPrices } from '@/components/ModelPriceProvider'
 import { ComponentFilterCombobox } from '@/components/ComponentFilterCombobox'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge } from '@/components/VulnBadges'
@@ -36,6 +37,7 @@ import {
 } from '@/lib/status'
 import { SEVERITY_LABELS } from '@/lib/vuln'
 import { cn, formatDateTime } from '@/lib/utils'
+import { PHASE_ROLE, type UsageRole } from '@/lib/modelPrices'
 
 const DEFAULT_SWITCHES: BenchmarkSwitches = {
   docker_memory: true,
@@ -96,9 +98,16 @@ const ROLE_LABELS: Record<string, string> = {
   worker: 'Worker',
   reviewer: 'Reviewer',
   observer: 'Observer',
+  tools_builder: 'Tools Builder',
   docker: 'docker',
   poc: 'poc',
   review: 'review',
+}
+
+type SpendLabels = {
+  enabled: boolean
+  amount: (detail: BenchmarkTokensDetail | null | undefined, tokensTotal?: number | null) => string
+  io: (io: BenchmarkTokenIO | null | undefined, role: UsageRole) => string
 }
 
 function formatTokenIO(io: BenchmarkTokenIO | null | undefined) {
@@ -106,25 +115,32 @@ function formatTokenIO(io: BenchmarkTokenIO | null | undefined) {
   return `in${io.input ?? 0}/out${io.output ?? 0}/cache${io.cached ?? 0}`
 }
 
-function formatRolesLine(detail: BenchmarkTokensDetail | null | undefined) {
+function ioText(io: BenchmarkTokenIO | null | undefined, role: UsageRole, spend?: SpendLabels) {
+  if (spend?.enabled) return spend.io(io, role)
+  return `${formatTokenIO(io)} (Σ${io?.total ?? 0})`
+}
+
+function formatRolesLine(detail: BenchmarkTokensDetail | null | undefined, spend?: SpendLabels) {
   if (!detail?.roles) return null
-  return (['worker', 'reviewer', 'observer'] as const)
+  return (['worker', 'reviewer', 'observer', 'tools_builder'] as const)
     .map((k) => {
       const io = detail.roles?.[k]
       if (!io || !(io.total || io.input || io.output || io.cached)) return null
-      return `${ROLE_LABELS[k]} ${formatTokenIO(io)} (Σ${io.total ?? 0})`
+      return `${ROLE_LABELS[k]} ${ioText(io, k, spend)}`
     })
     .filter(Boolean)
     .join(' · ')
 }
 
-function formatPhasesLine(detail: BenchmarkTokensDetail | null | undefined) {
+function formatPhasesLine(detail: BenchmarkTokensDetail | null | undefined, spend?: SpendLabels) {
   if (!detail?.phases) return null
-  return (['docker', 'poc', 'review', 'observer'] as const)
+  return (['docker', 'poc', 'review', 'tools_builder', 'observer'] as const)
     .map((k) => {
       const io = detail.phases?.[k]
       if (!io || !(io.total || io.input || io.output || io.cached)) return null
-      return `${ROLE_LABELS[k]} ${formatTokenIO(io)}`
+      const role = PHASE_ROLE[k] || 'worker'
+      const text = spend?.enabled ? spend.io(io, role) : formatTokenIO(io)
+      return `${ROLE_LABELS[k]} ${text}`
     })
     .filter(Boolean)
     .join(' · ')
@@ -200,12 +216,12 @@ function groupStatusLine(group: BenchmarkRunGroup) {
   return statuses[0] || 'unknown'
 }
 
-function groupMetaLine(group: BenchmarkRunGroup) {
+function groupMetaLine(group: BenchmarkRunGroup, spend?: SpendLabels) {
   const status = groupStatusLine(group)
   if (group.runs.length === 1) {
     const r = group.runs[0]
     return r.totals
-      ? `${status} · ${r.totals.success_count}/${r.totals.vuln_count} · ${r.totals.tokens_total} tok · ${r.totals.duration_total_s}s · ${switchesLabel(r.switches)}`
+      ? `${status} · ${r.totals.success_count}/${r.totals.vuln_count} · ${spend?.amount(r.totals.tokens_detail, r.totals.tokens_total) ?? `${r.totals.tokens_total} tok`} · ${r.totals.duration_total_s}s · ${switchesLabel(r.switches)}`
       : `${status} · ${formatDateTime(r.started_at)} · ${switchesLabel(r.switches)}`
   }
   const done = group.runs.filter((r) => r.totals).length
@@ -213,7 +229,7 @@ function groupMetaLine(group: BenchmarkRunGroup) {
   return `${status} · ${done}/${group.runs.length} 项完成 · ${formatDateTime(started)}`
 }
 
-function variantOptionLabel(r: BenchmarkRunSummary, index: number, total: number) {
+function variantOptionLabel(r: BenchmarkRunSummary, index: number, total: number, spend?: SpendLabels) {
   const sw = switchesLabel(r.switches)
   const idx = (r.queue_index ?? index) + 1
   const parts = [`#${idx}/${total}`, sw]
@@ -221,7 +237,7 @@ function variantOptionLabel(r: BenchmarkRunSummary, index: number, total: number
     parts.push(
       `${r.totals.success_count}/${r.totals.vuln_count}`,
       `${r.totals.duration_total_s}s`,
-      `${r.totals.tokens_total} tok`,
+      spend?.amount(r.totals.tokens_detail, r.totals.tokens_total) ?? `${r.totals.tokens_total} tok`,
     )
   } else if (r.status) {
     parts.push(r.status)
@@ -230,6 +246,22 @@ function variantOptionLabel(r: BenchmarkRunSummary, index: number, total: number
 }
 
 export default function BenchmarkPage() {
+  const prices = useModelPrices()
+  const spend = useMemo<SpendLabels>(() => {
+    return {
+      enabled: prices.enabled,
+      amount: (detail, tokensTotal) => {
+        const cost = detail ? prices.costOfDetail(detail) : null
+        if (cost) return prices.formatCost(cost.total)
+        return `${tokensTotal ?? 0} tok`
+      },
+      io: (io, role) => {
+        const cost = prices.costForRole(role, io)
+        if (!cost) return formatTokenIO(io)
+        return prices.formatCost(cost.total)
+      },
+    }
+  }, [prices])
   const [tab, setTab] = useState<'suites' | 'queue' | 'runs'>('suites')
   const [vulns, setVulns] = useState<VulnerabilityListItem[]>([])
   const [suites, setSuites] = useState<BenchmarkSuite[]>([])
@@ -796,27 +828,28 @@ export default function BenchmarkPage() {
                   }>
                 }
                 const t = snap.totals || {}
-                const rolesLine = formatRolesLine(
-                  (t as { tokens_detail?: BenchmarkTokensDetail }).tokens_detail,
-                )
+                const detail = (t as { tokens_detail?: BenchmarkTokensDetail }).tokens_detail
+                const rolesLine = formatRolesLine(detail, spend)
+                const head = spend.amount(detail, t.tokens_total)
                 return (
                   <>
                     <div>
                       暂停快照：进行中 {t.vuln_count ?? 0} 条 · 耗时{' '}
-                      {t.duration_total_s ?? 0}s · tokens {t.tokens_total ?? 0}
-                      {t.tokens_docker || t.tokens_poc || t.tokens_review || t.tokens_observer
+                      {t.duration_total_s ?? 0}s · {head}
+                      {!spend.enabled &&
+                      (t.tokens_docker || t.tokens_poc || t.tokens_review || t.tokens_observer)
                         ? `（docker ${t.tokens_docker ?? 0} / poc ${t.tokens_poc ?? 0} / review ${t.tokens_review ?? 0} / obs ${t.tokens_observer ?? 0}）`
                         : ''}
                     </div>
-                    {rolesLine ? <div>角色 Token：{rolesLine}</div> : null}
+                    {rolesLine ? <div>{spend.enabled ? '角色花费' : '角色 Token'}：{rolesLine}</div> : null}
                     {(snap.vulns || []).slice(0, 8).map((v) => {
                       const vd = (v as { tokens_detail?: BenchmarkTokensDetail }).tokens_detail
-                      const role = formatRolesLine(vd)
+                      const role = formatRolesLine(vd, spend)
                       return (
                         <div key={`${v.identifier}-${v.phase}`}>
                           {v.identifier} · {v.phase || '-'} · {v.duration_total_s ?? 0}s ·{' '}
-                          {v.tokens_total ?? 0} tok
-                          {vd?.total ? `（${formatTokenIO(vd.total)}）` : ''}
+                          {spend.amount(vd, v.tokens_total)}
+                          {!spend.enabled && vd?.total ? `（${formatTokenIO(vd.total)}）` : ''}
                           {role ? ` · ${role}` : ''}
                           {v.codex_session
                             ? ` · session ${String(v.codex_session).slice(0, 8)}…`
@@ -1207,7 +1240,7 @@ export default function BenchmarkPage() {
                     onClick={() => openGroup(g)}
                   >
                     <div className="font-medium truncate">{groupTitle(g)}</div>
-                    <div className="text-xs text-muted-foreground">{groupMetaLine(g)}</div>
+                    <div className="text-xs text-muted-foreground">{groupMetaLine(g, spend)}</div>
                     {g.runs.length > 1 ? (
                       <div className="text-xs text-muted-foreground/80 mt-0.5 truncate">
                         {g.runs.map((r) => switchesLabel(r.switches)).join(' / ')}
@@ -1245,6 +1278,7 @@ export default function BenchmarkPage() {
                                 (r) => r.run_id === selectedRun.run_id,
                               ),
                               selectedGroup.runs.length,
+                              spend,
                             )
                           : '选择开关组合'}
                       </SelectValue>
@@ -1256,7 +1290,7 @@ export default function BenchmarkPage() {
                     >
                       {selectedGroup.runs.map((r, i) => (
                         <SelectItem key={r.run_id} value={r.run_id}>
-                          {variantOptionLabel(r, i, selectedGroup.runs.length)}
+                          {variantOptionLabel(r, i, selectedGroup.runs.length, spend)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1281,17 +1315,23 @@ export default function BenchmarkPage() {
                 <div className="text-xs text-muted-foreground space-y-1.5">
                   <div>
                     成功率 {(selectedRun.totals.success_rate || 0) * 100}% · 总耗时{' '}
-                    {selectedRun.totals.duration_total_s}s · Token Σ{' '}
-                    {selectedRun.totals.tokens_total}
-                    {selectedRun.totals.tokens_detail?.total
+                    {selectedRun.totals.duration_total_s}s ·{' '}
+                    {spend.amount(selectedRun.totals.tokens_detail, selectedRun.totals.tokens_total)}
+                    {!spend.enabled && selectedRun.totals.tokens_detail?.total
                       ? `（${formatTokenIO(selectedRun.totals.tokens_detail.total)}）`
                       : ''}
                   </div>
-                  {formatRolesLine(selectedRun.totals.tokens_detail) ? (
-                    <div>角色 Token：{formatRolesLine(selectedRun.totals.tokens_detail)}</div>
+                  {formatRolesLine(selectedRun.totals.tokens_detail, spend) ? (
+                    <div>
+                      {spend.enabled ? '角色花费' : '角色 Token'}：
+                      {formatRolesLine(selectedRun.totals.tokens_detail, spend)}
+                    </div>
                   ) : null}
-                  {formatPhasesLine(selectedRun.totals.tokens_detail) ? (
-                    <div>阶段 Token：{formatPhasesLine(selectedRun.totals.tokens_detail)}</div>
+                  {formatPhasesLine(selectedRun.totals.tokens_detail, spend) ? (
+                    <div>
+                      {spend.enabled ? '阶段花费' : '阶段 Token'}：
+                      {formatPhasesLine(selectedRun.totals.tokens_detail, spend)}
+                    </div>
                   ) : null}
                   {selectedRun.totals.failure_counts &&
                   Object.keys(selectedRun.totals.failure_counts).length ? (
@@ -1329,15 +1369,15 @@ export default function BenchmarkPage() {
                       </div>
                       <div className="text-muted-foreground">
                         {row.success ? '成功' : '失败'} · {String(row.status)} ·{' '}
-                        {Number(row.duration_total_s || 0)}s · Token Σ{' '}
-                        {Number(row.tokens_total || 0)}
-                        {detail?.total ? `（${formatTokenIO(detail.total)}）` : ''}
+                        {Number(row.duration_total_s || 0)}s ·{' '}
+                        {spend.amount(detail, Number(row.tokens_total || 0))}
+                        {!spend.enabled && detail?.total ? `（${formatTokenIO(detail.total)}）` : ''}
                       </div>
-                      {formatRolesLine(detail) ? (
-                        <div className="text-muted-foreground">角色：{formatRolesLine(detail)}</div>
+                      {formatRolesLine(detail, spend) ? (
+                        <div className="text-muted-foreground">角色：{formatRolesLine(detail, spend)}</div>
                       ) : null}
-                      {formatPhasesLine(detail) ? (
-                        <div className="text-muted-foreground">阶段：{formatPhasesLine(detail)}</div>
+                      {formatPhasesLine(detail, spend) ? (
+                        <div className="text-muted-foreground">阶段：{formatPhasesLine(detail, spend)}</div>
                       ) : null}
                       <div className="text-muted-foreground">
                         失败原因：{reasons.length ? reasons.join('、') : '无'}

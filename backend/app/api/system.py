@@ -18,6 +18,8 @@ from ..schemas import (
     PocProxyCreate,
     PocProxyOut,
     PocProxyUpdate,
+    ModelPricesOut,
+    ModelPricesUpdate,
     SettingsOut,
     SettingsUpdate,
     TokenDailyOut,
@@ -59,6 +61,53 @@ def tokens_daily(days: int = 30):
     if days < 1 or days > 365:
         raise HTTPException(400, "days 必须在 1–365")
     return TokenDailyOut.model_validate(daily_token_averages(days=days))
+
+
+def _role_models(db: Session) -> dict[str, str]:
+    from ..services.llm_settings import LLM_ROLES, resolve_role_llm
+
+    row = db.query(AppSettings).first()
+    out: dict[str, str] = {}
+    for role in LLM_ROLES:
+        try:
+            resolved = resolve_role_llm(row, role)
+        except Exception:  # noqa: BLE001
+            resolved = None
+        out[role] = (resolved.model if resolved else "").strip()
+    return out
+
+
+@router.get("/model-prices", response_model=ModelPricesOut)
+def get_model_prices(db: Session = Depends(get_db)):
+    """仓库内模型单价（config/model_prices.json）及当前各角色解析到的模型名。"""
+    from ..services.model_prices import load_catalog
+
+    catalog = load_catalog()
+    return ModelPricesOut(
+        currency=catalog["currency"],
+        unit=catalog["unit"],
+        models=catalog["models"],
+        role_models=_role_models(db),
+        error=catalog.get("error"),
+    )
+
+
+@router.put("/model-prices", response_model=ModelPricesOut)
+def put_model_prices(body: ModelPricesUpdate, db: Session = Depends(get_db)):
+    """整表写回 config/model_prices.json，供提交到 Git。"""
+    from ..services.model_prices import save_catalog
+
+    try:
+        catalog = save_catalog([item.model_dump() for item in body.models])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return ModelPricesOut(
+        currency=catalog["currency"],
+        unit=catalog["unit"],
+        models=catalog["models"],
+        role_models=_role_models(db),
+        error=None,
+    )
 
 
 @router.get("/settings", response_model=SettingsOut)

@@ -30,6 +30,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { StatusBadge } from '@/components/StatusBadge'
+import { useModelPrices } from '@/components/ModelPriceProvider'
+import { formatUsd, priceDailySeries } from '@/lib/modelPrices'
 import { formatTokens } from '@/lib/utils'
 
 const PHASE_SERIES = [
@@ -98,6 +100,7 @@ export default function ContainersPage() {
   const [tokenSeries, setTokenSeries] = useState<TokenDailyPoint[]>([])
   const [tokenError, setTokenError] = useState<string | null>(null)
   const [tokenMode, setTokenMode] = useState<TokenChartMode>('io')
+  const prices = useModelPrices()
 
   const refresh = async () => {
     const list = await api.listContainers(runningOnly)
@@ -139,7 +142,15 @@ export default function ContainersPage() {
     refreshTokens(tokenDays).catch(() => undefined)
   }, [tokenDays])
 
-  const chartData = useMemo(() => toChartRows(tokenSeries), [tokenSeries])
+  const moneySeries = useMemo(
+    () => (prices.enabled ? priceDailySeries(tokenSeries, prices.models, prices.roleModels) : null),
+    [tokenSeries, prices],
+  )
+  const showMoney = moneySeries != null
+  const chartData = useMemo(
+    () => toChartRows(showMoney ? moneySeries : tokenSeries),
+    [moneySeries, showMoney, tokenSeries],
+  )
   const hasChartData = useMemo(
     () =>
       chartData.some(
@@ -328,11 +339,15 @@ export default function ContainersPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Token 日均用量</CardTitle>
+          <CardTitle className="text-base">{showMoney ? '日均花费' : 'Token 日均用量'}</CardTitle>
           <CardDescription>
-            {tokenMode === 'io'
-              ? '按阶段结束日（UTC）统计日均输入 / 输出 / 合计；右轴为缓存命中率（缓存 ⊆ 输入）'
-              : '按阶段结束日（UTC）统计 docker / Worker / Reviewer / Tools Builder / Observer 与总体日均 token'}
+            {showMoney
+              ? tokenMode === 'io'
+                ? '按当前模型单价把日均输入 / 输出换算成美元；右轴仍是缓存命中率。只有合计、没有输入输出拆分的日期留空'
+                : '按当前模型单价换算各阶段日均花费（美元）。无法拆分输入输出的日期留空'
+              : tokenMode === 'io'
+                ? '按阶段结束日（UTC）统计日均输入 / 输出 / 合计；右轴为缓存命中率（缓存 ⊆ 输入）'
+                : '按阶段结束日（UTC）统计 docker / Worker / Reviewer / Tools Builder / Observer 与总体日均 token'}
           </CardDescription>
           <CardAction>
             <div className="flex items-center gap-2 flex-wrap">
@@ -396,8 +411,8 @@ export default function ContainersPage() {
                   <YAxis
                     yAxisId="tokens"
                     tick={{ fontSize: 11 }}
-                    tickFormatter={(v) => formatTokens(Number(v))}
-                    width={48}
+                    tickFormatter={(v) => (showMoney ? formatUsd(Number(v)) : formatTokens(Number(v)))}
+                    width={showMoney ? 64 : 48}
                     className="text-muted-foreground"
                   />
                   {tokenMode === 'io' && hasCacheRate && (
@@ -424,7 +439,7 @@ export default function ContainersPage() {
                     formatter={(value: number | string, name: string) => {
                       if (typeof value !== 'number') return ['—', name]
                       if (name === '缓存命中率') return [formatCacheRate(value), name]
-                      return [formatTokens(value), name]
+                      return [showMoney ? formatUsd(value) : formatTokens(value), name]
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -440,7 +455,7 @@ export default function ContainersPage() {
                           stroke={s.color}
                           strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
                           dot={false}
-                          connectNulls
+                          connectNulls={!showMoney}
                         />
                       ))
                     : [
@@ -454,7 +469,7 @@ export default function ContainersPage() {
                             stroke={s.color}
                             strokeWidth={s.key === 'avg_total' ? 2.5 : 1.75}
                             dot={false}
-                            connectNulls
+                            connectNulls={!showMoney}
                           />
                         )),
                         ...(hasCacheRate

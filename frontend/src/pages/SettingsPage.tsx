@@ -14,12 +14,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ModelPricesCard } from '@/components/ModelPricesCard'
+import { useModelPrices } from '@/components/ModelPriceProvider'
 import { StatusBadge } from '@/components/StatusBadge'
 import { cn } from '@/lib/utils'
 
 const NAV_ITEMS = [
   { id: 'container', label: '容器资源' },
   { id: 'models', label: '模型配置' },
+  { id: 'prices', label: '模型价格' },
   { id: 'custom-artifacts', label: '自定义产出' },
   { id: 'reviewer', label: 'Reviewer' },
   { id: 'tools-builder', label: 'Tools Builder' },
@@ -168,6 +171,7 @@ function downloadJsonFile(filename: string, data: unknown) {
 }
 
 export default function SettingsPage() {
+  const prices = useModelPrices()
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [mcp, setMcp] = useState<KbMcpStatus | null>(null)
   const [proxies, setProxies] = useState<PocProxy[]>([])
@@ -299,6 +303,7 @@ export default function SettingsPage() {
     try {
       const next = await api.updateSettings(settingsPayloadForSave(settings))
       setSettings(normalizeSettings(next))
+      await prices.reload()
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
     } catch (err) {
@@ -1068,6 +1073,8 @@ export default function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      <ModelPricesCard />
 
       <Card id="section-custom-artifacts">
         <CardHeader>

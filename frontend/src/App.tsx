@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AppLayout from './components/AppLayout'
+import { ModelPriceProvider } from './components/ModelPriceProvider'
 import AutoPage from './pages/AutoPage'
 import BenchmarkPage from './pages/BenchmarkPage'
 import ContainersPage from './pages/ContainersPage'
@@ -12,6 +13,7 @@ import SettingsPage from './pages/SettingsPage'
 export default function App() {
   return (
     <BrowserRouter>
+      <ModelPriceProvider>
       <Routes>
         <Route element={<AppLayout />}>
           <Route path="/" element={<VulnsPage />} />
@@ -26,6 +28,7 @@ export default function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </ModelPriceProvider>
     </BrowserRouter>
   )
 }

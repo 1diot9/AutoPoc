@@ -14,6 +14,8 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge, VulnTypeBadge, ComponentBadge } from '@/components/VulnBadges'
 import { Separator } from '@/components/ui/separator'
 import { cn, formatDateTime, formatTokens } from '@/lib/utils'
+import { useModelPrices } from '@/components/ModelPriceProvider'
+import { formatUsd, type CostParts } from '@/lib/modelPrices'
 import ExpandableCode from './ExpandableCode'
 import LiveLogPanel from './LiveLogPanel'
 import MarkdownView from './MarkdownView'
@@ -115,6 +117,7 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const [portInput, setPortInput] = useState('')
   const [aliasDraft, setAliasDraft] = useState('')
   const [aliasBusy, setAliasBusy] = useState(false)
+  const prices = useModelPrices()
   const termRef = useRef<HTMLDivElement | null>(null)
   const termObj = useRef<Terminal | null>(null)
   const tabRef = useRef<Tab>(tab)
@@ -436,6 +439,24 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
   const canResumeDocker = !closed && Boolean(vuln.docker_session)
   const canResumePoc = Boolean(vuln.poc_session)
   const tokenUsage = sumVulnTokens(vuln.phase_runs)
+  const moneyFor = (role: 'worker' | 'reviewer' | 'observer' | 'tools_builder', parts: TokenParts) => {
+    if (!prices.enabled || (parts.total <= 0 && parts.input <= 0 && parts.output <= 0 && parts.cached <= 0)) return null
+    return prices.costForRole(role, parts)
+  }
+  const dockerCost = moneyFor('worker', tokenUsage.docker)
+  const pocCost = moneyFor('worker', tokenUsage.poc)
+  const reviewCost = moneyFor('reviewer', tokenUsage.review)
+  const toolsCost = moneyFor('tools_builder', tokenUsage.toolsBuilder)
+  const observerCost = moneyFor('observer', tokenUsage.observer)
+  const totalCost = prices.enabled
+    ? prices.sumCosts([
+        { role: 'worker', usage: tokenUsage.docker },
+        { role: 'worker', usage: tokenUsage.poc },
+        { role: 'reviewer', usage: tokenUsage.review },
+        { role: 'tools_builder', usage: tokenUsage.toolsBuilder },
+        { role: 'observer', usage: tokenUsage.observer },
+      ])
+    : null
   const artifactTabs = (
     closed
       ? (['report', 'poc', 'nuclei', 'logs', 'failure'] as Tab[])
@@ -602,24 +623,27 @@ function VulnDetailPanel({ vulnId, onDeleted }: Props) {
       {/* Token 用量 */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Token 用量</CardTitle>
+          <CardTitle className="text-base">{prices.enabled ? '花费' : 'Token 用量'}</CardTitle>
           <CardDescription>
-            Observer 仅计独立 LLM；打断后 resume 计入 Worker，不重复
+            {prices.enabled
+              ? '按已保存的模型单价换算（美元）。对不上单价、或只有合计没有输入/输出拆分时，仍显示 token'
+              : 'Observer 仅计独立 LLM；打断后 resume 计入 Worker，不重复'}
           </CardDescription>
         </CardHeader>
         <CardContent>
           {tokenUsage.hasAny ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm">
-              <TokenStat label="Docker" {...tokenUsage.docker} />
-              <TokenStat label="Worker" {...tokenUsage.poc} />
-              <TokenStat label="Reviewer" {...tokenUsage.review} />
-              <TokenStat label="Tools Builder" {...tokenUsage.toolsBuilder} />
+              <TokenStat label="Docker" {...tokenUsage.docker} cost={dockerCost} />
+              <TokenStat label="Worker" {...tokenUsage.poc} cost={pocCost} />
+              <TokenStat label="Reviewer" {...tokenUsage.review} cost={reviewCost} />
+              <TokenStat label="Tools Builder" {...tokenUsage.toolsBuilder} cost={toolsCost} />
               <TokenStat
                 label="Observer"
                 {...tokenUsage.observer}
+                cost={observerCost}
                 hint="仅独立 LLM 审查"
               />
-              <TokenStat label="合计" {...tokenUsage.total} emphasize />
+              <TokenStat label="合计" {...tokenUsage.total} cost={totalCost} emphasize />
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -1071,6 +1095,7 @@ function TokenStat({
   total,
   hint,
   emphasize,
+  cost,
 }: {
   label: string
   input: number
@@ -1079,14 +1104,17 @@ function TokenStat({
   total: number
   hint?: string
   emphasize?: boolean
+  cost?: CostParts | null
 }) {
   const titleBits = [
     hint,
-    total > 0
-      ? `输入 ${input} · 输出 ${output}` +
-        (cached > 0 ? ` · 缓存命中 ${cached}` : '') +
-        ` · 合计 ${total}`
-      : undefined,
+    cost
+      ? undefined
+      : total > 0
+        ? `输入 ${input} · 输出 ${output}` +
+          (cached > 0 ? ` · 缓存命中 ${cached}` : '') +
+          ` · 合计 ${total}`
+        : undefined,
   ].filter(Boolean)
   return (
     <div
@@ -1097,15 +1125,30 @@ function TokenStat({
       title={titleBits.join(' · ') || undefined}
     >
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-0.5 font-mono tabular-nums text-base font-semibold">
-        {total > 0 ? formatTokens(total) : '—'}
-      </div>
-      {total > 0 && (
-        <div className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted-foreground font-mono tabular-nums">
-          <div>入 {formatTokens(input)}</div>
-          <div>出 {formatTokens(output)}</div>
-          {cached > 0 && <div>缓存 {formatTokens(cached)}</div>}
-        </div>
+      {cost ? (
+        <>
+          <div className="mt-0.5 font-mono tabular-nums text-base font-semibold">
+            {formatUsd(cost.total)}
+          </div>
+          <div className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted-foreground font-mono tabular-nums">
+            <div>入 {formatUsd(cost.fresh)}</div>
+            <div>出 {formatUsd(cost.output)}</div>
+            {cost.cached > 0 && <div>缓存 {formatUsd(cost.cached)}</div>}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="mt-0.5 font-mono tabular-nums text-base font-semibold">
+            {total > 0 ? formatTokens(total) : '—'}
+          </div>
+          {total > 0 && (
+            <div className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted-foreground font-mono tabular-nums">
+              <div>入 {formatTokens(input)}</div>
+              <div>出 {formatTokens(output)}</div>
+              {cached > 0 && <div>缓存 {formatTokens(cached)}</div>}
+            </div>
+          )}
+        </>
       )}
     </div>
   )

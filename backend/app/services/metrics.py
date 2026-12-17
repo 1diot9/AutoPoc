@@ -362,6 +362,21 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             "review": [],
             "tools_builder": [],
             "observer": [],
+            "docker_input": [],
+            "docker_output": [],
+            "docker_cached": [],
+            "poc_input": [],
+            "poc_output": [],
+            "poc_cached": [],
+            "review_input": [],
+            "review_output": [],
+            "review_cached": [],
+            "tools_builder_input": [],
+            "tools_builder_output": [],
+            "tools_builder_cached": [],
+            "observer_input": [],
+            "observer_output": [],
+            "observer_cached": [],
             "total": [],
             "input": [],
             "output": [],
@@ -404,6 +419,10 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
             ):
                 buckets[day][phase].append(float(total))
                 buckets[day]["total"].append(float(total))
+                buckets[day][f"{phase}_input"].append(float(tin))
+                buckets[day][f"{phase}_output"].append(float(tout))
+                cached_for_avg = int(run.tokens_cached or 0) if run.tokens_cached is not None else 0
+                buckets[day][f"{phase}_cached"].append(float(cached_for_avg))
                 if tin or tout or total:
                     buckets[day]["input"].append(float(tin))
                     buckets[day]["output"].append(float(tout))
@@ -416,14 +435,21 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
                 elif tin > 0:
                     # 无 cached 字段的历史记录不参与命中率，但仍计入日均输入
                     pass
+            oin = int(run.tokens_observer_input or 0)
+            oout = int(run.tokens_observer_output or 0)
+            ocached = (
+                int(run.tokens_observer_cached or 0)
+                if run.tokens_observer_cached is not None
+                else 0
+            )
             obs = run.tokens_observer_total
-            if obs is None:
-                oin = int(run.tokens_observer_input or 0)
-                oout = int(run.tokens_observer_output or 0)
-                if oin or oout:
-                    obs = oin + oout
+            if obs is None and (oin or oout):
+                obs = oin + oout
             if obs is not None:
                 buckets[day]["observer"].append(float(obs))
+                buckets[day]["observer_input"].append(float(oin))
+                buckets[day]["observer_output"].append(float(oout))
+                buckets[day]["observer_cached"].append(float(ocached))
 
     def _avg(vals: list[float]) -> float | None:
         if not vals:
@@ -448,6 +474,21 @@ def daily_token_averages(*, days: int = 30) -> dict[str, Any]:
                 "avg_input": _avg(b["input"]),
                 "avg_output": _avg(b["output"]),
                 "avg_cached": _avg(b["cached"]),
+                "avg_docker_input": _avg(b["docker_input"]),
+                "avg_docker_output": _avg(b["docker_output"]),
+                "avg_docker_cached": _avg(b["docker_cached"]),
+                "avg_poc_input": _avg(b["poc_input"]),
+                "avg_poc_output": _avg(b["poc_output"]),
+                "avg_poc_cached": _avg(b["poc_cached"]),
+                "avg_review_input": _avg(b["review_input"]),
+                "avg_review_output": _avg(b["review_output"]),
+                "avg_review_cached": _avg(b["review_cached"]),
+                "avg_tools_builder_input": _avg(b["tools_builder_input"]),
+                "avg_tools_builder_output": _avg(b["tools_builder_output"]),
+                "avg_tools_builder_cached": _avg(b["tools_builder_cached"]),
+                "avg_observer_input": _avg(b["observer_input"]),
+                "avg_observer_output": _avg(b["observer_output"]),
+                "avg_observer_cached": _avg(b["observer_cached"]),
                 "cache_hit_rate": cache_hit_rate,
                 "n_docker": len(b["docker"]),
                 "n_poc": len(b["poc"]),

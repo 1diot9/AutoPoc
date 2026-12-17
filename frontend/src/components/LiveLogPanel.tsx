@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { useModelPrices } from '@/components/ModelPriceProvider'
+import { formatUsd, PHASE_ROLE, type UsageRole } from '@/lib/modelPrices'
 
 export type LogEvent = {
   type?: string
@@ -7,11 +9,11 @@ export type LogEvent = {
   text?: string
   source?: string
   command?: string
-  output?: string
+  /** cmd 输出文本，或 tokens 事件里的输出 token 数 */
+  output?: string | number
   exit_code?: number | null
   thread_id?: string
   input?: number
-  output?: number
   output_tokens?: number
   cached?: number
   total?: number
@@ -29,6 +31,7 @@ type Props = {
 
 function LogLine({ ev }: { ev: LogEvent }) {
   const [expanded, setExpanded] = useState(false)
+  const prices = useModelPrices()
   const k = ev.kind
   let tag = k
   let body = ''
@@ -51,11 +54,19 @@ function LogLine({ ev }: { ev: LogEvent }) {
       (ev.exit_code != null ? `\n[exit ${ev.exit_code}]` : '')
   } else if (k === 'tokens') {
     const cached = Number(ev.cached) || 0
+    const input = Number(ev.input) || 0
+    const output = Number(ev.output ?? ev.output_tokens) || 0
+    const role: UsageRole =
+      ev.source === 'observer'
+        ? 'observer'
+        : PHASE_ROLE[ev.phase || ''] || 'worker'
+    const cost = prices.enabled ? prices.costForRole(role, { input, output, cached, total: ev.total }) : null
     const src = ev.source === 'observer' ? 'observer ' : ''
-    body =
-      `${src}tokens: ${ev.total ?? 0} (in ${ev.input ?? 0} / out ${ev.output ?? 0}` +
-      (cached > 0 ? ` / cache ${cached}` : '') +
-      ')'
+    body = cost
+      ? `${src}费用 ${formatUsd(cost.total)}`
+      : `${src}tokens: ${ev.total ?? 0} (in ${ev.input ?? 0} / out ${ev.output ?? 0}` +
+        (cached > 0 ? ` / cache ${cached}` : '') +
+        ')'
   } else if (k === 'meta') {
     body = `session: ${ev.thread_id || ''}`
   } else if (k === 'error') {

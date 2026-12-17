@@ -348,6 +348,26 @@ class SettingsOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ModelPriceIn(BaseModel):
+    model: str = ""
+    input: float = 0
+    output: float = 0
+    cached: float = 0
+
+
+class ModelPricesOut(BaseModel):
+    currency: str = "USD"
+    unit: str = "per_million"
+    path: str = "config/model_prices.json"
+    models: list[ModelPriceIn] = []
+    role_models: dict[str, str] = {}
+    error: str | None = None
+
+
+class ModelPricesUpdate(BaseModel):
+    models: list[ModelPriceIn] = []
+
+
 class SettingsUpdate(BaseModel):
     max_concurrent_vuln_phases: int | None = None
     default_container_memory: str | None = None
@@ -531,6 +551,21 @@ class TokenDailyPointOut(BaseModel):
     avg_input: float | None = None
     avg_output: float | None = None
     avg_cached: float | None = None
+    avg_docker_input: float | None = None
+    avg_docker_output: float | None = None
+    avg_docker_cached: float | None = None
+    avg_poc_input: float | None = None
+    avg_poc_output: float | None = None
+    avg_poc_cached: float | None = None
+    avg_review_input: float | None = None
+    avg_review_output: float | None = None
+    avg_review_cached: float | None = None
+    avg_tools_builder_input: float | None = None
+    avg_tools_builder_output: float | None = None
+    avg_tools_builder_cached: float | None = None
+    avg_observer_input: float | None = None
+    avg_observer_output: float | None = None
+    avg_observer_cached: float | None = None
     cache_hit_rate: float | None = None  # 0–100；无 cached 落库时为 null
     n_docker: int = 0
     n_poc: int = 0

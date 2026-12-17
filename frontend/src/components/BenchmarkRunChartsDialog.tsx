@@ -25,14 +25,17 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn, formatTokens } from '@/lib/utils'
+import { useModelPrices } from '@/components/ModelPriceProvider'
+import { formatUsd, hasTokens, PHASE_ROLE, type UsageRole } from '@/lib/modelPrices'
 
-const ROLE_KEYS = ['worker', 'reviewer', 'observer'] as const
-const PHASE_KEYS = ['docker', 'poc', 'review', 'observer'] as const
+const ROLE_KEYS = ['worker', 'reviewer', 'observer', 'tools_builder'] as const
+const PHASE_KEYS = ['docker', 'poc', 'review', 'tools_builder', 'observer'] as const
 
 const ROLE_LABEL: Record<string, string> = {
   worker: 'Worker',
   reviewer: 'Reviewer',
   observer: 'Observer',
+  tools_builder: 'Tools Builder',
   docker: 'docker',
   poc: 'poc',
   review: 'review',
@@ -119,6 +122,7 @@ export function BenchmarkRunChartsDialog({
   run,
   focusCloneId = null,
 }: Props) {
+  const prices = useModelPrices()
   const totals = run?.totals
   const results = (run?.results || []) as Array<Record<string, unknown>>
 
@@ -133,31 +137,66 @@ export function BenchmarkRunChartsDialog({
 
   const roleTokenData = useMemo(() => {
     const detail = totals?.tokens_detail
-    return ROLE_KEYS.map((k) => {
+    const rows = ROLE_KEYS.map((k) => {
       const io = ioOf(detail, 'roles', k)
-      return {
-        name: ROLE_LABEL[k],
-        input: io.input || 0,
-        output: io.output || 0,
-        cached: io.cached || 0,
-        total: io.total || 0,
-      }
-    }).filter((d) => d.input || d.output || d.cached || d.total)
-  }, [totals])
+      return { key: k, name: ROLE_LABEL[k], io }
+    }).filter((d) => hasTokens(d.io))
+    const money =
+      prices.enabled &&
+      rows.every((d) => prices.costForRole(d.key, d.io) != null)
+    return {
+      money,
+      rows: rows.map((d) => {
+        if (!money) {
+          return {
+            name: d.name,
+            input: d.io.input || 0,
+            output: d.io.output || 0,
+            cached: d.io.cached || 0,
+          }
+        }
+        const cost = prices.costForRole(d.key, d.io)
+        return {
+          name: d.name,
+          input: cost?.fresh || 0,
+          output: cost?.output || 0,
+          cached: cost?.cached || 0,
+        }
+      }),
+    }
+  }, [totals, prices])
 
   const phaseTokenData = useMemo(() => {
     const detail = totals?.tokens_detail
-    return PHASE_KEYS.map((k) => {
+    const rows = PHASE_KEYS.map((k) => {
       const io = ioOf(detail, 'phases', k)
-      return {
-        name: ROLE_LABEL[k],
-        input: io.input || 0,
-        output: io.output || 0,
-        cached: io.cached || 0,
-        total: io.total || 0,
-      }
-    }).filter((d) => d.input || d.output || d.cached || d.total)
-  }, [totals])
+      const role: UsageRole = PHASE_ROLE[k] || 'worker'
+      return { role, name: ROLE_LABEL[k], io }
+    }).filter((d) => hasTokens(d.io))
+    const money =
+      prices.enabled &&
+      rows.every((d) => prices.costForRole(d.role, d.io) != null)
+    return {
+      money,
+      rows: rows.map((d) => {
+        if (!money) {
+          return {
+            name: d.name,
+            input: d.io.input || 0,
+            output: d.io.output || 0,
+            cached: d.io.cached || 0,
+          }
+        }
+        const cost = prices.costForRole(d.role, d.io)
+        return {
+          name: d.name,
+          input: cost?.fresh || 0,
+          output: cost?.output || 0,
+          cached: cost?.cached || 0,
+        }
+      }),
+    }
+  }, [totals, prices])
 
   const failureData = useMemo(() => {
     const counts = totals?.failure_counts || {}
@@ -172,26 +211,42 @@ export function BenchmarkRunChartsDialog({
   }, [totals])
 
   const perVulnToken = useMemo(() => {
-    return results.map((row) => {
+    const rows = results.map((row) => {
       const detail = row.tokens_detail as BenchmarkTokensDetail | undefined
       const roles = detail?.roles
-      const worker = Number(roles?.worker?.total || 0)
-      const reviewer = Number(roles?.reviewer?.total || 0)
-      const observer = Number(roles?.observer?.total || 0)
-      const total = Number(row.tokens_total || worker + reviewer + observer || 0)
+      const buckets = ROLE_KEYS.map((k) => ({
+        role: k,
+        io: roles?.[k],
+      }))
       const id = String(row.identifier || row.clone_id || '')
-      return {
-        clone_id: Number(row.clone_id || 0),
-        full: id,
-        name: shortId(id),
-        worker,
-        reviewer,
-        observer,
-        total,
-        success: Boolean(row.success),
-      }
+      return { row, buckets, id, clone_id: Number(row.clone_id || 0), success: Boolean(row.success) }
     })
-  }, [results])
+    const money =
+      prices.enabled &&
+      rows.every((row) =>
+        row.buckets.every((b) => !hasTokens(b.io) || prices.costForRole(b.role, b.io) != null),
+      )
+    return {
+      money,
+      rows: rows.map((row) => {
+        const value = (role: (typeof ROLE_KEYS)[number]) => {
+          const bucket = row.buckets.find((b) => b.role === role)
+          if (!money) return Number(bucket?.io?.total || 0)
+          return prices.costForRole(role, bucket?.io)?.total || 0
+        }
+        return {
+          clone_id: row.clone_id,
+          full: row.id,
+          name: shortId(row.id),
+          worker: value('worker'),
+          reviewer: value('reviewer'),
+          observer: value('observer'),
+          tools_builder: value('tools_builder'),
+          success: row.success,
+        }
+      }),
+    }
+  }, [results, prices])
 
   const perVulnDuration = useMemo(() => {
     return results.map((row) => {
@@ -214,18 +269,21 @@ export function BenchmarkRunChartsDialog({
   }, [results, focusCloneId])
 
   const focusRoleData = useMemo(() => {
-    if (!focusRow) return []
+    if (!focusRow) return { money: false, rows: [] as { name: string; input: number; output: number; cached: number }[] }
     const detail = focusRow.tokens_detail as BenchmarkTokensDetail | undefined
-    return ROLE_KEYS.map((k) => {
-      const io = ioOf(detail, 'roles', k)
-      return {
-        name: ROLE_LABEL[k],
-        input: io.input || 0,
-        output: io.output || 0,
-        cached: io.cached || 0,
-      }
-    }).filter((d) => d.input || d.output || d.cached)
-  }, [focusRow])
+    const rows = ROLE_KEYS.map((k) => ({ key: k, name: ROLE_LABEL[k], io: ioOf(detail, 'roles', k) })).filter((d) =>
+      hasTokens(d.io),
+    )
+    const money = prices.enabled && rows.every((d) => prices.costForRole(d.key, d.io) != null)
+    return {
+      money,
+      rows: rows.map((d) => {
+        if (!money) return { name: d.name, input: d.io.input || 0, output: d.io.output || 0, cached: d.io.cached || 0 }
+        const cost = prices.costForRole(d.key, d.io)
+        return { name: d.name, input: cost?.fresh || 0, output: cost?.output || 0, cached: cost?.cached || 0 }
+      }),
+    }
+  }, [focusRow, prices])
 
   const title = run?.label || run?.suite_name || run?.run_id || '跑分图表'
   const barMargin = { top: 8, right: 12, left: 0, bottom: 4 }
@@ -242,7 +300,11 @@ export function BenchmarkRunChartsDialog({
             {title}
             {run?.status ? ` · ${run.status}` : ''}
             {totals
-              ? ` · ${totals.success_count ?? 0}/${totals.vuln_count ?? 0} 成功 · Σ${formatTokens(Number(totals.tokens_total || 0))} tok`
+              ? ` · ${totals.success_count ?? 0}/${totals.vuln_count ?? 0} 成功 · ${
+                  prices.costOfDetail(totals.tokens_detail)
+                    ? formatUsd(prices.costOfDetail(totals.tokens_detail)?.total)
+                    : `Σ${formatTokens(Number(totals.tokens_total || 0))} tok`
+                }`
               : ''}
           </DialogDescription>
         </DialogHeader>
@@ -290,69 +352,83 @@ export function BenchmarkRunChartsDialog({
             </ResponsiveContainer>
           </ChartBlock>
 
-          <ChartBlock title="角色 Token（input / output / cached）" empty={roleTokenData.length === 0}>
+          <ChartBlock
+            title={roleTokenData.money ? '角色花费（未缓存输入 / 输出 / 缓存）' : '角色 Token（input / output / cached）'}
+            empty={roleTokenData.rows.length === 0}
+          >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={roleTokenData} margin={barMargin}>
+              <BarChart data={roleTokenData.rows} margin={barMargin}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                 <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                 <YAxis
                   tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => formatTokens(Number(v))}
-                  width={44}
+                  tickFormatter={(v) => (roleTokenData.money ? formatUsd(Number(v)) : formatTokens(Number(v)))}
+                  width={roleTokenData.money ? 56 : 44}
                 />
                 <Tooltip
                   contentStyle={tooltipStyle()}
                   formatter={(value: number | string, name: string) => [
-                    typeof value === 'number' ? formatTokens(value) : value,
+                    typeof value === 'number'
+                      ? roleTokenData.money
+                        ? formatUsd(value)
+                        : formatTokens(value)
+                      : value,
                     name,
                   ]}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="input" name="input" fill={IO_COLORS.input} />
-                <Bar dataKey="output" name="output" fill={IO_COLORS.output} />
-                <Bar dataKey="cached" name="cached" fill={IO_COLORS.cached} />
-              </BarChart>
-            </ResponsiveContainer>
-          </ChartBlock>
-
-          <ChartBlock title="阶段 Token（input / output / cached）" empty={phaseTokenData.length === 0}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={phaseTokenData} margin={barMargin}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                <YAxis
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => formatTokens(Number(v))}
-                  width={44}
-                />
-                <Tooltip
-                  contentStyle={tooltipStyle()}
-                  formatter={(value: number | string, name: string) => [
-                    typeof value === 'number' ? formatTokens(value) : value,
-                    name,
-                  ]}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="input" name="input" fill={IO_COLORS.input} />
-                <Bar dataKey="output" name="output" fill={IO_COLORS.output} />
-                <Bar dataKey="cached" name="cached" fill={IO_COLORS.cached} />
+                <Bar dataKey="input" name={roleTokenData.money ? '未缓存输入' : 'input'} fill={IO_COLORS.input} />
+                <Bar dataKey="output" name={roleTokenData.money ? '输出' : 'output'} fill={IO_COLORS.output} />
+                <Bar dataKey="cached" name={roleTokenData.money ? '缓存' : 'cached'} fill={IO_COLORS.cached} />
               </BarChart>
             </ResponsiveContainer>
           </ChartBlock>
 
           <ChartBlock
-            title="各漏洞 Token（按角色）"
-            empty={perVulnToken.length === 0}
+            title={phaseTokenData.money ? '阶段花费（未缓存输入 / 输出 / 缓存）' : '阶段 Token（input / output / cached）'}
+            empty={phaseTokenData.rows.length === 0}
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={phaseTokenData.rows} margin={barMargin}>
+                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                <YAxis
+                  tick={{ fontSize: 11 }}
+                  tickFormatter={(v) => (phaseTokenData.money ? formatUsd(Number(v)) : formatTokens(Number(v)))}
+                  width={phaseTokenData.money ? 56 : 44}
+                />
+                <Tooltip
+                  contentStyle={tooltipStyle()}
+                  formatter={(value: number | string, name: string) => [
+                    typeof value === 'number'
+                      ? phaseTokenData.money
+                        ? formatUsd(value)
+                        : formatTokens(value)
+                      : value,
+                    name,
+                  ]}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Bar dataKey="input" name={phaseTokenData.money ? '未缓存输入' : 'input'} fill={IO_COLORS.input} />
+                <Bar dataKey="output" name={phaseTokenData.money ? '输出' : 'output'} fill={IO_COLORS.output} />
+                <Bar dataKey="cached" name={phaseTokenData.money ? '缓存' : 'cached'} fill={IO_COLORS.cached} />
+              </BarChart>
+            </ResponsiveContainer>
+          </ChartBlock>
+
+          <ChartBlock
+            title={perVulnToken.money ? '各漏洞花费（按角色）' : '各漏洞 Token（按角色）'}
+            empty={perVulnToken.rows.length === 0}
             className="md:col-span-2"
           >
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={perVulnToken} margin={barMargin}>
+              <BarChart data={perVulnToken.rows} margin={barMargin}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                 <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-25} textAnchor="end" height={48} />
                 <YAxis
                   tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => formatTokens(Number(v))}
-                  width={44}
+                  tickFormatter={(v) => (perVulnToken.money ? formatUsd(Number(v)) : formatTokens(Number(v)))}
+                  width={perVulnToken.money ? 56 : 44}
                 />
                 <Tooltip
                   contentStyle={tooltipStyle()}
@@ -360,7 +436,11 @@ export function BenchmarkRunChartsDialog({
                     String((payload?.[0]?.payload as { full?: string } | undefined)?.full || '')
                   }
                   formatter={(value: number | string, name: string) => [
-                    typeof value === 'number' ? formatTokens(value) : value,
+                    typeof value === 'number'
+                      ? perVulnToken.money
+                        ? formatUsd(value)
+                        : formatTokens(value)
+                      : value,
                     name,
                   ]}
                 />
@@ -368,6 +448,7 @@ export function BenchmarkRunChartsDialog({
                 <Bar dataKey="worker" name="Worker" stackId="role" fill="#38bdf8" />
                 <Bar dataKey="reviewer" name="Reviewer" stackId="role" fill="#34d399" />
                 <Bar dataKey="observer" name="Observer" stackId="role" fill="#fbbf24" />
+                <Bar dataKey="tools_builder" name="Tools Builder" stackId="role" fill="#fb7185" />
               </BarChart>
             </ResponsiveContainer>
           </ChartBlock>
@@ -398,30 +479,34 @@ export function BenchmarkRunChartsDialog({
 
           {focusRow ? (
             <ChartBlock
-              title={`选中漏洞角色 Token · ${String(focusRow.identifier || focusCloneId)}`}
-              empty={focusRoleData.length === 0}
+              title={`${focusRoleData.money ? '选中漏洞角色花费' : '选中漏洞角色 Token'} · ${String(focusRow.identifier || focusCloneId)}`}
+              empty={focusRoleData.rows.length === 0}
               className="md:col-span-2"
             >
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={focusRoleData} margin={barMargin}>
+                <BarChart data={focusRoleData.rows} margin={barMargin}>
                   <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                   <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                   <YAxis
                     tick={{ fontSize: 11 }}
-                    tickFormatter={(v) => formatTokens(Number(v))}
-                    width={44}
+                    tickFormatter={(v) => (focusRoleData.money ? formatUsd(Number(v)) : formatTokens(Number(v)))}
+                    width={focusRoleData.money ? 56 : 44}
                   />
                   <Tooltip
                     contentStyle={tooltipStyle()}
                     formatter={(value: number | string, name: string) => [
-                      typeof value === 'number' ? formatTokens(value) : value,
+                      typeof value === 'number'
+                        ? focusRoleData.money
+                          ? formatUsd(value)
+                          : formatTokens(value)
+                        : value,
                       name,
                     ]}
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar dataKey="input" name="input" fill={IO_COLORS.input} />
-                  <Bar dataKey="output" name="output" fill={IO_COLORS.output} />
-                  <Bar dataKey="cached" name="cached" fill={IO_COLORS.cached} />
+                  <Bar dataKey="input" name={focusRoleData.money ? '未缓存输入' : 'input'} fill={IO_COLORS.input} />
+                  <Bar dataKey="output" name={focusRoleData.money ? '输出' : 'output'} fill={IO_COLORS.output} />
+                  <Bar dataKey="cached" name={focusRoleData.money ? '缓存' : 'cached'} fill={IO_COLORS.cached} />
                 </BarChart>
               </ResponsiveContainer>
               {(focusRow.failure_reasons as string[] | undefined)?.length ? (

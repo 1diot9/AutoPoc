@@ -229,6 +229,21 @@ export type TokenDailyPoint = {
   avg_input?: number | null
   avg_output?: number | null
   avg_cached?: number | null
+  avg_docker_input?: number | null
+  avg_docker_output?: number | null
+  avg_docker_cached?: number | null
+  avg_poc_input?: number | null
+  avg_poc_output?: number | null
+  avg_poc_cached?: number | null
+  avg_review_input?: number | null
+  avg_review_output?: number | null
+  avg_review_cached?: number | null
+  avg_tools_builder_input?: number | null
+  avg_tools_builder_output?: number | null
+  avg_tools_builder_cached?: number | null
+  avg_observer_input?: number | null
+  avg_observer_output?: number | null
+  avg_observer_cached?: number | null
   /** 0–100；无 cached 落库时为 null */
   cache_hit_rate?: number | null
   n_docker: number
@@ -237,6 +252,22 @@ export type TokenDailyPoint = {
   n_tools_builder?: number
   n_observer: number
   n_total: number
+}
+
+export type ModelPrice = {
+  model: string
+  input: number
+  output: number
+  cached: number
+}
+
+export type ModelPriceCatalog = {
+  currency: string
+  unit: string
+  path: string
+  models: ModelPrice[]
+  role_models: Partial<Record<'worker' | 'reviewer' | 'observer' | 'tools_builder', string>>
+  error?: string | null
 }
 
 export type TokenDaily = {
@@ -418,11 +449,13 @@ export type BenchmarkTokensDetail = {
     worker?: BenchmarkTokenIO
     reviewer?: BenchmarkTokenIO
     observer?: BenchmarkTokenIO
+    tools_builder?: BenchmarkTokenIO
   }
   phases?: {
     docker?: BenchmarkTokenIO
     poc?: BenchmarkTokenIO
     review?: BenchmarkTokenIO
+    tools_builder?: BenchmarkTokenIO
     observer?: BenchmarkTokenIO
   }
 }
@@ -967,6 +1000,12 @@ export const api = {
   stats: () => request<HostStats>('/api/system/stats'),
   getTokenDaily: (days = 30) =>
     request<TokenDaily>(`/api/system/metrics/tokens-daily?days=${days}`),
+  getModelPrices: () => request<ModelPriceCatalog>('/api/system/model-prices'),
+  updateModelPrices: (models: ModelPrice[]) =>
+    request<ModelPriceCatalog>('/api/system/model-prices', {
+      method: 'PUT',
+      body: JSON.stringify({ models }),
+    }),
   getSettings: () => request<AppSettings>('/api/system/settings'),
   updateSettings: (body: Partial<AppSettings>) =>
     request<AppSettings>('/api/system/settings', {
