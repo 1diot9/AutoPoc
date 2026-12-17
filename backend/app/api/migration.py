@@ -7,6 +7,7 @@
 
 import asyncio
 import io
+import re
 import shutil
 import sqlite3
 import tarfile
@@ -28,6 +29,9 @@ router = APIRouter(prefix="/api/migration", tags=["migration"])
 _EXPORT_INCLUDE = ["app.db", "jobs", "auto", "memory"]
 _SQLITE_TIMEOUT_SEC = 60.0
 _ATTACHED_SCHEMA = "incoming"
+# 只允许把导入库里的类型 / 默认值原样拼进 ALTER，避免 sqlite_master 里的表达式被当成 SQL。
+_SAFE_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_ ]*(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?$")
+_SAFE_DEFAULT = re.compile(r"^(?:NULL|-?\d+(?:\.\d+)?|'(?:[^']|'')*'|X'[0-9A-Fa-f]*')$")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -182,6 +186,160 @@ def _reset_running_states(db_path: Path) -> None:
         conn.close()
 
 
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _table_columns(conn: sqlite3.Connection, schema: str, table: str) -> list[dict]:
+    rows = conn.execute(
+        f"PRAGMA {_quote_ident(schema)}.table_info({_quote_ident(table)})"
+    ).fetchall()
+    return [
+        {
+            "name": row[1],
+            "type": row[2] or "TEXT",
+            "notnull": bool(row[3]),
+            "default": row[4],
+            "pk": bool(row[5]),
+        }
+        for row in rows
+    ]
+
+
+def _safe_type(coltype: str) -> str:
+    text = " ".join(str(coltype or "TEXT").split())
+    return text if _SAFE_TYPE.fullmatch(text) else "TEXT"
+
+
+def _safe_default(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text if _SAFE_DEFAULT.fullmatch(text) else None
+
+
+def _fallback_literal(coltype: str) -> str:
+    """目标库多出来的 NOT NULL 列在导入库里没有时，按类型填一个空值。"""
+    upper = _safe_type(coltype).upper()
+    if any(token in upper for token in ("INT", "BOOL", "REAL", "FLOA", "DOUB", "NUM")):
+        return "0"
+    return "''"
+
+
+def _dest_table_names(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM main.sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def _ensure_dest_table(conn: sqlite3.Connection, table: str) -> None:
+    """目标库没有该表时，按导入库的建表语句补上（含独立索引）。"""
+    if table in _dest_table_names(conn):
+        return
+    row = conn.execute(
+        f"SELECT sql FROM {_ATTACHED_SCHEMA}.sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return
+    conn.execute(row[0])
+    indexes = conn.execute(
+        f"SELECT sql FROM {_ATTACHED_SCHEMA}.sqlite_master "
+        "WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+        (table,),
+    ).fetchall()
+    for (index_sql,) in indexes:
+        try:
+            conn.execute(index_sql)
+        except sqlite3.OperationalError:
+            pass
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str) -> None:
+    """导入库多出来的列补到目标表，避免新版本字段在旧库上被丢掉。"""
+    dest_names = {col["name"] for col in _table_columns(conn, "main", table)}
+    for col in _table_columns(conn, _ATTACHED_SCHEMA, table):
+        name = str(col["name"])
+        if name in dest_names or not name.isidentifier():
+            continue
+        parts = [_safe_type(col["type"])]
+        default = _safe_default(col["default"])
+        if default is not None:
+            parts.append(f"DEFAULT {default}")
+            if col["notnull"]:
+                parts.append("NOT NULL")
+        conn.execute(
+            f"ALTER TABLE main.{_quote_ident(table)} "
+            f"ADD COLUMN {_quote_ident(name)} {' '.join(parts)}"
+        )
+
+
+def _insert_aligned(conn: sqlite3.Connection, table: str) -> None:
+    """按列名对齐写入。不能 SELECT *：升级库用 ALTER 把新列加在表尾，
+    新机器 create_all 按模型顺序建表，列数相同但顺序不同，按位置写入会把 NULL
+    填进 NOT NULL 列（例如 component_jobs.created_at）。
+    """
+    src_cols = _table_columns(conn, _ATTACHED_SCHEMA, table)
+    dst_cols = _table_columns(conn, "main", table)
+    if not src_cols or not dst_cols:
+        return
+    dst_names = {str(col["name"]) for col in dst_cols}
+    insert_cols: list[str] = []
+    select_exprs: list[str] = []
+    quoted_src = f"{_ATTACHED_SCHEMA}.{_quote_ident(table)}"
+    for col in src_cols:
+        name = str(col["name"])
+        if name not in dst_names or not name.isidentifier():
+            continue
+        insert_cols.append(name)
+        select_exprs.append(f"{quoted_src}.{_quote_ident(name)}")
+    src_names = set(insert_cols)
+    for col in dst_cols:
+        name = str(col["name"])
+        if name in src_names or col["pk"] or not name.isidentifier():
+            continue
+        # 有 DEFAULT 的列留给 SQLite 填；没有默认值的 NOT NULL 列必须显式给值。
+        if col["notnull"] and _safe_default(col["default"]) is None:
+            insert_cols.append(name)
+            select_exprs.append(_fallback_literal(col["type"]))
+    if not insert_cols:
+        return
+    col_sql = ", ".join(_quote_ident(name) for name in insert_cols)
+    conn.execute(
+        f"INSERT OR REPLACE INTO main.{_quote_ident(table)} ({col_sql}) "
+        f"SELECT {', '.join(select_exprs)} FROM {quoted_src}"
+    )
+
+
+def _sync_sqlite_sequence(conn: sqlite3.Connection) -> None:
+    """合并后把自增序号抬到两边的较大值，避免下一行插入撞上已导入的主键。"""
+    try:
+        rows = conn.execute(
+            f"SELECT name, seq FROM {_ATTACHED_SCHEMA}.sqlite_sequence"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return
+    for name, seq in rows:
+        if not str(name).isidentifier():
+            continue
+        try:
+            updated = conn.execute(
+                "UPDATE main.sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?",
+                (seq, name),
+            )
+            if updated.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)",
+                    (name, seq),
+                )
+        except sqlite3.OperationalError:
+            continue
+
+
 def _merge_sqlite(src: Path, dst: Path) -> None:
     if not dst.exists():
         _replace_sqlite_file(src, dst)
@@ -192,26 +350,29 @@ def _merge_sqlite(src: Path, dst: Path) -> None:
     conn = _sqlite_connect(dst)
     try:
         conn.execute(f"ATTACH DATABASE ? AS {_ATTACHED_SCHEMA}", (str(src),))
-        cur = conn.cursor()
         tables = [
-            r[0]
-            for r in cur.execute(
+            str(row[0])
+            for row in conn.execute(
                 f"SELECT name FROM {_ATTACHED_SCHEMA}.sqlite_master "
                 "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
+            if str(row[0]).isidentifier()
         ]
+        # 先改表结构（SQLite 的 DDL 会隐式提交），再在同一个事务里写数据。
         for table in tables:
-            if not str(table).isidentifier():
+            _ensure_dest_table(conn, table)
+            if table not in _dest_table_names(conn):
+                continue
+            _add_missing_columns(conn, table)
+        for table in tables:
+            if table not in _dest_table_names(conn):
                 continue
             try:
-                cur.execute(
-                    f"INSERT OR REPLACE INTO main.{table} "
-                    f"SELECT * FROM {_ATTACHED_SCHEMA}.{table}"
-                )
-            except sqlite3.OperationalError:
-                pass
+                _insert_aligned(conn, table)
+            except sqlite3.Error as exc:
+                raise RuntimeError(f"合并表 {table} 失败：{exc}") from exc
+        _sync_sqlite_sequence(conn)
         conn.commit()
-        cur.close()
     finally:
         try:
             conn.execute(f"DETACH DATABASE {_ATTACHED_SCHEMA}")
