@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AUTOPOC_", env_file=".env", extra="ignore")
 
     host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = 5092
     codex_bin: str = "codex"
     codex_model: str = ""
     # 可选：指向自定义 OpenAI 兼容端点（为空则用宿主 ~/.codex/config.toml）

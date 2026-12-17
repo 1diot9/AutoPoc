@@ -24,40 +24,32 @@
 
 ## 启动
 
-**一键（后台）**
+**一键启动 / 停止**（仓库根目录，Windows 与 Linux 通用一套）
 
 ```bash
 # macOS / Linux
-./scripts/run/start.sh                 # 启动前后端（仅本机 127.0.0.1）
-./scripts/run/start.sh --host 0.0.0.0  # 对所有网卡开放（局域网可访问）
-./scripts/run/stop.sh                  # 停止前后端
+./start.sh                    # 启动前后端（仅本机 127.0.0.1）
+./start.sh --host 0.0.0.0     # 对所有网卡开放（局域网可访问）
+./start.sh --reload           # 开启 uvicorn 热重载（改代码时用）
+./start.sh --api-port 5192 --ui-port 5191
+./stop.sh                     # 停止前后端
 ```
 
 ```bat
-REM Windows（推荐 cmd，避免 PowerShell 执行策略问题）
-scripts\run\start.cmd
-scripts\run\start.cmd --host 0.0.0.0
-scripts\run\stop.cmd
+REM Windows：双击 start.cmd / stop.cmd，或在 cmd 里执行
+start.cmd
+start.cmd --host 0.0.0.0
+start.cmd --api-port 5192 --ui-port 5191
+stop.cmd
 ```
 
-日志目录：`.run/backend.log`、`.run/frontend.log`
+> - Windows 启动后窗口会**停在「按任意键继续」**，方便看清 API / UI 端口；按键后窗口关闭，前后端在后台**隐藏运行**（任务栏不留黑框）。脚本 / CI 里调用请设 `AUTOPOC_NO_PAUSE=1` 跳过等待。`stop.cmd` 行为相同。
+> - 前台调试：`./start.sh --reload`（或 `start.cmd --reload`）即可边改边看；日志在 `.run/backend.log`、`.run/frontend.log`。
 
-**分终端（前台调试）**
-
-```bash
-# macOS / Linux
-./scripts/run/dev-backend.sh                 # 可选 --host 0.0.0.0
-./scripts/run/dev-frontend.sh                # 可选 --host 0.0.0.0
-```
-
-```bat
-REM Windows
-scripts\run\dev-backend.cmd
-scripts\run\dev-frontend.cmd --host 0.0.0.0
-```
-
-- API: http://127.0.0.1:8000 （健康检查 `/api/health`）
-- UI: http://127.0.0.1:5173
+- API: http://127.0.0.1:5092 （健康检查 `/api/health`）
+- UI: http://127.0.0.1:5091
+- 启动时会在 `backend/.venv` 创建（或复用）Python 虚拟环境并安装依赖；当前 pip 源失败时会依次改用阿里云镜像、官方 PyPI
+- 端口冲突时用 `--api-port` / `--ui-port` 指定，例如 `start.cmd --api-port 5192 --ui-port 5191`（`stop` 会按 `.run/ports` 记录清理）
 - 绑定 `0.0.0.0` 时，可用本机局域网 IP 从其他设备访问；本工具**无登录鉴权**，勿对公网裸暴露
 
 ---
@@ -175,7 +167,7 @@ https://github.com/1diot9/Php-debug-mcp
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `AUTOPOC_HOST` / `AUTOPOC_PORT` | `127.0.0.1` / `8000` | API 监听 |
+| `AUTOPOC_HOST` / `AUTOPOC_PORT` | `127.0.0.1` / `5092` | API 监听 |
 | `AUTOPOC_CODEX_BIN` | `codex` | Codex CLI 路径 |
 | `AUTOPOC_CODEX_MODEL` | 空 | 指定 model |
 | `AUTOPOC_CODEX_BASE_URL` | 空 | 自定义 OpenAI 兼容端点（空则用 `~/.codex/config.toml`） |
@@ -395,7 +387,7 @@ AutoPoc/
 | `/api/migration` | 导出/导入、定时备份状态与下载 |
 | `/api/health` | 健康检查 |
 
-OpenAPI：启动后端后访问 http://127.0.0.1:8000/docs 。
+OpenAPI：启动后端后访问 http://127.0.0.1:5092/docs 。
 
 # 已完成漏洞 · 按组件统计
 

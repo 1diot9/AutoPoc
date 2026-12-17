@@ -12,6 +12,7 @@ node_modules/
 frontend/dist/
 *.log
 .run/
+.workbuddy/
 .idea/
 .vscode/
 labs/
